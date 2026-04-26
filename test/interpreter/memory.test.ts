@@ -158,6 +158,40 @@ describe('describeByte', () => {
   })
 })
 
+describe('register file', () => {
+  it('initRegisters allocates a 4-byte slot per name, all zero', () => {
+    const mem = createAddressSpace()
+    mem.initRegisters(['$zero', '$t0', '$t1'])
+    expect(mem.space.registerBuffer).toBeDefined()
+    expect(mem.space.registerBuffer!.byteLength).toBe(12)
+    expect(mem.readRegister('$zero')).toBe(0)
+    expect(mem.readRegister('$t0')).toBe(0)
+    expect(mem.readRegister('$t1')).toBe(0)
+  })
+
+  it('writeRegister + readRegister round-trips signed 32-bit values', () => {
+    const mem = createAddressSpace()
+    mem.initRegisters(['$zero', '$t0'])
+    mem.writeRegister('$t0', 42)
+    expect(mem.readRegister('$t0')).toBe(42)
+    mem.writeRegister('$t0', -1)
+    expect(mem.readRegister('$t0')).toBe(-1)
+  })
+
+  it('$zero ignores writes and always reads zero', () => {
+    const mem = createAddressSpace()
+    mem.initRegisters(['$zero', '$t0'])
+    mem.writeRegister('$zero', 99)
+    expect(mem.readRegister('$zero')).toBe(0)
+  })
+
+  it('readRegister throws on unknown name', () => {
+    const mem = createAddressSpace()
+    mem.initRegisters(['$zero'])
+    expect(() => mem.readRegister('$bogus')).toThrow(/unknown register/i)
+  })
+})
+
 describe('addressSpace — collision safety', () => {
   it('throws StackOverflowError when stack meets heap', () => {
     const mem = createAddressSpace()
