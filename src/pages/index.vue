@@ -47,7 +47,9 @@ const mipsTemplates = Object.fromEntries(Object.entries(
 
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
-const code = useLocalStorage('code', templates[selectedTemplateName.value] ?? '')
+const code = useLocalStorage('code', language.value === 'mips'
+  ? (mipsTemplates['sum-1-to-n'] ?? '')
+  : (templates[selectedTemplateName.value] ?? ''))
 if (queryParams.has('code')) {
   const queryCode = queryParams.get('code')!
   let userCode = decompressFromEncodedURIComponent(queryCode)
@@ -632,7 +634,7 @@ onMounted(() => nextTick(reparentMonaco))
                     v-else-if="language === 'mips'"
                     class="h-full overflow-auto p-3"
                     :memory="mips.memory"
-                    :version="mips.memory.space.version"
+                    :version="mips.context.memoryVersion"
                   />
                 </div>
               </Pane>
@@ -723,7 +725,7 @@ onMounted(() => nextTick(reparentMonaco))
             v-else-if="language === 'mips'"
             class="h-full overflow-auto p-3"
             :memory="mips.memory"
-            :version="mips.memory.space.version"
+            :version="mips.context.memoryVersion"
           />
         </div>
         <!-- Detail panel (bottom sheet on mobile) -->

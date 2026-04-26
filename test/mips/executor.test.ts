@@ -15,6 +15,7 @@ function setup(source: string) {
     halted: false,
     stdout: '',
     currentLine: undefined,
+    memoryVersion: 0,
   }
   return { mem, context }
 }

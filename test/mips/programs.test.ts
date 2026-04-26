@@ -12,7 +12,7 @@ function runToEnd(source: string, maxSteps = 500): MipsContext {
   const mem = createAddressSpace()
   mem.initRegisters(MIPS_REGISTERS)
   const program = parseMips(source)
-  const context: MipsContext = { program, pc: 0, halted: false, stdout: '', currentLine: undefined }
+  const context: MipsContext = { program, pc: 0, halted: false, stdout: '', currentLine: undefined, memoryVersion: 0 }
   let n = 0
   while (!context.halted && n < maxSteps) {
     stepMips(context, mem)

@@ -44,4 +44,6 @@ export interface MipsContext {
   stdout: string
   /** Used by index.vue to highlight current source line. */
   currentLine: number | undefined
+  /** Bumped on init and after each step — reactive tap for views consuming memory/register state. */
+  memoryVersion: number
 }

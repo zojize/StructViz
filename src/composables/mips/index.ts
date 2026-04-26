@@ -17,6 +17,7 @@ export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
     halted: false,
     stdout: '',
     currentLine: undefined,
+    memoryVersion: 0,
   })
   const isActive = ref(false)
   const error = ref<{ message: string, line?: number } | null>(null)
@@ -29,6 +30,7 @@ export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
     context.halted = false
     context.stdout = ''
     context.currentLine = undefined
+    context.memoryVersion = 0
     isActive.value = false
     error.value = null
   }
@@ -38,6 +40,7 @@ export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
     try {
       context.program = parseMips(toValue(source))
       isActive.value = true
+      context.memoryVersion++
     }
     catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
@@ -49,6 +52,7 @@ export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
   function step(): { done: boolean } {
     try {
       stepMips(context, mem)
+      context.memoryVersion++
     }
     catch (e) {
       isActive.value = false
