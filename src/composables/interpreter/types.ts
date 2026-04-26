@@ -53,6 +53,14 @@ export interface AddressSpace {
   heapBottom: number
   /** Bumped after each write to invalidate reactive reads */
   version: number
+  /**
+   * Optional register sub-state. Initialized only by languages that declare
+   * register ops (e.g. MIPS). C/C++ leaves this undefined.
+   */
+  registerBuffer?: Uint8Array
+  registerView?: DataView
+  /** Ordered list of register names; index = byte offset / 4 */
+  registerNames?: readonly string[]
 }
 
 export interface EnvEntry {
