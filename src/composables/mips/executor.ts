@@ -100,6 +100,25 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       ctx.pc = mem.readRegister(instr.rs)
       return
     }
+    case 'lw': {
+      const addr = mem.readRegister(instr.base) + instr.offset
+      if (addr < 0 || addr + 4 > mem.space.buffer.length)
+        throw new MipsRuntimeError(`lw out of bounds: ${addr}`, ctx.pc, instr.line)
+      const v = mem.space.view.getInt32(addr, mem.getEndianness() === 'le')
+      mem.writeRegister(instr.rt, v)
+      ctx.pc += 1
+      return
+    }
+    case 'sw': {
+      const addr = mem.readRegister(instr.base) + instr.offset
+      if (addr < 0 || addr + 4 > mem.space.buffer.length)
+        throw new MipsRuntimeError(`sw out of bounds: ${addr}`, ctx.pc, instr.line)
+      mem.space.view.setInt32(addr, mem.readRegister(instr.rt), mem.getEndianness() === 'le')
+      // Bump version since we wrote to the buffer outside MemoryManager API
+      mem.space.version++
+      ctx.pc += 1
+      return
+    }
     default:
       throw new MipsRuntimeError(`Unimplemented opcode: ${instr.op}`, ctx.pc, instr.line)
   }

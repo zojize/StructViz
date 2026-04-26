@@ -141,3 +141,29 @@ describe('mips executor — control flow', () => {
     expect(context.pc).toBe(0) // self-loop
   })
 })
+
+describe('mips executor — memory', () => {
+  it('sw + lw round-trips a word', () => {
+    const { mem, context } = setup(`
+      sw $t0, 0($t1)
+      lw $t2, 0($t1)
+    `)
+    mem.writeRegister('$t0', 0xDEADBEEF | 0)
+    mem.writeRegister('$t1', 100) // base address — into the buffer
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(mem.readRegister('$t2')).toBe(0xDEADBEEF | 0)
+  })
+
+  it('lw uses signed offset', () => {
+    const { mem, context } = setup(`
+      sw $t0, 8($t1)
+      lw $t2, 8($t1)
+    `)
+    mem.writeRegister('$t0', 42)
+    mem.writeRegister('$t1', 100)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(mem.readRegister('$t2')).toBe(42)
+  })
+})
