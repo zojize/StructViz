@@ -9,9 +9,6 @@ import { parseMips } from './parser'
 import { MIPS_REGISTERS } from './registers'
 import { MipsParseError } from './types'
 
-export { MIPS_REGISTERS } from './registers'
-export type { MipsContext } from './types'
-
 export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
   const mem: MemoryManager = createAddressSpace()
   const context = reactive<MipsContext>({

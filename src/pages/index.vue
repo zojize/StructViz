@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
 import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
@@ -9,7 +10,10 @@ import { Language, Parser } from 'web-tree-sitter'
 import DataStructureView from '~/components/DataStructureView.vue'
 import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
+import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
+import RegisterPanel from '~/components/RegisterPanel.vue'
+import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { provideInterpreterContext } from '~/composables/useInterpreterContext'
@@ -36,6 +40,12 @@ const templates = Object.fromEntries(Object.entries(
 
 const templateNames = Object.keys(templates)
 const selectedTemplateName = useLocalStorage('selected-template', 'singly-insertBack')
+
+const mipsTemplates = Object.fromEntries(Object.entries(
+  import.meta.glob('~/templates/mips/*.s', { eager: true, import: 'default', query: '?raw' }),
+).map(([path, code]) => [path.match(/([^/]+)\.s$/)![1], code] as [string, string]))
+
+const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
 const code = useLocalStorage('code', templates[selectedTemplateName.value] ?? '')
 if (queryParams.has('code')) {
@@ -83,8 +93,15 @@ const tree = computed(() => {
 
 // ---- Interpreter ----
 
-const { init, step, reset, setEndianness, context, isActive } = useCppInterpreter(tree)
+const cppInterp = useCppInterpreter(tree)
+const { setEndianness, context, isActive } = cppInterp
 provideInterpreterContext(context, setEndianness)
+
+const mips = useMipsInterpreter(code)
+
+function active() {
+  return language.value === 'mips' ? mips : cppInterp
+}
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
 const memoryDiff = useMemoryDiff(() => context.memory.space, previousSnapshot) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
@@ -237,6 +254,20 @@ watch(selectedTemplateName, (name) => {
     setTemplateCode(tmpl)
 })
 
+watch(language, (lang) => {
+  pause()
+  if (lang === 'mips') {
+    const tmpl = mipsTemplates['sum-1-to-n']
+    if (tmpl)
+      setTemplateCode(tmpl)
+  }
+  else if (lang === 'cpp') {
+    const tmpl = templates[selectedTemplateName.value]
+    if (tmpl)
+      setTemplateCode(tmpl)
+  }
+})
+
 const editedWhileActive = shallowRef(false)
 watch(code, () => editedWhileActive.value = isActive.value)
 
@@ -310,7 +341,7 @@ function onMemoryMapSelectByteCell(addr: number) {
 function handleReset() {
   clearHighlight()
   pause()
-  reset()
+  active().reset()
   resetTracking()
   clearSelection()
   executionError.value = null
@@ -318,9 +349,9 @@ function handleReset() {
 }
 
 function handleRun() {
-  if (!isActive.value || editedWhileActive.value) {
+  if (!active().isActive.value || editedWhileActive.value) {
     editedWhileActive.value = false
-    init()
+    active().init()
   }
   executionError.value = null
   clearSelection()
@@ -334,8 +365,8 @@ function handlePause() {
 function runStep() {
   try {
     previousSnapshot.value = snapshotSpace(context.memory.space)
-    const { done, breakpoint } = step()
-    if (done || breakpoint)
+    const result = active().step() as { done: boolean, breakpoint?: boolean }
+    if (result.done || result.breakpoint)
       pause()
   }
   catch (e) {
@@ -354,9 +385,9 @@ function runStep() {
 function handleStep() {
   executionError.value = null
   clearSelection()
-  if (!isActive.value || editedWhileActive.value) {
+  if (!active().isActive.value || editedWhileActive.value) {
     editedWhileActive.value = false
-    init()
+    active().init()
   }
   runStep()
 }
@@ -459,6 +490,7 @@ onMounted(() => nextTick(reparentMonaco))
         >
           <div class="i-carbon-information h-3.5 w-3.5" />
         </button>
+        <LanguageSwitcher v-model="language" />
       </div>
 
       <!-- Right: playback controls -->
@@ -589,11 +621,18 @@ onMounted(() => nextTick(reparentMonaco))
               <Pane :min-size="30">
                 <div class="h-full overflow-hidden panel-border">
                   <DataStructureView
+                    v-if="language === 'cpp'"
                     :selected-address="selectedAddress"
                     :statement-lhs-addresses="lhsAddresses"
                     :statement-rhs-addresses="rhsAddresses"
                     @select-node="selectedAddress = $event"
                     @hover-variable="highlightVariable($event, context.currentNode)"
+                  />
+                  <RegisterPanel
+                    v-else-if="language === 'mips'"
+                    class="h-full overflow-auto p-3"
+                    :memory="mips.memory"
+                    :version="mips.memory.space.version"
                   />
                 </div>
               </Pane>
@@ -670,14 +709,21 @@ onMounted(() => nextTick(reparentMonaco))
             @hover-variable="highlightVariable($event, context.currentNode)"
           />
         </div>
-        <!-- Data structure view -->
+        <!-- Data structure view (cpp) or register panel (mips) -->
         <div class="min-h-0 flex-1 overflow-hidden panel-border">
           <DataStructureView
+            v-if="language === 'cpp'"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
             :statement-rhs-addresses="rhsAddresses"
             @select-node="selectedAddress = $event"
             @hover-variable="highlightVariable($event, context.currentNode)"
+          />
+          <RegisterPanel
+            v-else-if="language === 'mips'"
+            class="h-full overflow-auto p-3"
+            :memory="mips.memory"
+            :version="mips.memory.space.version"
           />
         </div>
         <!-- Detail panel (bottom sheet on mobile) -->
