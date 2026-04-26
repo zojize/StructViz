@@ -51,3 +51,34 @@ describe('mips executor — arithmetic', () => {
     expect(mem.readRegister('$t0')).toBe(-0x8000_0000)
   })
 })
+
+describe('mips executor — logic and compare', () => {
+  it('and / or / xor compute bitwise ops', () => {
+    const { mem, context } = setup('and $t0, $t1, $t2\nor $t3, $t1, $t2\nxor $t4, $t1, $t2')
+    mem.writeRegister('$t1', 0b1100)
+    mem.writeRegister('$t2', 0b1010)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(mem.readRegister('$t0')).toBe(0b1000)
+    expect(mem.readRegister('$t3')).toBe(0b1110)
+    expect(mem.readRegister('$t4')).toBe(0b0110)
+  })
+
+  it('slt sets 1 when rs < rt, else 0', () => {
+    const { mem, context } = setup('slt $t0, $t1, $t2\nslt $t3, $t2, $t1')
+    mem.writeRegister('$t1', 3)
+    mem.writeRegister('$t2', 7)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(mem.readRegister('$t0')).toBe(1)
+    expect(mem.readRegister('$t3')).toBe(0)
+  })
+
+  it('slti compares against signed immediate', () => {
+    const { mem, context } = setup('slti $t0, $t1, 5')
+    mem.writeRegister('$t1', 3)
+    stepMips(context, mem)
+    expect(mem.readRegister('$t0')).toBe(1)
+  })
+})

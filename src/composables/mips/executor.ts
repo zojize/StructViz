@@ -46,6 +46,33 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       ctx.pc += 1
       return
     }
+    case 'and': {
+      mem.writeRegister(instr.rd, toI32(mem.readRegister(instr.rs) & mem.readRegister(instr.rt)))
+      ctx.pc += 1
+      return
+    }
+    case 'or': {
+      mem.writeRegister(instr.rd, toI32(mem.readRegister(instr.rs) | mem.readRegister(instr.rt)))
+      ctx.pc += 1
+      return
+    }
+    case 'xor': {
+      mem.writeRegister(instr.rd, toI32(mem.readRegister(instr.rs) ^ mem.readRegister(instr.rt)))
+      ctx.pc += 1
+      return
+    }
+    case 'slt': {
+      const v = mem.readRegister(instr.rs) < mem.readRegister(instr.rt) ? 1 : 0
+      mem.writeRegister(instr.rd, v)
+      ctx.pc += 1
+      return
+    }
+    case 'slti': {
+      const v = mem.readRegister(instr.rs) < instr.imm ? 1 : 0
+      mem.writeRegister(instr.rt, v)
+      ctx.pc += 1
+      return
+    }
     default:
       throw new MipsRuntimeError(`Unimplemented opcode: ${instr.op}`, ctx.pc, instr.line)
   }
