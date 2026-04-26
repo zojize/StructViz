@@ -73,6 +73,33 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       ctx.pc += 1
       return
     }
+    case 'beq': {
+      if (mem.readRegister(instr.rs) === mem.readRegister(instr.rt))
+        ctx.pc = instr.target
+      else
+        ctx.pc += 1
+      return
+    }
+    case 'bne': {
+      if (mem.readRegister(instr.rs) !== mem.readRegister(instr.rt))
+        ctx.pc = instr.target
+      else
+        ctx.pc += 1
+      return
+    }
+    case 'j': {
+      ctx.pc = instr.target
+      return
+    }
+    case 'jal': {
+      mem.writeRegister('$ra', ctx.pc + 1)
+      ctx.pc = instr.target
+      return
+    }
+    case 'jr': {
+      ctx.pc = mem.readRegister(instr.rs)
+      return
+    }
     default:
       throw new MipsRuntimeError(`Unimplemented opcode: ${instr.op}`, ctx.pc, instr.line)
   }

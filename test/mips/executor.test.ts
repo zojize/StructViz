@@ -82,3 +82,62 @@ describe('mips executor — logic and compare', () => {
     expect(mem.readRegister('$t0')).toBe(1)
   })
 })
+
+describe('mips executor — control flow', () => {
+  it('beq jumps when equal', () => {
+    const { mem, context } = setup(`
+      beq $t0, $t1, end
+      addi $t2, $zero, 99
+      end:
+      addi $t3, $zero, 7
+    `)
+    stepMips(context, mem) // beq, jumps
+    expect(context.pc).toBe(2)
+    stepMips(context, mem) // executes the addi at end:
+    expect(mem.readRegister('$t3')).toBe(7)
+    expect(mem.readRegister('$t2')).toBe(0) // addi 99 was skipped
+  })
+
+  it('bne falls through when equal', () => {
+    const { mem, context } = setup(`
+      bne $t0, $t1, end
+      addi $t2, $zero, 5
+      end:
+      addi $t3, $zero, 7
+    `)
+    stepMips(context, mem) // bne, doesn't jump
+    expect(context.pc).toBe(1)
+    stepMips(context, mem) // executes the addi 5
+    expect(mem.readRegister('$t2')).toBe(5)
+  })
+
+  it('j jumps unconditionally', () => {
+    const { mem, context } = setup(`
+      j end
+      addi $t0, $zero, 1
+      end:
+      addi $t1, $zero, 2
+    `)
+    stepMips(context, mem)
+    expect(context.pc).toBe(2)
+  })
+
+  it('jal stores return address in $ra and jumps', () => {
+    const { mem, context } = setup(`
+      jal target
+      addi $t0, $zero, 1
+      target:
+      addi $t1, $zero, 2
+    `)
+    stepMips(context, mem)
+    expect(context.pc).toBe(2)
+    expect(mem.readRegister('$ra')).toBe(1) // index of next instruction
+  })
+
+  it('jr jumps to address in register', () => {
+    const { mem, context } = setup('jr $t0')
+    mem.writeRegister('$t0', 0)
+    stepMips(context, mem)
+    expect(context.pc).toBe(0) // self-loop
+  })
+})
