@@ -167,3 +167,27 @@ describe('mips executor — memory', () => {
     expect(mem.readRegister('$t2')).toBe(42)
   })
 })
+
+describe('mips executor — syscalls', () => {
+  it('syscall 10 sets halted', () => {
+    const { mem, context } = setup(`
+      addi $v0, $zero, 10
+      syscall
+    `)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(context.halted).toBe(true)
+  })
+
+  it('syscall 1 prints integer in $a0 to stdout', () => {
+    const { mem, context } = setup(`
+      addi $v0, $zero, 1
+      addi $a0, $zero, 42
+      syscall
+    `)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    stepMips(context, mem)
+    expect(context.stdout).toBe('42')
+  })
+})

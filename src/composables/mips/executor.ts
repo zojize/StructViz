@@ -119,6 +119,25 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       ctx.pc += 1
       return
     }
+    case 'syscall': {
+      const v0 = mem.readRegister('$v0')
+      switch (v0) {
+        case 1: {
+          const a0 = mem.readRegister('$a0')
+          ctx.stdout += String(a0)
+          break
+        }
+        case 10: {
+          ctx.halted = true
+          ctx.pc += 1
+          return
+        }
+        default:
+          throw new MipsRuntimeError(`Unsupported syscall: ${v0}`, ctx.pc, instr.line)
+      }
+      ctx.pc += 1
+      return
+    }
     default:
       throw new MipsRuntimeError(`Unimplemented opcode: ${instr.op}`, ctx.pc, instr.line)
   }
