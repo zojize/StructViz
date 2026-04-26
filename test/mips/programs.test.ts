@@ -1,7 +1,9 @@
 import type { MipsContext } from '../../src/composables/mips/types'
 // test/mips/programs.test.ts
 import { describe, expect, it } from 'vitest'
+import { ref } from 'vue'
 import { createAddressSpace } from '../../src/composables/interpreter/memory'
+import { useMipsInterpreter } from '../../src/composables/mips'
 import { stepMips } from '../../src/composables/mips/executor'
 import { parseMips } from '../../src/composables/mips/parser'
 import { MIPS_REGISTERS } from '../../src/composables/mips/registers'
@@ -43,5 +45,43 @@ describe('mips programs', () => {
     `)
     expect(ctx.stdout).toBe('55')
     expect(ctx.halted).toBe(true)
+  })
+})
+
+describe('useMipsInterpreter composable', () => {
+  it('runs sum 1..10 via the public composable surface', () => {
+    const source = ref(`
+      li $t0, 0
+      li $t1, 0
+      li $t2, 10
+      loop:
+        slt $t3, $t2, $t0
+        bne $t3, $zero, done
+        add $t1, $t1, $t0
+        addi $t0, $t0, 1
+        j loop
+      done:
+        move $a0, $t1
+        li $v0, 1
+        syscall
+        li $v0, 10
+        syscall
+    `)
+    const m = useMipsInterpreter(source)
+    m.init()
+    let n = 0
+    while (m.isActive.value && n < 1000) {
+      m.step()
+      n++
+    }
+    expect(m.context.halted).toBe(true)
+    expect(m.context.stdout).toBe('55')
+  })
+
+  it('init captures parse errors without throwing', () => {
+    const m = useMipsInterpreter('frob $t0, $t1, $t2')
+    m.init()
+    expect(m.isActive.value).toBe(false)
+    expect(m.error.value?.message).toMatch(/unknown opcode/i)
   })
 })
