@@ -138,7 +138,9 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       ctx.pc += 1
       return
     }
-    default:
-      throw new MipsRuntimeError(`Unimplemented opcode: ${instr.op}`, ctx.pc, instr.line)
+    default: {
+      const unknown = instr as { op: string, line: number }
+      throw new MipsRuntimeError(`Unimplemented opcode: ${unknown.op}`, ctx.pc, unknown.line)
+    }
   }
 }
