@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
+import type { AdapterHandle } from '~/composables/adapters/types'
 import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
@@ -12,6 +13,9 @@ import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
+import { useCppAdapter } from '~/composables/adapters/cpp'
+import { useMipsSubsetAdapter } from '~/composables/adapters/mips-subset'
+import { provideAdapterRegistry } from '~/composables/adapters/registry'
 import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -153,6 +157,23 @@ function setEndianness(e: 'le' | 'be') {
 }
 
 provideInterpreterContext(sharedContext, setEndianness)
+
+// Adapter registry — runs in parallel with the legacy context provide
+// during migration. Components migrate to useActiveAdapter() one by one;
+// the legacy provide is dropped in a later task once nothing reads it.
+//
+// Uses shallowRef (not computed/Ref) because Vue deep-unwraps nested refs
+// in Ref<T> at the type level — and AdapterHandle has version/recentEvents
+// as nested refs. shallowRef preserves the inner ref types intact.
+const cppAdapter = useCppAdapter(tree)
+const mipsAdapter = useMipsSubsetAdapter(code)
+const activeAdapter = shallowRef<AdapterHandle>(
+  language.value === 'mips' ? mipsAdapter : cppAdapter,
+)
+watch(language, (lang) => {
+  activeAdapter.value = lang === 'mips' ? mipsAdapter : cppAdapter
+})
+provideAdapterRegistry(activeAdapter)
 
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
 const memoryDiff = useMemoryDiff(() => sharedContext.memory.space, previousSnapshot) satisfies { value: MemoryDiff }
