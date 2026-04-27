@@ -3,9 +3,9 @@ import type { MemoryManager } from '~/composables/interpreter/memory'
 import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { MEMORY_SIZE } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import ByteMapOverlay from './ByteMapOverlay.vue'
 import MemoryMapByteRow from './MemoryMapByteRow.vue'
 
@@ -93,18 +93,18 @@ const lhsSet = computed<ReadonlySet<number>>(() => props.statementLhsAddresses ?
 const rhsSet = computed<ReadonlySet<number>>(() => props.statementRhsAddresses ?? new Set<number>())
 const selected = computed<number | null>(() => props.selectedAddress ?? null)
 
-const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 
 /** Whether the active language has a register file (currently MIPS only). */
 const hasRegisters = computed(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   return !!props.mem.space.registerNames?.length
 })
 
 /** Per-register row data: name + hex + dec. Reads through props.mem so we
  *  follow the language-aware shared context. */
 const registerRows = computed(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   const names = props.mem.space.registerNames
   if (!names)
     return []
@@ -185,7 +185,7 @@ const heapXOffset = computed(() => xOffsetFor(heapWidth.value, heapBytesPerRow.v
 
 /** Stack column: addresses 0 to MEMORY_SIZE/2 - 1, low addr at top */
 const stackRows = computed<number[]>(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   const end = MEMORY_SIZE / 2
   const bpr = stackBytesPerRow.value
   const rows: number[] = []
@@ -195,7 +195,7 @@ const stackRows = computed<number[]>(() => {
 
 /** Heap column: addresses MEMORY_SIZE/2 to MEMORY_SIZE - 1, low addr at top */
 const heapRows = computed<number[]>(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   const start = MEMORY_SIZE / 2
   const bpr = heapBytesPerRow.value
   const rows: number[] = []
@@ -213,12 +213,12 @@ const stackTotalHeight = computed(() => stackRows.value.length * ROW_HEIGHT)
 const heapTotalHeight = computed(() => heapRows.value.length * ROW_HEIGHT)
 
 const stackBytesUsed = computed(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   return props.mem.space.stackTop - 1
 })
 
 const heapBytesUsed = computed(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   return MEMORY_SIZE - props.mem.space.heapBottom
 })
 
