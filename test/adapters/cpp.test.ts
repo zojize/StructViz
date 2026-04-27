@@ -1,0 +1,97 @@
+// test/adapters/cpp.test.ts
+import { beforeAll, describe, expect, it } from 'vitest'
+import { computed, markRaw } from 'vue'
+import { Language, Parser } from 'web-tree-sitter'
+import { useCppAdapter } from '../../src/composables/adapters/cpp'
+
+let parser: Parser
+
+beforeAll(async () => {
+  await Parser.init()
+  const lang = await Language.load('public/tree-sitter-cpp.wasm')
+  parser = new Parser()
+  parser.setLanguage(lang)
+})
+
+function treeOf(source: string) {
+  const t = parser.parse(source)!
+  return computed(() => markRaw(t))
+}
+
+describe('cppAdapter', () => {
+  it('reports id, contract version, and features', () => {
+    const adapter = useCppAdapter(treeOf(''))
+    expect(adapter.id).toBe('cpp')
+    expect(adapter.contractVersion).toBe(1)
+    expect(adapter.features.semanticClass).toBe('byte-addressable')
+    expect(adapter.features.byteLevelMemory).toBe(true)
+    expect(adapter.features.registers).toBe(false)
+    expect(adapter.features.sourceLocations).toBe(true)
+  })
+
+  it('starts halted before init', () => {
+    const adapter = useCppAdapter(treeOf(''))
+    expect(adapter.state.halted).toBe(true)
+  })
+
+  it('init + step on a trivial program advances state', () => {
+    const tree = treeOf(`int main() { int x = 5; return 0; }`)
+    const adapter = useCppAdapter(tree)
+    adapter.init()
+    expect(adapter.state.halted).toBe(false)
+    const v0 = adapter.version.value
+    adapter.step()
+    expect(adapter.version.value).toBeGreaterThan(v0)
+    expect(adapter.state.currentLocation).not.toBeNull()
+  })
+
+  it('emits a step event on each step', () => {
+    const tree = treeOf(`int main() { int x = 5; return 0; }`)
+    const adapter = useCppAdapter(tree)
+    adapter.init()
+    const beforeLen = adapter.recentEvents.value.length
+    adapter.step()
+    const afterLen = adapter.recentEvents.value.length
+    expect(afterLen).toBeGreaterThan(beforeLen)
+    expect(adapter.recentEvents.value.some(e => e.kind === 'step')).toBe(true)
+  })
+
+  it('emits a halt event when program completes', () => {
+    const tree = treeOf(`int main() { return 0; }`)
+    const adapter = useCppAdapter(tree)
+    adapter.init()
+    let n = 0
+    while (!adapter.state.halted && n < 200) {
+      adapter.step()
+      n++
+    }
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.recentEvents.value.some(e => e.kind === 'halt')).toBe(true)
+  })
+
+  it('query.findAllocation passes through to MemoryManager', () => {
+    const tree = treeOf(`int main() { int x = 5; return 0; }`)
+    const adapter = useCppAdapter(tree)
+    adapter.init()
+    let n = 0
+    while (adapter.state.allocations.size <= 1 && n < 10) {
+      adapter.step()
+      n++
+    }
+    const someAlloc = [...adapter.state.allocations.values()].find(a => a.base > 0)
+    expect(someAlloc).toBeDefined()
+    const found = adapter.query.findAllocation(someAlloc!.base)
+    expect(found?.base).toBe(someAlloc!.base)
+  })
+
+  it('reset returns to halted with empty event log', () => {
+    const tree = treeOf(`int main() { int x = 5; return 0; }`)
+    const adapter = useCppAdapter(tree)
+    adapter.init()
+    adapter.step()
+    expect(adapter.recentEvents.value.length).toBeGreaterThan(0)
+    adapter.reset()
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.recentEvents.value.length).toBe(0)
+  })
+})
