@@ -124,31 +124,6 @@ function active() {
   return language.value === 'mips' ? mips : cppInterp
 }
 
-// Language-aware InterpreterContext for descendants of MemoryMap. Each
-// property reads through a getter so Vue's reactivity tracks the active
-// language's reactive sources. C++ properties not present in the MIPS model
-// (structs, allocations, envStack) return empty stubs, which makes the
-// MemoryMap render the byte view correctly while the allocation view simply
-// shows nothing for MIPS programs.
-type Empty = Readonly<Record<string, never>>
-const EMPTY_OBJ: Empty = Object.freeze({}) as Empty
-const EMPTY_ARR = Object.freeze([]) as readonly never[]
-const sharedContext = {
-  get structs() { return language.value === 'mips' ? EMPTY_OBJ : context.structs },
-  get structLayouts() { return language.value === 'mips' ? EMPTY_OBJ : context.structLayouts },
-  get structFieldMeta() { return language.value === 'mips' ? EMPTY_OBJ : context.structFieldMeta },
-  get structMeta() { return language.value === 'mips' ? EMPTY_OBJ : context.structMeta },
-  get functions() { return language.value === 'mips' ? EMPTY_OBJ : context.functions },
-  get globalEnv() { return language.value === 'mips' ? EMPTY_OBJ : context.globalEnv },
-  get envStack() { return language.value === 'mips' ? EMPTY_ARR : context.envStack },
-  get callStack() { return language.value === 'mips' ? EMPTY_ARR : context.callStack },
-  get memory() { return language.value === 'mips' ? mips.memory : context.memory },
-  get currentNode() { return language.value === 'mips' ? undefined : context.currentNode },
-  get hitBreakpoint() { return language.value === 'mips' ? false : context.hitBreakpoint },
-  get memoryVersion() { return language.value === 'mips' ? mips.context.memoryVersion : context.memoryVersion },
-  get endianness() { return language.value === 'mips' ? mips.memory.getEndianness() : context.endianness },
-} as Readonly<import('~/composables/interpreter/types').InterpreterContext>
-
 function setEndianness(e: 'le' | 'be') {
   if (language.value === 'mips')
     mips.memory.setEndianness(e)
@@ -156,7 +131,7 @@ function setEndianness(e: 'le' | 'be') {
     cppSetEndianness(e)
 }
 
-provideInterpreterContext(sharedContext, setEndianness)
+provideInterpreterContext(context, setEndianness)
 
 // Adapter registry — runs in parallel with the legacy context provide
 // during migration. Components migrate to useActiveAdapter() one by one;
@@ -176,7 +151,10 @@ watch(language, (lang) => {
 provideAdapterRegistry(activeAdapter)
 
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
-const memoryDiff = useMemoryDiff(() => sharedContext.memory.space, previousSnapshot) satisfies { value: MemoryDiff }
+const memoryDiff = useMemoryDiff(
+  () => (language.value === 'mips' ? mips.memory : context.memory).space,
+  previousSnapshot,
+) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
   const set = new Set<number>()
   for (const { start, end } of memoryDiff.value.changedRanges) {
@@ -195,13 +173,14 @@ const selectedByteDetail = computed(() => {
   if (addr === null)
     return null
   // eslint-disable-next-line ts/no-unused-expressions
-  sharedContext.memoryVersion // reactive dependency
-  const d = sharedContext.memory.describeByte(addr)
+  activeAdapter.value.version.value
+  const q = activeAdapter.value.query
+  const d = q.describeByte(addr)
   if (!d)
     return null
   return {
     address: addr,
-    byte: sharedContext.memory.space.buffer[addr],
+    byte: q.readByte(addr) ?? 0,
     path: d.path,
     leafType: d.leafType,
     isPadding: d.isPadding,
@@ -219,13 +198,12 @@ const selectedRawByte = computed(() => {
   if (addr === null)
     return null
   // eslint-disable-next-line ts/no-unused-expressions
-  sharedContext.memoryVersion // reactive dependency
-  const buf = sharedContext.memory.space.buffer
-  const written = sharedContext.memory.space.bytesWritten
+  activeAdapter.value.version.value
+  const q = activeAdapter.value.query
   return {
     address: addr,
-    byte: buf[addr] ?? 0,
-    isWritten: (written?.[addr] ?? 0) === 1,
+    byte: q.readByte(addr) ?? 0,
+    isWritten: q.isByteWritten(addr),
   }
 })
 /** Resolved type for the selected address, derived from its allocation layout. */
@@ -233,8 +211,8 @@ const selectedAlloc = computed(() => {
   if (selectedAddress.value === null)
     return null
   // eslint-disable-next-line ts/no-unused-expressions
-  sharedContext.memoryVersion // reactive dependency
-  return sharedContext.memory.findAllocation(selectedAddress.value) ?? null
+  activeAdapter.value.version.value
+  return activeAdapter.value.query.findAllocation(selectedAddress.value)
 })
 const selectedType = computed(() => {
   const a = selectedAlloc.value
@@ -479,7 +457,7 @@ function onMemoryMapSelectByteCell(addr: number) {
     clearSelection()
     return
   }
-  const alloc = sharedContext.memory.findAllocation(addr)
+  const alloc = activeAdapter.value.query.findAllocation(addr)
   selectedByteAddress.value = addr
   selectedAddress.value = (alloc && !alloc.dead) ? alloc.base : null
 }
@@ -745,12 +723,11 @@ onMounted(() => nextTick(reparentMonaco))
       <!-- Right: Visualization -->
       <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
         <Splitpanes horizontal class="h-full">
-          <!-- Memory map (works for both languages via the language-aware
-               sharedContext provided to descendants) -->
+          <!-- Memory map (works for both languages; mem prop picks the active language's MemoryManager) -->
           <Pane :size="50" :min-size="15">
             <div class="h-full overflow-hidden panel-border">
               <MemoryMap
-                :mem="sharedContext.memory"
+                :mem="language === 'mips' ? mips.memory : context.memory"
                 :changed-addresses="changedAddresses"
                 :selected-address="selectedAddress"
                 :selected-byte-address="selectedByteAddress"
@@ -870,7 +847,7 @@ onMounted(() => nextTick(reparentMonaco))
         <!-- Memory map (works for both languages via shared context) -->
         <div class="h-1/2 overflow-hidden panel-border">
           <MemoryMap
-            :mem="sharedContext.memory"
+            :mem="language === 'mips' ? mips.memory : context.memory"
             :changed-addresses="changedAddresses"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
