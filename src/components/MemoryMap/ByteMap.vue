@@ -493,11 +493,13 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
         <!-- Optional stdout strip — only renders when the program has printed
              something. Pre-line wrap so newlines surface without horizontal
              scroll. -->
-        <div v-if="stdout" class="whitespace-pre-wrap border-b border-gray-200 bg-gray-50/60 px-2 py-1 text-[11px] font-mono dark:border-gray-700 dark:bg-gray-900/40">
+        <div v-if="stdout" class="whitespace-pre-wrap border-b border-gray-200 bg-gray-100 px-2 py-1 text-[11px] font-mono dark:border-gray-700 dark:bg-gray-800">
           <div class="text-[9px] text-gray-500 tracking-wide uppercase dark:text-gray-400">
             stdout
           </div>
-          <div>{{ stdout }}</div>
+          <div class="text-gray-700 dark:text-gray-300">
+            {{ stdout }}
+          </div>
         </div>
 
         <!-- Scrollable register table. -->
@@ -520,7 +522,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
               <tr
                 v-for="r in registerRows"
                 :key="r.name"
-                class="border-t border-gray-200/50 dark:border-gray-800/50"
+                class="border-t border-gray-200/50 text-gray-700 dark:border-gray-800/50 dark:text-gray-300"
               >
                 <td class="py-0.5">
                   {{ r.name }}

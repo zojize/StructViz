@@ -781,7 +781,7 @@ onMounted(() => nextTick(reparentMonaco))
                   :byte-detail="selectedByteDetail"
                   @navigate="selectedAddress = $event"
                 />
-                <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
+                <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-gray-700 font-mono dark:text-gray-300">
                   <dt class="text-gray-500 dark:text-gray-400">
                     Address
                   </dt>
