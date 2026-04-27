@@ -1,4 +1,5 @@
 // src/composables/adapters/types.ts
+import type { Ref } from 'vue'
 import type { LayoutNode } from '../interpreter/layout'
 import type { Allocation, CppType, MemoryRegion } from '../interpreter/types'
 
@@ -146,8 +147,8 @@ export interface AdapterHandle {
   readonly contractVersion: number
   readonly features: Readonly<AdapterFeatures>
   readonly state: Readonly<AdapterState>
-  readonly version: any // Ref<number> or similar reactive value
-  readonly recentEvents: any // Ref<AdapterEvent[]> or similar reactive value
+  readonly version: Readonly<Ref<number>>
+  readonly recentEvents: Readonly<Ref<readonly AdapterEvent[]>>
   readonly query: AdapterQuery
   init: () => void
   step: () => StepResult

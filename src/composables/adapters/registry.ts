@@ -1,35 +1,29 @@
 // src/composables/adapters/registry.ts
-import type { InjectionKey, Ref } from 'vue'
+import type { InjectionKey, ShallowRef } from 'vue'
 import type { AdapterHandle } from './types'
 import { inject, provide } from 'vue'
 
-const ACTIVE_ADAPTER_KEY: InjectionKey<Ref<AdapterHandle>> = Symbol('active-adapter')
+const ACTIVE_ADAPTER_KEY: InjectionKey<ShallowRef<AdapterHandle>> = Symbol('active-adapter')
 
 /**
- * Provide the active adapter to descendants. The argument is a Ref so the
- * host (typically pages/index.vue) can swap adapters when the user picks a
- * different language; descendants reading via useActiveAdapter() see the
- * swap reactively.
+ * Provide the active adapter to descendants. The argument is a ShallowRef so
+ *  the host (typically pages/index.vue) can swap adapters when the user picks
+ *  a different language; descendants reading via useActiveAdapter() see the
+ *  swap reactively. ShallowRef avoids deep-unwrapping of nested refs inside
+ *  AdapterHandle (e.g. version, recentEvents).
  */
-export function provideAdapterRegistry(active: Ref<AdapterHandle>): void {
+export function provideAdapterRegistry(active: ShallowRef<AdapterHandle>): void {
   provide(ACTIVE_ADAPTER_KEY, active)
 }
 
 /**
- * Inject the currently-active adapter handle. Throws with a helpful message
- * if no parent provided one — catches setup-time mistakes early. Returns a
- * reactive proxy that behaves like a plain AdapterHandle but tracks the
- * current value from the parent's ref.
+ * Inject the currently-active adapter handle as a ShallowRef. Consumers
+ *  access via `.value` — this is the canonical Vue pattern that makes runtime
+ *  swaps reactive. Throws with a helpful message if no parent provided one.
  */
-export function useActiveAdapter(): AdapterHandle {
+export function useActiveAdapter(): Readonly<ShallowRef<AdapterHandle>> {
   const adapterRef = inject(ACTIVE_ADAPTER_KEY)
   if (!adapterRef)
     throw new Error('useActiveAdapter: no adapter provided. Call provideAdapterRegistry in a parent component.')
-
-  // Use a Proxy to make property access reactive while appearing as a plain object
-  return new Proxy({} as AdapterHandle, {
-    get(_, prop) {
-      return Reflect.get(adapterRef.value, prop)
-    },
-  })
+  return adapterRef
 }

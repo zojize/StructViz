@@ -1,8 +1,9 @@
 // test/adapters/registry.test.ts
-import type { AdapterHandle } from '../../src/composables/adapters/types'
+import type { Ref } from 'vue'
+import type { AdapterEvent, AdapterHandle } from '../../src/composables/adapters/types'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, ref, shallowRef } from 'vue'
 import { provideAdapterRegistry, useActiveAdapter } from '../../src/composables/adapters/registry'
 
 function makeStubAdapter(id: string): AdapterHandle {
@@ -26,8 +27,8 @@ function makeStubAdapter(id: string): AdapterHandle {
       frames: [],
       allocations: new Map(),
     },
-    version: ref(0),
-    recentEvents: ref([]),
+    version: ref(0) as Readonly<Ref<number>>,
+    recentEvents: ref([]) as Readonly<Ref<readonly AdapterEvent[]>>,
     query: {
       readByte: () => null,
       isByteWritten: () => false,
@@ -48,12 +49,12 @@ describe('adapter registry', () => {
     const Child = defineComponent({
       setup() {
         const a = useActiveAdapter()
-        return () => h('div', { 'data-id': a.id })
+        return () => h('div', { 'data-id': a.value.id })
       },
     })
     const Parent = defineComponent({
       setup() {
-        const active = ref<AdapterHandle>(adapter)
+        const active = shallowRef<AdapterHandle>(adapter)
         provideAdapterRegistry(active)
         return () => h(Child)
       },
@@ -68,12 +69,12 @@ describe('adapter registry', () => {
     const Child = defineComponent({
       setup() {
         const active = useActiveAdapter()
-        return () => h('div', { 'data-id': active.id })
+        return () => h('div', { 'data-id': active.value.id })
       },
     })
     const Parent = defineComponent({
       setup() {
-        const active = ref<AdapterHandle>(a)
+        const active = shallowRef<AdapterHandle>(a)
         provideAdapterRegistry(active)
         return () => h('div', [
           h(Child),
