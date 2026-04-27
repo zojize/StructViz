@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MemoryManager } from '~/composables/interpreter/memory'
 import { computed } from 'vue'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import MemoryMapByteCell from './MemoryMapByteCell.vue'
 
 const props = defineProps<{
@@ -19,11 +19,11 @@ defineEmits<{
   click: [address: number]
 }>()
 
-const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 
 /** Per-cell info for each of the bytesPerRow slots in the row */
 const cells = computed(() => {
-  void context.memoryVersion
+  void adapter.value.version.value
   const written = props.mem.space.bytesWritten
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
     const addr = props.rowStart + i

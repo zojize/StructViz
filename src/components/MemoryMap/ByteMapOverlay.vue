@@ -3,8 +3,8 @@ import type { HighlightKind } from './highlightColors'
 import type { OverlayGeometry } from './overlayGeometry'
 import type { MemoryManager } from '~/composables/interpreter/memory'
 import { computed } from 'vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import { BOOST_STROKE, BOOST_WIDTH, SVG_STYLES } from './highlightColors'
 import { allocationPath } from './overlayGeometry'
 
@@ -27,7 +27,7 @@ const props = defineProps<{
 }>()
 
 const hover = useHoverHighlight()
-const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 
 interface OverlayShape {
   key: string
@@ -91,7 +91,7 @@ const shapes = computed<OverlayShape[]>(() => {
   // Reactive dep — mem is markRaw so space.version wouldn't track; use the
   // interpreter's memoryVersion which the whole codebase uses for this.
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
+  adapter.value.version.value
 
   const out: OverlayShape[] = []
   const g = geometry.value
