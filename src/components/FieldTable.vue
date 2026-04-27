@@ -3,6 +3,7 @@ import type { CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
@@ -28,14 +29,18 @@ const emit = defineEmits<{
   navigate: [address: number]
 }>()
 
+// useInterpreterContext is kept for cpp-specific state (structLayouts,
+// memory.readScalar, memory.space) that isn't part of v1 of the adapter
+// contract. memoryVersion + findAllocation route through the adapter.
 const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const { decode } = useMemoryDecoder(() => context.memory)
 
 const alloc = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
-  return context.memory.findAllocation(props.address)
+  adapter.value.version.value // reactive dependency
+  return adapter.value.query.findAllocation(props.address)
 })
 
 const structName = computed(() => {
@@ -78,7 +83,7 @@ interface RefEntry {
 
 const referencedBy = computed((): RefEntry[] => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   const targetAddr = props.address
   const refs: RefEntry[] = []
   for (const a of context.memory.space.allocations.values()) {
@@ -105,7 +110,7 @@ const fields = computed((): FieldRow[] => {
   if (!structName.value)
     return []
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   const layout = context.structLayouts[structName.value]
   if (!layout || layout.kind !== 'struct')
     return []

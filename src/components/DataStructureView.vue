@@ -3,6 +3,7 @@ import type { ArrowAnchor, ArrowStyle, CppType, FieldDirection } from '~/composa
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
@@ -21,7 +22,11 @@ const emit = defineEmits<{
   hoverVariable: [name: string | null]
 }>()
 
+// useInterpreterContext is kept for cpp-specific state (envStack,
+// structLayouts, currentNode) that isn't part of v1 of the adapter
+// contract. memoryVersion + findAllocation route through the adapter.
 const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const pointerGraph = usePointerGraph(context)
 
@@ -42,7 +47,7 @@ interface DataItem {
 const subCellAddresses = computed(() => {
   const sub = new Set<number>()
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   for (const alloc of context.memory.space.allocations.values()) {
     if (alloc.dead)
       continue
@@ -96,7 +101,7 @@ const standaloneItems = computed((): DataItem[] => {
   const seen = new Set<number>()
 
   function addItem(name: string, address: number, type: CppType, dimmed: boolean, varName: string | null = null) {
-    const alloc = context.memory.findAllocation(address)
+    const alloc = adapter.value.query.findAllocation(address)
     if (!alloc || alloc.dead || seen.has(address))
       return
     if (subCells.has(address))
@@ -133,7 +138,7 @@ const standaloneItems = computed((): DataItem[] => {
 
   // Live heap data (allocations not owned by any in-scope variable)
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   for (const alloc of context.memory.space.allocations.values()) {
     if (alloc.dead || alloc.region !== 'heap')
       continue
@@ -473,7 +478,7 @@ function pointerTargetBase(item: DataItem): number | null {
   }
   if (!raw)
     return null
-  const alloc = context.memory.findAllocation(raw)
+  const alloc = adapter.value.query.findAllocation(raw)
   if (!alloc || alloc.dead)
     return null
   return alloc.base
@@ -1161,8 +1166,8 @@ watch(() => props.selectedAddress, (addr) => {
  *  card produces the same primary-emphasis arrow in MemoryMap. */
 function pointerArrowFor(fieldAddr: number) {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
-  const info = context.memory.describeByte(fieldAddr)
+  adapter.value.version.value
+  const info = adapter.value.query.describeByte(fieldAddr)
   if (!info || info.isPadding || info.allocation.dead)
     return null
   const leafType = info.leafType
