@@ -1,0 +1,99 @@
+// test/adapters/registry.test.ts
+import type { AdapterHandle } from '../../src/composables/adapters/types'
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import { defineComponent, h, ref } from 'vue'
+import { provideAdapterRegistry, useActiveAdapter } from '../../src/composables/adapters/registry'
+
+function makeStubAdapter(id: string): AdapterHandle {
+  return {
+    id,
+    contractVersion: 1,
+    features: {
+      semanticClass: 'byte-addressable',
+      byteLevelMemory: true,
+      registers: false,
+      refcount: false,
+      taggedValues: false,
+      breakpoints: false,
+      sourceLocations: false,
+    },
+    state: {
+      halted: false,
+      currentLocation: null,
+      stdout: '',
+      error: null,
+      frames: [],
+      allocations: new Map(),
+    },
+    version: ref(0),
+    recentEvents: ref([]),
+    query: {
+      readByte: () => null,
+      isByteWritten: () => false,
+      findAllocation: () => null,
+      describeByte: () => null,
+      readRegister: () => { throw new Error('no registers') },
+    },
+    init: () => {},
+    step: () => ({ done: false, hitBreakpoint: false }),
+    reset: () => {},
+    dispose: () => {},
+  }
+}
+
+describe('adapter registry', () => {
+  it('provides the active adapter to descendants', () => {
+    const adapter = makeStubAdapter('test')
+    const Child = defineComponent({
+      setup() {
+        const a = useActiveAdapter()
+        return () => h('div', { 'data-id': a.id })
+      },
+    })
+    const Parent = defineComponent({
+      setup() {
+        const active = ref<AdapterHandle>(adapter)
+        provideAdapterRegistry(active)
+        return () => h(Child)
+      },
+    })
+    const wrapper = mount(Parent)
+    expect(wrapper.find('[data-id]').attributes('data-id')).toBe('test')
+  })
+
+  it('switches active adapter reactively', async () => {
+    const a = makeStubAdapter('a')
+    const b = makeStubAdapter('b')
+    const Child = defineComponent({
+      setup() {
+        const active = useActiveAdapter()
+        return () => h('div', { 'data-id': active.id })
+      },
+    })
+    const Parent = defineComponent({
+      setup() {
+        const active = ref<AdapterHandle>(a)
+        provideAdapterRegistry(active)
+        return () => h('div', [
+          h(Child),
+          h('button', { onClick: () => { active.value = b } }, 'switch'),
+        ])
+      },
+    })
+    const wrapper = mount(Parent)
+    expect(wrapper.find('[data-id]').attributes('data-id')).toBe('a')
+    await wrapper.find('button').trigger('click')
+    expect(wrapper.find('[data-id]').attributes('data-id')).toBe('b')
+  })
+
+  it('throws helpful error when no adapter is provided', () => {
+    const Child = defineComponent({
+      setup() {
+        useActiveAdapter()
+        return () => h('div')
+      },
+    })
+    expect(() => mount(Child)).toThrow(/no adapter provided/i)
+  })
+})
