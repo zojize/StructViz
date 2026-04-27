@@ -12,7 +12,6 @@ import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
-import MipsMemoryView from '~/components/MipsMemoryView.vue'
 import RegisterPanel from '~/components/RegisterPanel.vue'
 import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
@@ -114,16 +113,50 @@ const tree = computed(() => {
 // ---- Interpreter ----
 
 const cppInterp = useCppInterpreter(tree)
-const { setEndianness, context, isActive } = cppInterp
-provideInterpreterContext(context, setEndianness)
+const { setEndianness: cppSetEndianness, context, isActive } = cppInterp
 
 const mips = useMipsInterpreter(code)
 
 function active() {
   return language.value === 'mips' ? mips : cppInterp
 }
+
+// Language-aware InterpreterContext for descendants of MemoryMap. Each
+// property reads through a getter so Vue's reactivity tracks the active
+// language's reactive sources. C++ properties not present in the MIPS model
+// (structs, allocations, envStack) return empty stubs, which makes the
+// MemoryMap render the byte view correctly while the allocation view simply
+// shows nothing for MIPS programs.
+type Empty = Readonly<Record<string, never>>
+const EMPTY_OBJ: Empty = Object.freeze({}) as Empty
+const EMPTY_ARR = Object.freeze([]) as readonly never[]
+const sharedContext = {
+  get structs() { return language.value === 'mips' ? EMPTY_OBJ : context.structs },
+  get structLayouts() { return language.value === 'mips' ? EMPTY_OBJ : context.structLayouts },
+  get structFieldMeta() { return language.value === 'mips' ? EMPTY_OBJ : context.structFieldMeta },
+  get structMeta() { return language.value === 'mips' ? EMPTY_OBJ : context.structMeta },
+  get functions() { return language.value === 'mips' ? EMPTY_OBJ : context.functions },
+  get globalEnv() { return language.value === 'mips' ? EMPTY_OBJ : context.globalEnv },
+  get envStack() { return language.value === 'mips' ? EMPTY_ARR : context.envStack },
+  get callStack() { return language.value === 'mips' ? EMPTY_ARR : context.callStack },
+  get memory() { return language.value === 'mips' ? mips.memory : context.memory },
+  get currentNode() { return language.value === 'mips' ? undefined : context.currentNode },
+  get hitBreakpoint() { return language.value === 'mips' ? false : context.hitBreakpoint },
+  get memoryVersion() { return language.value === 'mips' ? mips.context.memoryVersion : context.memoryVersion },
+  get endianness() { return language.value === 'mips' ? mips.memory.getEndianness() : context.endianness },
+} as Readonly<import('~/composables/interpreter/types').InterpreterContext>
+
+function setEndianness(e: 'le' | 'be') {
+  if (language.value === 'mips')
+    mips.memory.setEndianness(e)
+  else
+    cppSetEndianness(e)
+}
+
+provideInterpreterContext(sharedContext, setEndianness)
+
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
-const memoryDiff = useMemoryDiff(() => context.memory.space, previousSnapshot) satisfies { value: MemoryDiff }
+const memoryDiff = useMemoryDiff(() => sharedContext.memory.space, previousSnapshot) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
   const set = new Set<number>()
   for (const { start, end } of memoryDiff.value.changedRanges) {
@@ -667,12 +700,12 @@ onMounted(() => nextTick(reparentMonaco))
       <!-- Right: Visualization -->
       <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
         <Splitpanes horizontal class="h-full">
-          <!-- Memory map -->
+          <!-- Memory map (works for both languages via the language-aware
+               sharedContext provided to descendants) -->
           <Pane :size="50" :min-size="15">
             <div class="h-full overflow-hidden panel-border">
               <MemoryMap
-                v-if="language === 'cpp'"
-                :mem="context.memory"
+                :mem="sharedContext.memory"
                 :changed-addresses="changedAddresses"
                 :selected-address="selectedAddress"
                 :selected-byte-address="selectedByteAddress"
@@ -681,12 +714,6 @@ onMounted(() => nextTick(reparentMonaco))
                 @select-cell="onMemoryMapSelectCell($event)"
                 @select-byte-cell="onMemoryMapSelectByteCell($event)"
                 @hover-variable="highlightVariable($event, context.currentNode)"
-              />
-              <MipsMemoryView
-                v-else-if="language === 'mips'"
-                class="h-full overflow-auto p-3"
-                :memory="mips.memory"
-                :version="mips.context.memoryVersion"
               />
             </div>
           </Pane>
@@ -775,17 +802,10 @@ onMounted(() => nextTick(reparentMonaco))
 
       <!-- Viz tab -->
       <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
-        <!-- Memory map -->
+        <!-- Memory map (works for both languages via shared context) -->
         <div class="h-1/2 overflow-hidden panel-border">
-          <MipsMemoryView
-            v-if="language === 'mips'"
-            class="h-full overflow-auto p-3"
-            :memory="mips.memory"
-            :version="mips.context.memoryVersion"
-          />
           <MemoryMap
-            v-else
-            :mem="context.memory"
+            :mem="sharedContext.memory"
             :changed-addresses="changedAddresses"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
