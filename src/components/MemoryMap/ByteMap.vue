@@ -15,6 +15,16 @@ const props = defineProps<{
   statementLhsAddresses?: ReadonlySet<number>
   statementRhsAddresses?: ReadonlySet<number>
   selectedAddress?: number | null
+  /** MIPS-only: program counter (instruction index). Shown in the registers
+   *  column header when the register file is initialized. */
+  pc?: number
+  /** MIPS-only: source line of the current instruction. */
+  currentLine?: number
+  /** MIPS-only: program halted via syscall 10. Shown as a HALTED badge. */
+  halted?: boolean
+  /** MIPS-only: stdout buffer from print syscalls. Shown above the register
+   *  table when non-empty. */
+  stdout?: string
 }>()
 
 const emit = defineEmits<{
@@ -84,6 +94,29 @@ const rhsSet = computed<ReadonlySet<number>>(() => props.statementRhsAddresses ?
 const selected = computed<number | null>(() => props.selectedAddress ?? null)
 
 const context = useInterpreterContext()
+
+/** Whether the active language has a register file (currently MIPS only). */
+const hasRegisters = computed(() => {
+  void context.memoryVersion
+  return !!props.mem.space.registerNames?.length
+})
+
+/** Per-register row data: name + hex + dec. Reads through props.mem so we
+ *  follow the language-aware shared context. */
+const registerRows = computed(() => {
+  void context.memoryVersion
+  const names = props.mem.space.registerNames
+  if (!names)
+    return []
+  return names.map((name) => {
+    const v = props.mem.readRegister(name)
+    return {
+      name,
+      hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`,
+      dec: v.toString(10),
+    }
+  })
+})
 
 // ---- Responsive bytes-per-row ----
 
@@ -396,6 +429,74 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
               :selected-address="selected"
             />
           </div>
+        </div>
+      </Pane>
+
+      <!-- ── Registers column (only when the language declares a register
+           file — currently MIPS only). Sits next to memory because
+           registers commonly hold pointers into it. ── -->
+      <Pane
+        v-if="hasRegisters"
+        :size="30"
+        :min-size="15"
+        data-testid="register-panel"
+        class="register-panel min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800"
+      >
+        <!-- Sticky header: title + compact PC / line / halted indicators -->
+        <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
+          <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
+            Registers
+          </span>
+          <div v-if="pc !== undefined" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
+            <span>PC={{ pc }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
+            <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
+          </div>
+        </div>
+
+        <!-- Optional stdout strip — only renders when the program has printed
+             something. Pre-line wrap so newlines surface without horizontal
+             scroll. -->
+        <div v-if="stdout" class="whitespace-pre-wrap border-b border-gray-200 bg-gray-50/60 px-2 py-1 text-[11px] font-mono dark:border-gray-700 dark:bg-gray-900/40">
+          <div class="text-[9px] text-gray-500 tracking-wide uppercase">
+            stdout
+          </div>
+          <div>{{ stdout }}</div>
+        </div>
+
+        <!-- Scrollable register table. -->
+        <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
+          <table class="w-full text-[11px] font-mono">
+            <thead>
+              <tr class="text-left text-gray-500">
+                <th class="py-0.5">
+                  Name
+                </th>
+                <th class="py-0.5">
+                  Hex
+                </th>
+                <th class="py-0.5 text-right">
+                  Dec
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in registerRows"
+                :key="r.name"
+                class="border-t border-gray-200/50 dark:border-gray-800/50"
+              >
+                <td class="py-0.5">
+                  {{ r.name }}
+                </td>
+                <td class="py-0.5">
+                  {{ r.hex }}
+                </td>
+                <td class="py-0.5 text-right">
+                  {{ r.dec }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </Pane>
     </Splitpanes>

@@ -19,6 +19,17 @@ const props = defineProps<{
   /** Precise byte clicked in Bytes view — lets a struct field pointer pin
    *  its arrow even though the owning selection is the whole struct. */
   selectedByteAddress?: number | null
+  /** MIPS-only status passed through to the registers column inside ByteMap. */
+  pc?: number
+  currentLine?: number
+  halted?: boolean
+  stdout?: string
+  /** When true, hide the Allocations tab and lock to byte mode. The register
+   *  column lives inside byte view, and languages without C-style allocations
+   *  (e.g. MIPS) have nothing to show in allocation mode — byte view is the
+   *  only meaningful default. The user's cpp mode preference in localStorage
+   *  is preserved across the switch. */
+  forceByteView?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -27,8 +38,17 @@ const emit = defineEmits<{
   hoverVariable: [name: string | null]
 }>()
 
-// Persist view preference across sessions.
-const mode = useLocalStorage<'allocation' | 'byte'>('viz-list.memory-map-mode', 'allocation')
+// Persist view preference across sessions. When `forceByteView` is set the
+// stored preference is ignored and writes are blocked, so toggling between
+// languages keeps the cpp mode without the MIPS visit clobbering it.
+const modeStorage = useLocalStorage<'allocation' | 'byte'>('viz-list.memory-map-mode', 'allocation')
+const mode = computed<'allocation' | 'byte'>({
+  get: () => props.forceByteView ? 'byte' : modeStorage.value,
+  set: (v) => {
+    if (!props.forceByteView)
+      modeStorage.value = v
+  },
+})
 const showAllArrows = useLocalStorage('viz-list.show-all-pointer-arrows', false)
 
 const hover = useHoverHighlight()
@@ -164,6 +184,7 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
            adjacent LE/BE toggle (which has a 1px border) — prevents a 2px
            height jump in the toolbar when switching to Bytes mode. -->
       <button
+        v-if="!forceByteView"
         type="button"
         class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
         :class="mode === 'allocation' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
@@ -173,6 +194,7 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         Allocations
       </button>
       <button
+        v-if="!forceByteView"
         type="button"
         class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
         :class="mode === 'byte' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
@@ -227,6 +249,10 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
           :selected-address="selectedAddress"
+          :pc="pc"
+          :current-line="currentLine"
+          :halted="halted"
+          :stdout="stdout"
           @select-cell="emit('selectByteCell', $event)"
         />
       </KeepAlive>

@@ -11,6 +11,10 @@ import { MipsParseError } from './types'
 
 export function useMipsInterpreter(source: MaybeRefOrGetter<string>) {
   const mem: MemoryManager = createAddressSpace()
+  // Initialize the register file eagerly so the registers column in the byte
+  // view renders even before the user clicks Run. Subsequent reset() calls
+  // reinitialize idempotently.
+  mem.initRegisters(MIPS_REGISTERS)
   const context = reactive<MipsContext>({
     program: undefined,
     pc: 0,

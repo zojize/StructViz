@@ -12,7 +12,6 @@ import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
-import RegisterPanel from '~/components/RegisterPanel.vue'
 import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -175,16 +174,37 @@ const selectedByteDetail = computed(() => {
   if (addr === null)
     return null
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
-  const d = context.memory.describeByte(addr)
+  sharedContext.memoryVersion // reactive dependency
+  const d = sharedContext.memory.describeByte(addr)
   if (!d)
     return null
   return {
     address: addr,
-    byte: context.memory.space.buffer[addr],
+    byte: sharedContext.memory.space.buffer[addr],
     path: d.path,
     leafType: d.leafType,
     isPadding: d.isPadding,
+  }
+})
+/**
+ * Raw byte info for any selected byte — includes the cases where there's no
+ * live allocation backing it (MIPS sw target, dead-allocation byte, or
+ * uninitialized byte the user clicked to inspect). Always non-null when a
+ * byte is selected; the detail pane uses it as the fallback when there's no
+ * typed FieldTable to render.
+ */
+const selectedRawByte = computed(() => {
+  const addr = selectedByteAddress.value
+  if (addr === null)
+    return null
+  // eslint-disable-next-line ts/no-unused-expressions
+  sharedContext.memoryVersion // reactive dependency
+  const buf = sharedContext.memory.space.buffer
+  const written = sharedContext.memory.space.bytesWritten
+  return {
+    address: addr,
+    byte: buf[addr] ?? 0,
+    isWritten: (written?.[addr] ?? 0) === 1,
   }
 })
 /** Resolved type for the selected address, derived from its allocation layout. */
@@ -192,8 +212,8 @@ const selectedAlloc = computed(() => {
   if (selectedAddress.value === null)
     return null
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
-  return context.memory.findAllocation(selectedAddress.value) ?? null
+  sharedContext.memoryVersion // reactive dependency
+  return sharedContext.memory.findAllocation(selectedAddress.value) ?? null
 })
 const selectedType = computed(() => {
   const a = selectedAlloc.value
@@ -428,15 +448,19 @@ function onMemoryMapSelectCell(addr: number) {
   selectedAddress.value = selectedAddress.value === addr ? null : addr
 }
 
-/** Handle a click on a raw byte cell in ByteMap. */
+/** Handle a click on a raw byte cell in ByteMap. Any byte is selectable —
+ *  bytes outside an allocation (e.g. MIPS sw target with no type yet, or
+ *  uninitialized bytes a user wants to inspect) still have details (address,
+ *  raw value, written/uninitialized status), so opening the detail panel
+ *  for them is honest. Re-clicking the selected byte deselects it. */
 function onMemoryMapSelectByteCell(addr: number) {
-  const alloc = context.memory.findAllocation(addr)
-  if (!alloc || alloc.dead) {
+  if (selectedByteAddress.value === addr) {
     clearSelection()
     return
   }
+  const alloc = sharedContext.memory.findAllocation(addr)
   selectedByteAddress.value = addr
-  selectedAddress.value = alloc.base
+  selectedAddress.value = (alloc && !alloc.dead) ? alloc.base : null
 }
 
 function handleReset() {
@@ -711,6 +735,11 @@ onMounted(() => nextTick(reparentMonaco))
                 :selected-byte-address="selectedByteAddress"
                 :statement-lhs-addresses="lhsAddresses"
                 :statement-rhs-addresses="rhsAddresses"
+                :pc="language === 'mips' ? mips.context.pc : undefined"
+                :current-line="language === 'mips' ? mips.context.currentLine : undefined"
+                :halted="language === 'mips' ? mips.context.halted : undefined"
+                :stdout="language === 'mips' ? mips.context.stdout : undefined"
+                :force-byte-view="language === 'mips'"
                 @select-cell="onMemoryMapSelectCell($event)"
                 @select-byte-cell="onMemoryMapSelectByteCell($event)"
                 @hover-variable="highlightVariable($event, context.currentNode)"
@@ -722,27 +751,19 @@ onMounted(() => nextTick(reparentMonaco))
             <Splitpanes class="h-full">
               <Pane :min-size="30">
                 <div class="h-full overflow-hidden panel-border">
+                  <!-- DS view stays mounted for both languages. Empty for
+                       MIPS today; future "interpret as" feature will paint
+                       interpreted byte-range overlays here. -->
                   <DataStructureView
-                    v-if="language === 'cpp'"
                     :selected-address="selectedAddress"
                     :statement-lhs-addresses="lhsAddresses"
                     :statement-rhs-addresses="rhsAddresses"
                     @select-node="selectedAddress = $event"
                     @hover-variable="highlightVariable($event, context.currentNode)"
                   />
-                  <RegisterPanel
-                    v-else-if="language === 'mips'"
-                    class="h-full overflow-auto p-3"
-                    :memory="mips.memory"
-                    :version="mips.context.memoryVersion"
-                    :pc="mips.context.pc"
-                    :current-line="mips.context.currentLine"
-                    :stdout="mips.context.stdout"
-                    :halted="mips.context.halted"
-                  />
                 </div>
               </Pane>
-              <Pane v-if="selectedAlloc && selectedType && !running" :size="35" :min-size="15" class="overflow-auto p-2">
+              <Pane v-if="selectedByteAddress !== null && !running" :size="35" :min-size="15" class="overflow-auto p-2">
                 <div class="mb-1.5 flex items-center justify-between">
                   <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
                   <button
@@ -753,12 +774,35 @@ onMounted(() => nextTick(reparentMonaco))
                   />
                 </div>
                 <FieldTable
+                  v-if="selectedAlloc && selectedType"
                   :address="selectedAddress!"
                   :type="selectedType!"
                   :changed-addresses="changedAddresses"
                   :byte-detail="selectedByteDetail"
                   @navigate="selectedAddress = $event"
                 />
+                <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
+                  <dt class="text-gray-500">
+                    Address
+                  </dt>
+                  <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
+                  <dt class="text-gray-500">
+                    Hex
+                  </dt>
+                  <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
+                  <dt class="text-gray-500">
+                    Dec
+                  </dt>
+                  <dd>{{ selectedRawByte.byte }}</dd>
+                  <dt class="text-gray-500">
+                    Bin
+                  </dt>
+                  <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
+                  <dt class="text-gray-500">
+                    Status
+                  </dt>
+                  <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
+                </dl>
               </Pane>
             </Splitpanes>
           </Pane>
@@ -810,6 +854,10 @@ onMounted(() => nextTick(reparentMonaco))
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
             :statement-rhs-addresses="rhsAddresses"
+            :pc="language === 'mips' ? mips.context.pc : undefined"
+            :current-line="language === 'mips' ? mips.context.currentLine : undefined"
+            :halted="language === 'mips' ? mips.context.halted : undefined"
+            :stdout="language === 'mips' ? mips.context.stdout : undefined"
             @select-cell="onMemoryMapSelectCell($event)"
             @select-byte-cell="onMemoryMapSelectByteCell($event)"
             @hover-variable="highlightVariable($event, context.currentNode)"
@@ -818,22 +866,11 @@ onMounted(() => nextTick(reparentMonaco))
         <!-- Data structure view (cpp) or register panel (mips) -->
         <div class="min-h-0 flex-1 overflow-hidden panel-border">
           <DataStructureView
-            v-if="language === 'cpp'"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
             :statement-rhs-addresses="rhsAddresses"
             @select-node="selectedAddress = $event"
             @hover-variable="highlightVariable($event, context.currentNode)"
-          />
-          <RegisterPanel
-            v-else-if="language === 'mips'"
-            class="h-full overflow-auto p-3"
-            :memory="mips.memory"
-            :version="mips.context.memoryVersion"
-            :pc="mips.context.pc"
-            :current-line="mips.context.currentLine"
-            :stdout="mips.context.stdout"
-            :halted="mips.context.halted"
           />
         </div>
         <!-- Detail panel (bottom sheet on mobile) -->
@@ -843,7 +880,7 @@ onMounted(() => nextTick(reparentMonaco))
           leave-active-class="transition-all duration-150 ease-in"
           leave-to-class="translate-y-full"
         >
-          <div v-if="selectedAlloc && selectedType && !running" class="max-h-1/3 overflow-auto border-t border-gray-200 bg-white p-2 dark:border-gray-800 dark:bg-gray-900">
+          <div v-if="selectedByteAddress !== null && !running" class="max-h-1/3 overflow-auto border-t border-gray-200 bg-white p-2 dark:border-gray-800 dark:bg-gray-900">
             <div class="mb-1.5 flex items-center justify-between">
               <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
               <button
@@ -854,12 +891,35 @@ onMounted(() => nextTick(reparentMonaco))
               />
             </div>
             <FieldTable
+              v-if="selectedAlloc && selectedType"
               :address="selectedAddress!"
               :type="selectedType!"
               :changed-addresses="changedAddresses"
               :byte-detail="selectedByteDetail"
               @navigate="selectedAddress = $event"
             />
+            <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
+              <dt class="text-gray-500">
+                Address
+              </dt>
+              <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
+              <dt class="text-gray-500">
+                Hex
+              </dt>
+              <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
+              <dt class="text-gray-500">
+                Dec
+              </dt>
+              <dd>{{ selectedRawByte.byte }}</dd>
+              <dt class="text-gray-500">
+                Bin
+              </dt>
+              <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
+              <dt class="text-gray-500">
+                Status
+              </dt>
+              <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
+            </dl>
           </div>
         </Transition>
       </div>
