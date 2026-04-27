@@ -2,15 +2,15 @@ import type { MaybeRefOrGetter } from 'vue'
 import type { MemoryManager } from './interpreter/memory'
 import type { CppType } from './interpreter/types'
 import { computed, toValue } from 'vue'
-import { useInterpreterContext } from './useInterpreterContext'
+import { useActiveAdapter } from './adapters/registry'
 
 export function useMemoryDecoder(mem: MaybeRefOrGetter<MemoryManager>) {
   const m = computed(() => toValue(mem))
-  const context = useInterpreterContext()
+  const adapter = useActiveAdapter()
 
   function decode(address: number, type: CppType): string {
     // Depend on memoryVersion for reactivity.
-    void context.memoryVersion
+    void adapter.value.version.value
     if (typeof type === 'string') {
       const v = m.value.readScalar(address, type)
       return formatPrimitive(v, type)
@@ -24,7 +24,7 @@ export function useMemoryDecoder(mem: MaybeRefOrGetter<MemoryManager>) {
 
   function hex(address: number, size: number): string {
     // Depend on memoryVersion for reactivity.
-    void context.memoryVersion
+    void adapter.value.version.value
     const bytes: string[] = []
     for (let i = 0; i < size; i++)
       bytes.push(m.value.space.buffer[address + i].toString(16).padStart(2, '0'))

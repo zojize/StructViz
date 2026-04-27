@@ -2,6 +2,7 @@
 import type { CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatType } from '~/composables/interpreter/helpers'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
 
@@ -24,7 +25,11 @@ const emit = defineEmits<{
   hoverNode: [address: number | null]
 }>()
 
+// useInterpreterContext is kept for typed reads (context.memory.readScalar)
+// not in v1 of the adapter contract. memoryVersion + findAllocation route
+// through the adapter.
 const context = useInterpreterContext()
+const adapter = useActiveAdapter()
 
 // ---- Computed data ----
 
@@ -42,7 +47,7 @@ const structName = computed(() => {
 /** Formatted primitive value (re-reads from reactive memory each step) */
 const primitiveDisplay = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   if (!isPrimitive.value)
     return ''
   try {
@@ -57,7 +62,7 @@ const primitiveDisplay = computed(() => {
 /** Pointer target address */
 const pointerAddress = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   if (!isPointer.value || typeof props.type !== 'object' || props.type.type !== 'pointer')
     return 0
   try {
@@ -78,7 +83,7 @@ const structFields = computed((): FieldEntry[] => {
   if (!structName.value)
     return []
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency — re-evaluate each step
+  adapter.value.version.value // reactive dependency — re-evaluate each step
   const layout = context.structLayouts[structName.value]
   if (!layout || layout.kind !== 'struct')
     return []
@@ -124,10 +129,10 @@ interface ArrayEntry {
 
 const arrayElements = computed((): ArrayEntry[] => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency — re-evaluate each step
+  adapter.value.version.value // reactive dependency — re-evaluate each step
   if (typeof props.type !== 'object' || props.type.type !== 'array')
     return []
-  const alloc = context.memory.findAllocation(props.address)
+  const alloc = adapter.value.query.findAllocation(props.address)
   if (!alloc || alloc.layout.kind !== 'array')
     return []
   const arrLayout = alloc.layout

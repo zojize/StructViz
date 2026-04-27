@@ -438,7 +438,7 @@ function clearSelection() {
 
 /** Handle a click on an allocation cell in AllocationMap (toggle selection). */
 function onMemoryMapSelectCell(addr: number) {
-  const alloc = context.memory.findAllocation(addr)
+  const alloc = activeAdapter.value.query.findAllocation(addr)
   if (!alloc || alloc.dead) {
     clearSelection()
     return
@@ -488,7 +488,7 @@ function handlePause() {
 
 function runStep() {
   try {
-    previousSnapshot.value = snapshotSpace(context.memory.space)
+    previousSnapshot.value = snapshotSpace((language.value === 'mips' ? mips.memory : context.memory).space)
     const result = active().step() as { done: boolean, breakpoint?: boolean }
     if (result.done || result.breakpoint)
       pause()
