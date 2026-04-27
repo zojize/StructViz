@@ -270,6 +270,43 @@ if (import.meta.env.DEV) {
       }
     },
   }
+  ;(window as unknown as { __mipsViz: unknown }).__mipsViz = {
+    templates: mipsTemplateNames,
+    isRunning: () => running.value,
+    isActive: () => mips.isActive.value,
+    snapshot() {
+      // eslint-disable-next-line ts/no-unused-expressions
+      mips.context.memoryVersion // read for reactive stability
+      const names = mips.memory.space.registerNames ?? []
+      const registers: Record<string, string> = {}
+      for (const name of names) {
+        const v = mips.memory.readRegister(name)
+        registers[name] = `0x${(v >>> 0).toString(16).padStart(8, '0')}`
+      }
+      // Hex dump of bytes 0..highest_nonzero, space-separated. Captures
+      // every sw destination so memory-touching templates leave a visible
+      // diff, while templates that never store stay an empty string.
+      const buf = mips.memory.space.buffer
+      let highest = -1
+      for (let i = buf.length - 1; i >= 0; i--) {
+        if (buf[i] !== 0) {
+          highest = i
+          break
+        }
+      }
+      const memoryBytes: string[] = []
+      for (let i = 0; i <= highest; i++)
+        memoryBytes.push(buf[i].toString(16).padStart(2, '0'))
+      return {
+        halted: mips.context.halted,
+        pc: mips.context.pc,
+        pausedAtLine: mips.context.currentLine ?? null,
+        stdout: mips.context.stdout,
+        registers,
+        memory: memoryBytes.join(' '),
+      }
+    },
+  }
 }
 
 // ---- Template switching ----
