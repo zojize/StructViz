@@ -10,6 +10,14 @@ const props = defineProps<{
   isDead: boolean
   /** When true, show a border-left allocation-boundary indicator */
   isBoundary?: boolean
+  /**
+   * Byte was written by the program but isn't covered by an allocation.
+   * Used by languages (e.g. MIPS) that store to memory without registering
+   * structured allocations. Drives a neutral, visible "alive but untyped"
+   * style — distinct from kind-coloured (allocated + typed) and from
+   * dim-transparent (uninitialized).
+   */
+  isLive?: boolean
   /** Leaf type of this byte per describeByte(); drives colour-coding */
   leafType?: CppType
 }>()
@@ -78,17 +86,22 @@ const KIND_BORDER: Record<Kind, string[]> = {
 const rowClasses = computed(() => {
   const cs: string[] = []
 
-  if (!props.allocation) {
+  if (props.allocation) {
+    if (props.isDead)
+      cs.push('opacity-40', 'bg-gray-100', 'dark:bg-gray-800/40')
+    else if (props.isPadding)
+      cs.push('byte-cell-padding', 'bg-gray-100', 'dark:bg-gray-800/40')
+    else if (kind.value)
+      cs.push(...KIND_BG[kind.value])
+  }
+  else if (props.isLive) {
+    // Alive but untyped (e.g. MIPS sw target). Neutral but clearly visible —
+    // distinct from kind-coloured allocations and from dim-transparent
+    // uninitialized cells.
+    cs.push('bg-gray-200/60', 'dark:bg-gray-700/40')
+  }
+  else {
     cs.push('bg-transparent')
-  }
-  else if (props.isDead) {
-    cs.push('opacity-40', 'bg-gray-100', 'dark:bg-gray-800/40')
-  }
-  else if (props.isPadding) {
-    cs.push('byte-cell-padding', 'bg-gray-100', 'dark:bg-gray-800/40')
-  }
-  else if (kind.value) {
-    cs.push(...KIND_BG[kind.value])
   }
 
   // Allocation boundary: stronger left border in the kind colour
@@ -100,17 +113,19 @@ const rowClasses = computed(() => {
 
 const hexClasses = computed(() => {
   const cs: string[] = ['font-mono', 'font-bold', 'text-sm']
-  if (!props.allocation) {
+  if (props.allocation) {
+    if (props.isDead)
+      cs.push('line-through', 'text-gray-400', 'dark:text-gray-600')
+    else if (props.isPadding)
+      cs.push('text-gray-400', 'dark:text-gray-500')
+    else if (kind.value)
+      cs.push(...KIND_TEXT[kind.value])
+  }
+  else if (props.isLive) {
+    cs.push('text-gray-700', 'dark:text-gray-200')
+  }
+  else {
     cs.push('text-gray-300', 'dark:text-gray-600')
-  }
-  else if (props.isDead) {
-    cs.push('line-through', 'text-gray-400', 'dark:text-gray-600')
-  }
-  else if (props.isPadding) {
-    cs.push('text-gray-400', 'dark:text-gray-500')
-  }
-  else if (kind.value) {
-    cs.push(...KIND_TEXT[kind.value])
   }
   return cs
 })

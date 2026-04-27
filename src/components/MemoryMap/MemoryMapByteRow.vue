@@ -24,13 +24,14 @@ const context = useInterpreterContext()
 /** Per-cell info for each of the bytesPerRow slots in the row */
 const cells = computed(() => {
   void context.memoryVersion
+  const written = props.mem.space.bytesWritten
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
     const addr = props.rowStart + i
     if (addr >= props.bufferLength) {
-      return { addr, inBuffer: false, isNull: false, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, leafType: undefined }
+      return { addr, inBuffer: false, isNull: false, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined }
     }
     if (addr === 0) {
-      return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, leafType: undefined }
+      return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined }
     }
     const alloc = props.mem.findAllocation(addr)
     const desc = props.mem.describeByte(addr)
@@ -43,6 +44,7 @@ const cells = computed(() => {
       isPadding: desc?.isPadding ?? false,
       isDead: alloc?.dead ?? false,
       isBoundary: alloc?.base === addr,
+      isLive: written?.[addr] === 1,
       leafType: desc?.leafType,
     }
   })
@@ -87,6 +89,7 @@ const addrLabel = computed(() =>
         :is-padding="cell.isPadding"
         :is-dead="cell.isDead"
         :is-boundary="cell.isBoundary"
+        :is-live="cell.isLive"
         :leaf-type="cell.leafType"
         class="w-8 shrink-0"
         @hover="$emit('hover', $event)"

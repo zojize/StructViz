@@ -41,6 +41,14 @@ export interface MemoryManager {
   initRegisters: (names: readonly string[]) => void
   readRegister: (name: string) => number
   writeRegister: (name: string, value: number) => void
+  /**
+   * Mark a byte range as written. Used for the byte view's "alive but
+   * untyped" styling — distinct from allocation membership. Languages that
+   * write through allocations (C++) don't need to call this; the byte view
+   * already reads them as alive via their allocation. Languages that bypass
+   * allocations (MIPS sw) call this directly.
+   */
+  markBytesWritten: (addr: number, length: number) => void
   reset: () => void
 }
 
@@ -49,6 +57,7 @@ export function createAddressSpace(): MemoryManager {
   const view = new DataView(buffer.buffer)
   const allocations = new Map<number, Allocation>()
   const structLayoutCache = new Map<string, LayoutNode>()
+  const bytesWritten = new Uint8Array(MEMORY_SIZE)
   const space: AddressSpace = {
     buffer,
     view,
@@ -56,6 +65,7 @@ export function createAddressSpace(): MemoryManager {
     stackTop: 1,
     heapBottom: MEMORY_SIZE,
     version: 0,
+    bytesWritten,
   }
 
   // NULL marker — single byte at address 0, permanently dead.
@@ -74,6 +84,16 @@ export function createAddressSpace(): MemoryManager {
 
   function bumpVersion() {
     space.version++
+  }
+
+  function markBytesWritten(addr: number, length: number) {
+    if (length <= 0)
+      return
+    const start = Math.max(0, addr)
+    const end = Math.min(MEMORY_SIZE, addr + length)
+    for (let i = start; i < end; i++)
+      bytesWritten[i] = 1
+    bumpVersion()
   }
 
   function byteSwapScalar(addr: number, size: number) {
@@ -566,6 +586,7 @@ export function createAddressSpace(): MemoryManager {
 
   function reset() {
     buffer.fill(0)
+    bytesWritten.fill(0)
     allocations.clear()
     structLayoutCache.clear()
     space.stackTop = 1
@@ -600,6 +621,7 @@ export function createAddressSpace(): MemoryManager {
     initRegisters,
     readRegister,
     writeRegister,
+    markBytesWritten,
     reset,
   }
 }

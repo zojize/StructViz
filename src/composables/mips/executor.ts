@@ -114,8 +114,10 @@ function executeInstruction(instr: MipsInstruction, ctx: MipsContext, mem: Memor
       if (addr < 0 || addr + 4 > mem.space.buffer.length)
         throw new MipsRuntimeError(`sw out of bounds: ${addr}`, ctx.pc, instr.line)
       mem.space.view.setInt32(addr, mem.readRegister(instr.rt), mem.getEndianness() === 'le')
-      // Bump version since we wrote to the buffer outside MemoryManager API
-      mem.space.version++
+      // Mark these 4 bytes as written so the byte view styles them as alive
+      // (independent of allocations — MIPS doesn't create one per sw).
+      // markBytesWritten also bumps the reactive version internally.
+      mem.markBytesWritten(addr, 4)
       ctx.pc += 1
       return
     }

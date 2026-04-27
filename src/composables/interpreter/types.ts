@@ -54,6 +54,13 @@ export interface AddressSpace {
   /** Bumped after each write to invalidate reactive reads */
   version: number
   /**
+   * 1 byte per address: 1 = byte has been written by the program.
+   * Distinct from allocation membership — a MIPS sw marks bytes written
+   * without creating an allocation. Drives "alive but untyped" byte styling
+   * in the byte view. Cleared by reset().
+   */
+  bytesWritten: Uint8Array
+  /**
    * Optional register sub-state. Initialized only by languages that declare
    * register ops (e.g. MIPS). C/C++ leaves this undefined.
    */
