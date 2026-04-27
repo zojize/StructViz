@@ -782,23 +782,23 @@ onMounted(() => nextTick(reparentMonaco))
                   @navigate="selectedAddress = $event"
                 />
                 <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
-                  <dt class="text-gray-500">
+                  <dt class="text-gray-500 dark:text-gray-400">
                     Address
                   </dt>
                   <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
-                  <dt class="text-gray-500">
+                  <dt class="text-gray-500 dark:text-gray-400">
                     Hex
                   </dt>
                   <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
-                  <dt class="text-gray-500">
+                  <dt class="text-gray-500 dark:text-gray-400">
                     Dec
                   </dt>
                   <dd>{{ selectedRawByte.byte }}</dd>
-                  <dt class="text-gray-500">
+                  <dt class="text-gray-500 dark:text-gray-400">
                     Bin
                   </dt>
                   <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
-                  <dt class="text-gray-500">
+                  <dt class="text-gray-500 dark:text-gray-400">
                     Status
                   </dt>
                   <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
@@ -899,23 +899,23 @@ onMounted(() => nextTick(reparentMonaco))
               @navigate="selectedAddress = $event"
             />
             <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
-              <dt class="text-gray-500">
+              <dt class="text-gray-500 dark:text-gray-400">
                 Address
               </dt>
               <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
-              <dt class="text-gray-500">
+              <dt class="text-gray-500 dark:text-gray-400">
                 Hex
               </dt>
               <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
-              <dt class="text-gray-500">
+              <dt class="text-gray-500 dark:text-gray-400">
                 Dec
               </dt>
               <dd>{{ selectedRawByte.byte }}</dd>
-              <dt class="text-gray-500">
+              <dt class="text-gray-500 dark:text-gray-400">
                 Bin
               </dt>
               <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
-              <dt class="text-gray-500">
+              <dt class="text-gray-500 dark:text-gray-400">
                 Status
               </dt>
               <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>

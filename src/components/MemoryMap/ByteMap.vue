@@ -2,7 +2,7 @@
 import type { MemoryManager } from '~/composables/interpreter/memory'
 import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { Pane, Splitpanes } from 'splitpanes'
-import { computed, nextTick, onActivated, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { MEMORY_SIZE } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
@@ -263,6 +263,39 @@ onActivated(() => {
   })
 })
 
+// ---- MIPS initial scroll: bring address 100 into view ----
+// Templates currently use byte 100 as the conceptual base of program data
+// (no $sp setup yet). Scrolling there once on first MIPS measurement avoids
+// the user landing on rows of zeroes and missing the action below the fold.
+//
+// Setting scrollTop on the container directly (queried by data-attr) is
+// more reliable than useVirtualList.scrollTo at this lifecycle point — the
+// virtual-list internals can race with our setup-time scrollTo and reset
+// scrollTop on the next paint. Polling a few rAF frames covers the case
+// where the container isn't sized until after first measurement.
+let mipsInitialScrolled = false
+const ROWS_OFFSCREEN = 1 // place addr 100 a row below the top so context above is visible
+function tryMipsInitialScroll(remainingFrames: number) {
+  if (mipsInitialScrolled)
+    return
+  if (!hasRegisters.value || stackBytesPerRow.value <= 0) {
+    if (remainingFrames > 0)
+      requestAnimationFrame(() => tryMipsInitialScroll(remainingFrames - 1))
+    return
+  }
+  const host = document.querySelector<HTMLElement>('[data-stack-scroll-host]')
+  if (!host || host.scrollHeight <= host.clientHeight) {
+    if (remainingFrames > 0)
+      requestAnimationFrame(() => tryMipsInitialScroll(remainingFrames - 1))
+    return
+  }
+  const bpr = stackBytesPerRow.value
+  const targetRow = Math.max(0, Math.floor(100 / bpr) - ROWS_OFFSCREEN)
+  host.scrollTop = targetRow * ROW_HEIGHT
+  mipsInitialScrolled = true
+}
+onMounted(() => tryMipsInitialScroll(60))
+
 // ---- Scroll to pointer target ----
 // When the user hovers a pointer, its target might be rendered outside the
 // current viewport of the owning column (the heap especially, since the
@@ -323,6 +356,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
         <div
           v-bind="stackContainerProps"
           data-overlay-clip-region
+          data-stack-scroll-host
           class="scrollbar-hidden relative min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-none"
         >
           <div v-show="stackWidth > 0" v-bind="stackWrapperProps" class="flex flex-col items-center">
@@ -370,7 +404,10 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
       </Pane>
 
       <!-- ── Heap column ── -->
-      <Pane :size="50" :min-size="15" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
+      <!-- Hidden for languages without a heap allocation primitive — MIPS
+           doesn't implement sbrk (syscall 9) yet, so the heap is unused
+           noise. If we add sbrk later, drop the v-if. -->
+      <Pane v-if="!hasRegisters" :size="50" :min-size="15" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
         <!-- Sticky header -->
         <div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
           <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
@@ -457,7 +494,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
              something. Pre-line wrap so newlines surface without horizontal
              scroll. -->
         <div v-if="stdout" class="whitespace-pre-wrap border-b border-gray-200 bg-gray-50/60 px-2 py-1 text-[11px] font-mono dark:border-gray-700 dark:bg-gray-900/40">
-          <div class="text-[9px] text-gray-500 tracking-wide uppercase">
+          <div class="text-[9px] text-gray-500 tracking-wide uppercase dark:text-gray-400">
             stdout
           </div>
           <div>{{ stdout }}</div>
@@ -467,7 +504,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
         <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
           <table class="w-full text-[11px] font-mono">
             <thead>
-              <tr class="text-left text-gray-500">
+              <tr class="text-left text-gray-500 dark:text-gray-400">
                 <th class="py-0.5">
                   Name
                 </th>

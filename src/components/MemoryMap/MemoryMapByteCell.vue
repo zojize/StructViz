@@ -96,9 +96,9 @@ const rowClasses = computed(() => {
   }
   else if (props.isLive) {
     // Alive but untyped (e.g. MIPS sw target). Neutral but clearly visible —
-    // distinct from kind-coloured allocations and from dim-transparent
-    // uninitialized cells.
-    cs.push('bg-gray-200/60', 'dark:bg-gray-700/40')
+    // distinct from kind-coloured allocations (which use saturated tints at
+    // /10–/15) and from dim-transparent uninitialized cells.
+    cs.push('bg-gray-300/25', 'dark:bg-gray-600/25')
   }
   else {
     cs.push('bg-transparent')
@@ -122,7 +122,9 @@ const hexClasses = computed(() => {
       cs.push(...KIND_TEXT[kind.value])
   }
   else if (props.isLive) {
-    cs.push('text-gray-700', 'dark:text-gray-200')
+    // Mirror the typed kinds' light/dark pairing (e.g. text-blue-700/300)
+    // with neutral grey so alive-untyped reads as 'active normal text'.
+    cs.push('text-gray-700', 'dark:text-gray-300')
   }
   else {
     cs.push('text-gray-300', 'dark:text-gray-600')
