@@ -3,6 +3,7 @@ import type { MemoryManager } from '~/composables/interpreter/memory'
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext, useSetEndianness } from '~/composables/useInterpreterContext'
 import AllocationMap from './AllocationMap.vue'
@@ -81,8 +82,12 @@ watch(
 // KeepAlive-cached views that may still have DOM attached elsewhere.
 const viewHost = useTemplateRef<HTMLElement>('view-host')
 
+// useInterpreterContext is kept for context.endianness and useSetEndianness;
+// adapter.version replaces the memoryVersion reactive tap. Endianness is a
+// byte-backend concern and stays on the legacy injection.
 const context = useInterpreterContext()
 const setEndianness = useSetEndianness()
+const adapter = useActiveAdapter()
 // Toggling triggers a live byte-swap of every scalar in the arena, keeping
 // stored values semantically consistent across the switch.
 function toggleEndianness() {
@@ -146,7 +151,7 @@ function enumerateAllPointers(): PointerArrow[] {
 
 const pinnedArrows = computed<PointerArrow[]>(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
+  adapter.value.version.value
   if (!pinnedGateOpen.value)
     return []
   // Prefer the precise byte (lets struct field pointers pin) and fall back
@@ -166,7 +171,7 @@ const pinnedArrows = computed<PointerArrow[]>(() => {
 
 const ambientArrows = computed<PointerArrow[]>(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
+  adapter.value.version.value
   return showAllArrows.value ? enumerateAllPointers() : []
 })
 
