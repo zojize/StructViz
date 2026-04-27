@@ -140,8 +140,10 @@ provideInterpreterContext(context, setEndianness)
 // Uses shallowRef (not computed/Ref) because Vue deep-unwraps nested refs
 // in Ref<T> at the type level — and AdapterHandle has version/recentEvents
 // as nested refs. shallowRef preserves the inner ref types intact.
-const cppAdapter = useCppAdapter(tree)
-const mipsAdapter = useMipsSubsetAdapter(code)
+// Pass the existing interpreter instances so the adapter wraps the same
+// state the step button advances (not a separate copy).
+const cppAdapter = useCppAdapter(cppInterp)
+const mipsAdapter = useMipsSubsetAdapter(mips)
 const activeAdapter = shallowRef<AdapterHandle>(
   language.value === 'mips' ? mipsAdapter : cppAdapter,
 )

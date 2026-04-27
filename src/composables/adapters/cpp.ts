@@ -1,6 +1,5 @@
 // src/composables/adapters/cpp.ts
-import type { MaybeRefOrGetter } from 'vue'
-import type { Tree } from 'web-tree-sitter'
+import type { useCppInterpreter } from '../useCppInterpreter'
 import type {
   AdapterEvent,
   AdapterHandle,
@@ -9,17 +8,16 @@ import type {
   StepEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useCppInterpreter } from '../useCppInterpreter'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
- * CppAdapter — exposes the AdapterHandle contract over the existing
- * useCppInterpreter composable. v1 emits step + halt + error events; richer
- * per-allocation/write events are a planned follow-up that will instrument
- * evaluate.ts directly.
+ * CppAdapter — exposes the AdapterHandle contract over an existing
+ * useCppInterpreter instance. The caller constructs the composable and
+ * passes it in; the adapter wraps it (does not own its lifecycle).
+ *
+ * v1 emits step + halt + error events.
  */
-export function useCppAdapter(tree: MaybeRefOrGetter<Tree | undefined>): AdapterHandle {
-  const cpp = useCppInterpreter(tree)
+export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): AdapterHandle {
   const ctx = cpp.context
 
   // Reactive event log — bounded ring buffer.

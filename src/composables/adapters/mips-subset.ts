@@ -1,5 +1,5 @@
 // src/composables/adapters/mips-subset.ts
-import type { MaybeRefOrGetter } from 'vue'
+import type { useMipsInterpreter } from '../mips'
 import type {
   AdapterError,
   AdapterEvent,
@@ -11,17 +11,18 @@ import type {
   StepEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useMipsInterpreter } from '../mips'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
- * MipsSubsetAdapter — wraps useMipsInterpreter as an AdapterHandle.
+ * MipsSubsetAdapter — wraps an existing useMipsInterpreter instance as an
+ * AdapterHandle. The caller constructs the composable and passes it in; the
+ * adapter wraps it (does not own its lifecycle).
+ *
  * Declares register support; emits step + halt + error + stdout events.
  * The hand-written subset is the canonical reference adapter; a future
  * mips-jsspim adapter will target the same contract.
  */
-export function useMipsSubsetAdapter(source: MaybeRefOrGetter<string>): AdapterHandle {
-  const mips = useMipsInterpreter(source)
+export function useMipsSubsetAdapter(mips: ReturnType<typeof useMipsInterpreter>): AdapterHandle {
   const ctx = mips.context
   const mem = mips.memory
 

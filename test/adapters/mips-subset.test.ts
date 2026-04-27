@@ -2,11 +2,13 @@
 import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
 import { useMipsSubsetAdapter } from '../../src/composables/adapters/mips-subset'
+import { useMipsInterpreter } from '../../src/composables/mips'
 
 describe('mipsSubsetAdapter', () => {
   it('reports id, contract version, and MIPS features', () => {
     const source = ref('')
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     expect(adapter.id).toBe('mips-subset')
     expect(adapter.contractVersion).toBe(1)
     expect(adapter.features.semanticClass).toBe('byte-addressable')
@@ -17,7 +19,8 @@ describe('mipsSubsetAdapter', () => {
 
   it('starts halted before init', () => {
     const source = ref('')
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     expect(adapter.state.halted).toBe(true)
   })
 
@@ -39,7 +42,8 @@ describe('mipsSubsetAdapter', () => {
         li $v0, 10
         syscall
     `)
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     adapter.init()
     let n = 0
     while (!adapter.state.halted && n < 1000) {
@@ -53,7 +57,8 @@ describe('mipsSubsetAdapter', () => {
 
   it('query.readRegister returns the live register value', () => {
     const source = ref(`li $t0, 42\nli $v0, 10\nsyscall`)
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     adapter.init()
     adapter.step() // li $t0, 42
     expect(adapter.query.readRegister('$t0')).toBe(42)
@@ -61,7 +66,8 @@ describe('mipsSubsetAdapter', () => {
 
   it('init captures parse errors as adapter error', () => {
     const source = ref('frob $t0, $t1, $t2')
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     adapter.init()
     expect(adapter.state.halted).toBe(true)
     expect(adapter.state.error?.kind).toBe('parse')
@@ -71,7 +77,8 @@ describe('mipsSubsetAdapter', () => {
 
   it('reset returns to halted with empty event log', () => {
     const source = ref(`li $t0, 1\nli $v0, 10\nsyscall`)
-    const adapter = useMipsSubsetAdapter(source)
+    const mips = useMipsInterpreter(source)
+    const adapter = useMipsSubsetAdapter(mips)
     adapter.init()
     adapter.step()
     expect(adapter.recentEvents.value.length).toBeGreaterThan(0)

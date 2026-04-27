@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { computed, markRaw } from 'vue'
 import { Language, Parser } from 'web-tree-sitter'
 import { useCppAdapter } from '../../src/composables/adapters/cpp'
+import { useCppInterpreter } from '../../src/composables/useCppInterpreter'
 
 let parser: Parser
 
@@ -20,7 +21,9 @@ function treeOf(source: string) {
 
 describe('cppAdapter', () => {
   it('reports id, contract version, and features', () => {
-    const adapter = useCppAdapter(treeOf(''))
+    const tree = treeOf('')
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     expect(adapter.id).toBe('cpp')
     expect(adapter.contractVersion).toBe(1)
     expect(adapter.features.semanticClass).toBe('byte-addressable')
@@ -30,13 +33,16 @@ describe('cppAdapter', () => {
   })
 
   it('starts halted before init', () => {
-    const adapter = useCppAdapter(treeOf(''))
+    const tree = treeOf('')
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     expect(adapter.state.halted).toBe(true)
   })
 
   it('init + step on a trivial program advances state', () => {
     const tree = treeOf(`int main() { int x = 5; return 0; }`)
-    const adapter = useCppAdapter(tree)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     adapter.init()
     expect(adapter.state.halted).toBe(false)
     const v0 = adapter.version.value
@@ -47,7 +53,8 @@ describe('cppAdapter', () => {
 
   it('emits a step event on each step', () => {
     const tree = treeOf(`int main() { int x = 5; return 0; }`)
-    const adapter = useCppAdapter(tree)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     adapter.init()
     const beforeLen = adapter.recentEvents.value.length
     adapter.step()
@@ -58,7 +65,8 @@ describe('cppAdapter', () => {
 
   it('emits a halt event when program completes', () => {
     const tree = treeOf(`int main() { return 0; }`)
-    const adapter = useCppAdapter(tree)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     adapter.init()
     let n = 0
     while (!adapter.state.halted && n < 200) {
@@ -71,7 +79,8 @@ describe('cppAdapter', () => {
 
   it('query.findAllocation passes through to MemoryManager', () => {
     const tree = treeOf(`int main() { int x = 5; return 0; }`)
-    const adapter = useCppAdapter(tree)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     adapter.init()
     let n = 0
     while (adapter.state.allocations.size <= 1 && n < 10) {
@@ -86,7 +95,8 @@ describe('cppAdapter', () => {
 
   it('reset returns to halted with empty event log', () => {
     const tree = treeOf(`int main() { int x = 5; return 0; }`)
-    const adapter = useCppAdapter(tree)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
     adapter.init()
     adapter.step()
     expect(adapter.recentEvents.value.length).toBeGreaterThan(0)
