@@ -12,6 +12,7 @@ import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
+import MipsMemoryView from '~/components/MipsMemoryView.vue'
 import RegisterPanel from '~/components/RegisterPanel.vue'
 import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
@@ -633,6 +634,7 @@ onMounted(() => nextTick(reparentMonaco))
           <Pane :size="50" :min-size="15">
             <div class="h-full overflow-hidden panel-border">
               <MemoryMap
+                v-if="language === 'cpp'"
                 :mem="context.memory"
                 :changed-addresses="changedAddresses"
                 :selected-address="selectedAddress"
@@ -642,6 +644,12 @@ onMounted(() => nextTick(reparentMonaco))
                 @select-cell="onMemoryMapSelectCell($event)"
                 @select-byte-cell="onMemoryMapSelectByteCell($event)"
                 @hover-variable="highlightVariable($event, context.currentNode)"
+              />
+              <MipsMemoryView
+                v-else-if="language === 'mips'"
+                class="h-full overflow-auto p-3"
+                :memory="mips.memory"
+                :version="mips.context.memoryVersion"
               />
             </div>
           </Pane>
@@ -732,7 +740,14 @@ onMounted(() => nextTick(reparentMonaco))
       <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
         <!-- Memory map -->
         <div class="h-1/2 overflow-hidden panel-border">
+          <MipsMemoryView
+            v-if="language === 'mips'"
+            class="h-full overflow-auto p-3"
+            :memory="mips.memory"
+            :version="mips.context.memoryVersion"
+          />
           <MemoryMap
+            v-else
             :mem="context.memory"
             :changed-addresses="changedAddresses"
             :selected-address="selectedAddress"
