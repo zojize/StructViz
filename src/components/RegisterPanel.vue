@@ -7,6 +7,14 @@ const props = defineProps<{
   memory: MemoryManager
   /** Reactivity tap — pass space.version so changes re-render. */
   version: number
+  /** Current program counter (instruction index). Optional — omit to hide. */
+  pc?: number
+  /** Source line corresponding to the current PC. Shown alongside PC when provided. */
+  currentLine?: number
+  /** Stdout buffer from print syscalls. Optional — omit to hide. */
+  stdout?: string
+  /** Whether the program has halted (syscall 10). Used for status badge. */
+  halted?: boolean
 }>()
 
 const rows = computed(() => {
@@ -29,9 +37,23 @@ const rows = computed(() => {
 
 <template>
   <div class="register-panel">
-    <h3 class="mb-2 text-sm font-semibold">
-      Registers
-    </h3>
+    <div class="mb-2 flex items-baseline justify-between">
+      <h3 class="text-sm font-semibold">
+        Registers
+      </h3>
+      <div v-if="pc !== undefined" class="flex items-center gap-2 text-[11px] text-gray-600 font-mono dark:text-gray-400">
+        <span>PC = {{ pc }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> &middot; line {{ currentLine }}</span></span>
+        <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
+      </div>
+    </div>
+
+    <div v-if="stdout" class="mb-3 whitespace-pre-wrap border border-gray-200 rounded bg-gray-50 px-2 py-1 text-xs font-mono dark:border-gray-800 dark:bg-gray-900/50">
+      <div class="text-[10px] text-gray-500 tracking-wide uppercase">
+        stdout
+      </div>
+      <div>{{ stdout }}</div>
+    </div>
+
     <table class="w-full text-xs font-mono">
       <thead>
         <tr class="text-left text-gray-500">

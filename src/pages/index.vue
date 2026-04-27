@@ -38,18 +38,34 @@ const templates = Object.fromEntries(Object.entries(
   import.meta.glob('~/templates/general/*.cpp', { eager: true, import: 'default', query: '?raw' }),
 ).map(([path, code]) => [path.match(templateFileRe)![1], code] as [string, string]))
 
-const templateNames = Object.keys(templates)
-const selectedTemplateName = useLocalStorage('selected-template', 'singly-insertBack')
+const cppTemplateNames = Object.keys(templates)
+const selectedCppTemplate = useLocalStorage('selected-template', 'singly-insertBack')
 
 const mipsTemplates = Object.fromEntries(Object.entries(
   import.meta.glob('~/templates/mips/*.s', { eager: true, import: 'default', query: '?raw' }),
 ).map(([path, code]) => [path.match(/([^/]+)\.s$/)![1], code] as [string, string]))
+const mipsTemplateNames = Object.keys(mipsTemplates)
+const selectedMipsTemplate = useLocalStorage('selected-mips-template', 'sum-1-to-n')
 
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
-const code = useLocalStorage('code', language.value === 'mips'
-  ? (mipsTemplates['sum-1-to-n'] ?? '')
-  : (templates[selectedTemplateName.value] ?? ''))
+const visibleTemplateNames = computed(() => language.value === 'mips' ? mipsTemplateNames : cppTemplateNames)
+const selectedTemplateName = computed({
+  get: () => language.value === 'mips' ? selectedMipsTemplate.value : selectedCppTemplate.value,
+  set: (v) => {
+    if (language.value === 'mips')
+      selectedMipsTemplate.value = v
+    else selectedCppTemplate.value = v
+  },
+})
+
+function templateSourceFor(lang: AppLanguage, name: string): string {
+  if (lang === 'mips')
+    return mipsTemplates[name] ?? ''
+  return templates[name] ?? ''
+}
+
+const code = useLocalStorage('code', templateSourceFor(language.value, selectedTemplateName.value))
 if (queryParams.has('code')) {
   const queryCode = queryParams.get('code')!
   let userCode = decompressFromEncodedURIComponent(queryCode)
@@ -64,6 +80,7 @@ const monacoContainer = useTemplateRef('monaco-container')
 const {
   completeCode,
   highlightCurrentNode,
+  highlightCurrentLine,
   highlightError,
   clearHighlight,
   resetTracking,
@@ -179,6 +196,13 @@ watch(() => context.currentNode, (node) => {
   highlightCurrentNode(node)
 })
 
+// MIPS line highlight (no tree-sitter — just the raw source line from the executor).
+watch(() => mips.context.currentLine, (line) => {
+  if (language.value !== 'mips' || !line || !mips.isActive.value)
+    return
+  highlightCurrentLine(line)
+})
+
 // ---- Speed control ----
 
 const speedMs = useLocalStorage('sim-speed', 200)
@@ -194,7 +218,7 @@ if (import.meta.env.DEV) {
   const pointerGraph = usePointerGraph(context)
   const addr = (n: number) => `0x${n.toString(16).padStart(4, '0')}`
   ;(window as unknown as { __viz: unknown }).__viz = {
-    templates: templateNames,
+    templates: cppTemplateNames,
     isRunning: () => running.value,
     isActive: () => isActive.value,
     snapshot() {
@@ -249,25 +273,29 @@ if (import.meta.env.DEV) {
 
 // ---- Template switching ----
 
-watch(selectedTemplateName, (name) => {
+watch(selectedCppTemplate, (name) => {
+  if (language.value !== 'cpp')
+    return
   pause()
   const tmpl = templates[name]
   if (tmpl)
     setTemplateCode(tmpl)
 })
 
+watch(selectedMipsTemplate, (name) => {
+  if (language.value !== 'mips')
+    return
+  pause()
+  const tmpl = mipsTemplates[name]
+  if (tmpl)
+    setTemplateCode(tmpl)
+})
+
 watch(language, (lang) => {
   pause()
-  if (lang === 'mips') {
-    const tmpl = mipsTemplates['sum-1-to-n']
-    if (tmpl)
-      setTemplateCode(tmpl)
-  }
-  else if (lang === 'cpp') {
-    const tmpl = templates[selectedTemplateName.value]
-    if (tmpl)
-      setTemplateCode(tmpl)
-  }
+  const tmpl = templateSourceFor(lang, selectedTemplateName.value)
+  if (tmpl)
+    setTemplateCode(tmpl)
 })
 
 const editedWhileActive = shallowRef(false)
@@ -467,7 +495,7 @@ onMounted(() => nextTick(reparentMonaco))
               class="absolute left-0 top-full z-20 mt-1 max-h-80 min-w-40 overflow-y-auto border border-gray-200 rounded-lg bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
             >
               <button
-                v-for="name in templateNames"
+                v-for="name in visibleTemplateNames"
                 :key="name"
                 :data-testid="`template-${name}`"
                 class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
@@ -635,6 +663,10 @@ onMounted(() => nextTick(reparentMonaco))
                     class="h-full overflow-auto p-3"
                     :memory="mips.memory"
                     :version="mips.context.memoryVersion"
+                    :pc="mips.context.pc"
+                    :current-line="mips.context.currentLine"
+                    :stdout="mips.context.stdout"
+                    :halted="mips.context.halted"
                   />
                 </div>
               </Pane>
@@ -726,6 +758,10 @@ onMounted(() => nextTick(reparentMonaco))
             class="h-full overflow-auto p-3"
             :memory="mips.memory"
             :version="mips.context.memoryVersion"
+            :pc="mips.context.pc"
+            :current-line="mips.context.currentLine"
+            :stdout="mips.context.stdout"
+            :halted="mips.context.halted"
           />
         </div>
         <!-- Detail panel (bottom sheet on mobile) -->

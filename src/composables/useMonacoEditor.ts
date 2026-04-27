@@ -159,6 +159,20 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     }
   }
 
+  function highlightCurrentLine(lineNum: number | undefined) {
+    if (!lineNum || !editor.value)
+      return
+    decorations.value?.clear()
+    decorations.value?.append([{
+      range: new monaco.Range(lineNum, 1, lineNum, 1),
+      options: {
+        isWholeLine: true,
+        className: 'bg-yellow-500 bg-op-20',
+      },
+    }])
+    editor.value.revealLineInCenterIfOutsideViewport(lineNum)
+  }
+
   function highlightError(node: SyntaxNode, message: string) {
     const { startPosition, endPosition } = node
     highlightRange(
@@ -255,6 +269,7 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     editor: editor as Readonly<typeof editor>,
     completeCode,
     highlightCurrentNode,
+    highlightCurrentLine,
     highlightError,
     clearHighlight,
     resetTracking,
