@@ -6,6 +6,7 @@ import { computed, useTemplateRef, watch } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType, isPointerValue } from '~/composables/interpreter/helpers'
 import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
@@ -26,6 +27,14 @@ const emit = defineEmits<{
   hoverVariable: [name: string | null]
 }>()
 
+// AllocationMap retains the legacy useInterpreterContext for two reasons:
+//  1. context.envStack / context.structLayouts are cpp-specific and not
+//     part of v1 of the adapter contract.
+//  2. context.memory.readScalar is a typed read that v1 query doesn't
+//     surface (adapter.query.readByte is byte-level).
+// A follow-up plan will rebuild AllocationMap from events; until then
+// it reads from cpp's context for those surfaces.
+const adapter = useActiveAdapter()
 const context = useInterpreterContext()
 const hover = useHoverHighlight()
 
@@ -153,19 +162,19 @@ function isHoverTarget(address: number): boolean {
  *  associated with them — matches the byte-level coloring in ByteMapOverlay. */
 const arrowSourceAllocBase = computed<number | null>(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
+  adapter.value.version.value
   const a = hover.pointerArrow.value
   if (!a)
     return null
-  return context.memory.findAllocation(a.source)?.base ?? null
+  return adapter.value.query.findAllocation(a.source)?.base ?? null
 })
 const arrowTargetAllocBase = computed<number | null>(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion
+  adapter.value.version.value
   const a = hover.pointerArrow.value
   if (!a)
     return null
-  return context.memory.findAllocation(a.target)?.base ?? null
+  return adapter.value.query.findAllocation(a.target)?.base ?? null
 })
 function isArrowSourceCard(address: number): boolean {
   return arrowSourceAllocBase.value === address
@@ -234,7 +243,7 @@ interface StackEntry {
 
 const stackEntries = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   const entries: StackEntry[] = []
   const envLen = context.envStack.length
 
@@ -242,7 +251,7 @@ const stackEntries = computed(() => {
   for (let i = envLen - 1; i >= 0; i--) {
     const env = context.envStack[i]
     for (const [name, entry] of Object.entries(env)) {
-      const alloc = context.memory.findAllocation(entry.address)
+      const alloc = adapter.value.query.findAllocation(entry.address)
       if (!alloc || alloc.dead)
         continue
       const cell = makeSyntheticCell(entry.address, alloc)
@@ -262,7 +271,7 @@ const stackEntries = computed(() => {
     for (let i = savedEnvs.length - 1; i >= 0; i--) {
       const env = savedEnvs[i]
       for (const [name, entry] of Object.entries(env)) {
-        const alloc = context.memory.findAllocation(entry.address)
+        const alloc = adapter.value.query.findAllocation(entry.address)
         if (!alloc || alloc.dead)
           continue
         const cell = makeSyntheticCell(entry.address, alloc)
@@ -279,7 +288,7 @@ const stackEntries = computed(() => {
   }
 
   for (const [name, entry] of Object.entries(context.globalEnv)) {
-    const alloc = context.memory.findAllocation(entry.address)
+    const alloc = adapter.value.query.findAllocation(entry.address)
     if (!alloc || alloc.dead)
       continue
     const cell = makeSyntheticCell(entry.address, alloc)
@@ -305,7 +314,7 @@ interface HeapEntry {
 
 const heapEntries = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
-  context.memoryVersion // reactive dependency
+  adapter.value.version.value // reactive dependency
   const entries: HeapEntry[] = []
   const subAllocationBases = new Set<number>()
 
@@ -346,7 +355,7 @@ const containerRef = useTemplateRef('memory-map-container')
 /** Which column (if any) contains this address — used to suppress same-column
  *  scroll when the hover originated here. */
 function columnOf(addr: number): 'stack' | 'heap' | null {
-  const a = context.memory.findAllocation(addr)
+  const a = adapter.value.query.findAllocation(addr)
   if (!a)
     return null
   return a.region === 'heap' ? 'heap' : 'stack'
