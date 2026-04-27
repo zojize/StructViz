@@ -24,6 +24,56 @@ function runToEnd(source: string, maxSteps = 500): MipsContext {
 }
 
 describe('mips programs', () => {
+  it('array-sum: build [10,20,30,40,50] via sw, sum via lw, prints 150', () => {
+    const ctx = runToEnd(`
+      li   $s0, 100
+      li   $t0, 0
+      li   $t1, 5
+fill:
+      slt  $t2, $t0, $t1
+      beq  $t2, $zero, sum_init
+      addi $t3, $t0, 1
+      add  $t5, $zero, $zero
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t5, $t5, $t3
+      add  $t6, $t0, $t0
+      add  $t6, $t6, $t6
+      add  $t7, $s0, $t6
+      sw   $t5, 0($t7)
+      addi $t0, $t0, 1
+      j    fill
+sum_init:
+      li   $t0, 0
+      li   $s1, 0
+sum_loop:
+      slt  $t2, $t0, $t1
+      beq  $t2, $zero, done
+      add  $t6, $t0, $t0
+      add  $t6, $t6, $t6
+      add  $t7, $s0, $t6
+      lw   $t8, 0($t7)
+      add  $s1, $s1, $t8
+      addi $t0, $t0, 1
+      j    sum_loop
+done:
+      move $a0, $s1
+      li   $v0, 1
+      syscall
+      li   $v0, 10
+      syscall
+    `, 5000)
+    expect(ctx.stdout).toBe('150')
+    expect(ctx.halted).toBe(true)
+  })
+
   it('sum 1..10 prints 55', () => {
     const ctx = runToEnd(`
       # i = 1, sum = 0, n = 10
