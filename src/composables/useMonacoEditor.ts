@@ -173,6 +173,60 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     editor.value.revealLineInCenterIfOutsideViewport(lineNum)
   }
 
+  /**
+   * Foreign-code zone widget — used to surface SPIM trap-handler /
+   *  exception-handler instructions that exist outside the user's source
+   *  but are running on the simulator. The widget is a Monaco view zone
+   *  anchored just below `afterLine`; the caller refreshes its DOM
+   *  contents on each step (PC moves to next instruction).
+   */
+  let zoneId: string | null = null
+  let zoneDom: HTMLDivElement | null = null
+
+  function showForeignCodeZone(afterLine: number, html: string) {
+    const ed = editor.value
+    if (!ed)
+      return
+    if (!zoneDom) {
+      zoneDom = document.createElement('div')
+      zoneDom.className = 'foreign-code-zone'
+    }
+    zoneDom.innerHTML = html
+    if (zoneId === null) {
+      ed.changeViewZones((accessor) => {
+        zoneId = accessor.addZone({
+          afterLineNumber: afterLine,
+          // Height in editor lines; height in pixels also computed so
+          // Monaco can lay it out before measuring DOM.
+          heightInLines: 7,
+          domNode: zoneDom!,
+        })
+      })
+    }
+    else {
+      // Already open — update the anchor in case the user line changed
+      // (e.g. PC re-entered foreign code from a different user instruction).
+      ed.changeViewZones((accessor) => {
+        accessor.removeZone(zoneId!)
+        zoneId = accessor.addZone({
+          afterLineNumber: afterLine,
+          heightInLines: 7,
+          domNode: zoneDom!,
+        })
+      })
+    }
+  }
+
+  function hideForeignCodeZone() {
+    const ed = editor.value
+    if (!ed || zoneId === null)
+      return
+    ed.changeViewZones((accessor) => {
+      accessor.removeZone(zoneId!)
+    })
+    zoneId = null
+  }
+
   function highlightError(node: SyntaxNode, message: string) {
     const { startPosition, endPosition } = node
     highlightRange(
@@ -276,5 +330,7 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     setReadOnly,
     setTemplateCode,
     highlightVariable,
+    showForeignCodeZone,
+    hideForeignCodeZone,
   }
 }

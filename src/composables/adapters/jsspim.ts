@@ -215,6 +215,18 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
    */
   let pcToLine = new Map<number, number>()
   /**
+   * PC → raw disassembly text (`[ADDR] HEX  DECODED ; ...`). Built from
+   *  both `getUserText()` (user code + bundled trap handler at low
+   *  addresses) and `getKernelText()` (kernel exception handler at
+   *  0x80000180+). Used by the foreign-code zone widget.
+   */
+  let pcToDisasm = new Map<number, string>()
+  /**
+   * Sorted list of disassembly entries — used to render windows around
+   *  a target PC (the entry before/after current PC for context).
+   */
+  let disasmList: Array<{ pc: number, text: string }> = []
+  /**
    * $sp value just after init. Used to gate the stack column: SPIM
    *  pre-populates argv pointers above this address as part of startup,
    *  but the user's code only touches the stack if $sp moves below this
@@ -437,6 +449,40 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     return map
   }
 
+  /**
+   * Pull a `[0xADDR]` prefix out of any disassembly line — kernel lines
+   *  don't always have a `; LINE:` annotation, so we use a looser regex
+   *  than parseDisasmLine. Returns the address as a uint32.
+   */
+  function parseDisasmAddress(text: string): number | null {
+    const m = text.match(/^\[0x([0-9a-f]+)\]/i)
+    if (!m)
+      return null
+    return Number.parseInt(m[1], 16) >>> 0
+  }
+
+  function buildDisasmIndex(m: JsSpimModule): {
+    map: Map<number, string>
+    list: Array<{ pc: number, text: string }>
+  } {
+    const map = new Map<number, string>()
+    const list: Array<{ pc: number, text: string }> = []
+    for (const source of [m.getUserText(), m.getKernelText()]) {
+      for (const ln of source.split('\n')) {
+        const trimmed = ln.replace(/\s+$/, '')
+        if (!trimmed)
+          continue
+        const addr = parseDisasmAddress(trimmed)
+        if (addr === null)
+          continue
+        map.set(addr, trimmed)
+        list.push({ pc: addr, text: trimmed })
+      }
+    }
+    list.sort((a, b) => a.pc - b.pc)
+    return { map, list }
+  }
+
   function writeSourceAndAssemble(m: JsSpimModule): void {
     const fs = window.FS
     if (!fs)
@@ -448,6 +494,9 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     m.init()
     pc.value = m.getSpecialRegVals()[0]
     pcToLine = buildPcToLine(m)
+    const idx = buildDisasmIndex(m)
+    pcToDisasm = idx.map
+    disasmList = idx.list
     initialSp = m.getGeneralRegVals()[29]
   }
 
@@ -652,6 +701,27 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       },
       readScalar() {
         throw new Error('jsspim adapter: readScalar not implemented (no typed memory model)')
+      },
+      disassembleAt(address) {
+        return pcToDisasm.get(address >>> 0) ?? null
+      },
+      disassembleWindow(targetPc, before, after) {
+        if (disasmList.length === 0)
+          return null
+        // Binary-search the target. `disasmList` is sorted by pc.
+        const target = targetPc >>> 0
+        let lo = 0
+        let hi = disasmList.length
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          if (disasmList[mid].pc < target)
+            lo = mid + 1
+          else
+            hi = mid
+        }
+        const startIdx = Math.max(0, lo - before)
+        const endIdx = Math.min(disasmList.length, lo + (disasmList[lo]?.pc === target ? 1 : 0) + after)
+        return disasmList.slice(startIdx, endIdx).map(e => ({ address: e.pc, text: e.text }))
       },
     },
     init,

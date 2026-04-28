@@ -95,6 +95,8 @@ const {
   setReadOnly,
   setTemplateCode,
   highlightVariable,
+  showForeignCodeZone,
+  hideForeignCodeZone,
 } = useMonacoEditor({
   container: monacoContainer,
   code,
@@ -302,18 +304,69 @@ watch(() => mips.context.currentLine, (line) => {
   highlightCurrentLine(line)
 })
 
-// JsSpim line highlight — sourced from the adapter's state.currentLocation,
-// which is built from a PC→line map parsed out of the disassembly.
+// JsSpim line highlight — and foreign-code zone widget when execution
+// leaves user code (kernel exception handler, startup trap handler).
+//
+// `currentLocation.line` from the adapter is parsed from `; LINE:` source
+// annotations in the disassembly. For user-typed lines it's a valid input.s
+// line; for SPIM's bundled trap handler it points past input.s's end; for
+// kernel handler addresses there's no annotation at all so it's null.
+const lastUserLine = shallowRef(1)
 watch(
   () => language.value === 'mips-spim'
-    ? activeAdapter.value.state.currentLocation?.line
+    ? [activeAdapter.value.state.currentLocation?.line, activeAdapter.value.version.value] as const
     : undefined,
-  (line) => {
-    if (language.value !== 'mips-spim' || !line)
+  (val) => {
+    if (!val || language.value !== 'mips-spim')
       return
-    highlightCurrentLine(line)
+    const [line] = val
+    const userLineCount = code.value.split('\n').length
+    const inForeignCode = line == null || line > userLineCount
+    if (!inForeignCode && line) {
+      lastUserLine.value = line
+      highlightCurrentLine(line)
+      hideForeignCodeZone()
+      return
+    }
+    // In foreign code — render the zone widget anchored under the last
+    // user line we visited.
+    const adapterPc = (() => {
+      try {
+        return activeAdapter.value.query.readRegister('$pc') >>> 0
+      }
+      catch {
+        return null
+      }
+    })()
+    if (adapterPc == null)
+      return
+    const window = activeAdapter.value.query.disassembleWindow?.(adapterPc, 3, 3)
+    if (!window || window.length === 0) {
+      hideForeignCodeZone()
+      return
+    }
+    const isKernel = adapterPc >= 0x80000000
+    const headerLabel = isKernel ? 'kernel exception handler' : 'startup trap handler'
+    const lines = window.map((entry) => {
+      const cls = entry.address === adapterPc
+        ? 'foreign-code-zone-line current'
+        : 'foreign-code-zone-line'
+      return `<div class="${cls}">${escapeHtml(entry.text)}</div>`
+    }).join('')
+    const html = `<div class="foreign-code-zone-header">${headerLabel} · pc=0x${adapterPc.toString(16).padStart(8, '0')}</div>${lines}`
+    showForeignCodeZone(lastUserLine.value, html)
   },
 )
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    '\'': '&#39;',
+  }[c]!))
+}
 
 // ---- Speed control ----
 
@@ -524,6 +577,7 @@ function onMemoryMapSelectByteCell(addr: number) {
 
 function handleReset() {
   clearHighlight()
+  hideForeignCodeZone()
   pause()
   activeReset()
   resetTracking()

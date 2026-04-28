@@ -127,3 +127,49 @@ input[type='range']::-moz-range-thumb {
 .splitpanes__splitter::after {
   display: none;
 }
+
+/* SPIM foreign-code zone widget — Monaco view zone shown when the
+   simulator is executing instructions outside the user's source (trap
+   handler at startup, kernel exception handler on faults). Vitesse-
+   themed; theme switches via html.dark. */
+.foreign-code-zone {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  border: 1px solid #4d937540;
+  border-left: 3px solid #4d9375;
+  background: #f0f3f1;
+  color: #1a1a2e;
+  padding: 0.5rem 0.75rem;
+  margin: 0.25rem 0.5rem 0.25rem 4rem;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+html.dark .foreign-code-zone {
+  background: #1a1f1c;
+  color: #e2e4e8;
+  border-color: #4d937560;
+}
+
+.foreign-code-zone-header {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #4d9375;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.foreign-code-zone-line {
+  padding: 0 0.25rem;
+  white-space: pre;
+  border-radius: 2px;
+}
+
+.foreign-code-zone-line.current {
+  background: #4d937525;
+  border-left: 2px solid #4d9375;
+  margin-left: -2px;
+  padding-left: 0.25rem;
+}

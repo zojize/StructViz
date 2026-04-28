@@ -120,6 +120,21 @@ export interface AdapterQuery {
    *  a typed memory model may throw `unsupported`.
    */
   readScalar: (address: number, type: ScalarType) => number | boolean
+  /**
+   * Disassembly text for the instruction at `address`, or null when the
+   *  adapter doesn't expose disassembly at all (cpp, mips-subset). Used
+   *  by the foreign-code zone widget to show what the kernel exception
+   *  handler / startup trap is doing when execution leaves user code.
+   */
+  disassembleAt?: (address: number) => string | null
+  /**
+   * A window of `[address, text]` entries around `pc`: up to `before`
+   *  entries from sorted addresses < pc, the entry at pc (if present),
+   *  and up to `after` entries with addresses > pc. Useful for rendering
+   *  a few lines of context. Returns `null` for adapters without a
+   *  disassembly listing.
+   */
+  disassembleWindow?: (pc: number, before: number, after: number) => Array<{ address: number, text: string }> | null
 }
 
 interface BaseEvent {
