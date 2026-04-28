@@ -215,6 +215,14 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
    */
   let pcToLine = new Map<number, number>()
   /**
+   * $sp value just after init. Used to gate the stack column: SPIM
+   *  pre-populates argv pointers above this address as part of startup,
+   *  but the user's code only touches the stack if $sp moves below this
+   *  baseline (typical push prologue: `addiu $sp, $sp, -N`). Showing the
+   *  region only after that move keeps the column meaningful.
+   */
+  let initialSp = 0
+  /**
    * True from init() until the wasm module finishes loading and assembling.
    *  step() must NOT report done:true while loading — that would pause the
    *  host's Run loop on the very first tick, before any code has run.
@@ -382,8 +390,14 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       // Stack: window from current $sp (aligned down to 16) up to the
       // top of stack. Region size shifts each step as the program pushes
       // / pops; UI can re-anchor scroll to base on each render.
+      // Stack: only declare a region when the user's code has actually
+      // moved $sp below its post-init baseline. SPIM populates argv
+      // pointers above the initial $sp as part of startup; checking
+      // for non-zero stack content alone would surface those for every
+      // program. Comparing against the baseline isolates real user
+      // pushes.
       const sp = m.getGeneralRegVals()[29]
-      if (sp && sp < STACK_TOP) {
+      if (sp && initialSp && sp < initialSp) {
         const base = sp & ~0xF
         regions.push({
           id: 'stack',
@@ -434,6 +448,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     m.init()
     pc.value = m.getSpecialRegVals()[0]
     pcToLine = buildPcToLine(m)
+    initialSp = m.getGeneralRegVals()[29]
   }
 
   function init(): void {
