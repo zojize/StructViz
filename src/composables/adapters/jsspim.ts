@@ -58,9 +58,19 @@ declare global {
 
 /**
  * Standard MIPS data segment start (`.data`). Module.getUserData()
- *  returns int32 words mapped to this address onward.
+ *  returns int32 words mapped to this address onward — note that SPIM's
+ *  default layout reserves the first 64KB of this range as a static-data
+ *  extension; user-declared `.data` actually lives at USER_DATA_START.
  */
 const DATA_SEG_START = 0x10000000
+/**
+ * Where SPIM places user-declared `.data` by default. `la $s0, arr` for
+ *  an `arr: .word ...` declaration resolves to this address (or just
+ *  past, depending on packing). The pre-declared `.data` column is
+ *  anchored here so the user lands directly on their data instead of
+ *  64KB of zeros from the reserved extension.
+ */
+const USER_DATA_START = 0x10010000
 /**
  * Top-of-stack (exclusive). Module.getStack() returns int32 words ending
  *  here; the array's last word lives at STACK_TOP - 4.
@@ -69,10 +79,10 @@ const STACK_TOP = 0x80000000
 
 // ---- Auto-allocate-on-touch tuning ----
 /**
- * Pre-declared `.data` column size. Most user programs put statics here;
- *  bytes beyond this offset get auto-detected as separate regions instead
- *  of forcing the .data column to render KB of intervening zeros (SPIM
- *  scatters argv/env strings deep into the segment).
+ * Pre-declared `.data` column size, anchored at USER_DATA_START. Most
+ *  user programs fit their statics in 4KB; bytes outside this window
+ *  (whether in the static-data extension below USER_DATA_START or far
+ *  past 4KB) get auto-detected as separate regions.
  */
 const PRE_DECLARED_DATA_SIZE = 4096
 /**
@@ -301,24 +311,25 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         return []
       const regions: MemoryRegionView[] = []
 
-      // Pre-declared .data column: the first 4KB of the data segment. Most
-      // programs put their static data here. SPIM also tucks argv strings,
-      // environment, and other startup data far higher in the segment —
-      // those become auto-allocated regions so we don't render hundreds of
-      // KB of intervening zeros.
+      // Pre-declared .data column anchored at SPIM's user-data start
+      // (0x10010000). User-declared `.data` lands here; bytes below this
+      // (the static-data extension) and far above (argv strings, env,
+      // etc.) are auto-detected separately.
+      const preDeclStart = USER_DATA_START - DATA_SEG_START
+      const preDeclEnd = preDeclStart + PRE_DECLARED_DATA_SIZE
       regions.push({
         id: 'data',
-        base: DATA_SEG_START,
+        base: USER_DATA_START,
         size: PRE_DECLARED_DATA_SIZE,
         label: '.data',
       })
 
-      // Auto-detect non-zero clusters beyond pre-declared. Scan in
-      // CHUNK_SIZE blocks; merge runs of non-empty chunks into a single
-      // region; pad each region's start by AUTO_PAD_BEFORE bytes so the
-      // user sees some context above the live bytes.
+      // Auto-detect non-zero clusters in the rest of the data segment.
+      // Scan in CHUNK_SIZE blocks; merge runs of non-empty chunks into a
+      // single region; pad each region's start by AUTO_PAD_BEFORE bytes
+      // for context. Skip the pre-declared range so it isn't reported
+      // twice.
       const data = m.getUserData()
-      const startOffset = PRE_DECLARED_DATA_SIZE
       const wPerChunk = CHUNK_SIZE / 4
       // First non-zero offset of the current run — preserves the original
       // origin label even after the run extends to absorb later clusters.
@@ -328,7 +339,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       function commit() {
         if (runFirstContent < 0)
           return
-        const padded = Math.max(startOffset, runFirstContent - AUTO_PAD_BEFORE)
+        const padded = Math.max(0, runFirstContent - AUTO_PAD_BEFORE)
         regions.push({
           id: `data-auto-${autoIdx++}`,
           base: DATA_SEG_START + padded,
@@ -342,7 +353,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         })
         runFirstContent = runEnd = -1
       }
-      for (let off = startOffset; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+      for (let off = 0; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+        // Skip the range covered by the pre-declared .data column.
+        if (off >= preDeclStart && off < preDeclEnd) {
+          if (runFirstContent >= 0)
+            commit()
+          continue
+        }
         const wOff = off / 4
         let nz = false
         for (let i = 0; i < wPerChunk; i++) {

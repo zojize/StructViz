@@ -30,6 +30,10 @@ const cppTemplates = readdirSync(cppTemplatesDir)
 const mipsTemplates = readdirSync(mipsTemplatesDir)
   .filter(f => f.endsWith('.s'))
   .map(f => f.replace(/\.s$/, ''))
+  // *-spim templates use real MIPS conventions (.data, la, etc.) that the
+  // subset parser doesn't handle. They're for the JsSpim runner only and
+  // would need a separate spim/ test loop with adapter-specific snapshots.
+  .filter(name => !name.endsWith('-spim'))
   .sort()
 
 interface CppSnapshot {
