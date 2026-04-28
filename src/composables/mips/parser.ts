@@ -45,6 +45,13 @@ export function parseMips(source: string): ParsedProgram {
     if (line === '')
       continue
 
+    // Skip assembler directives (.text, .data, .globl, .word ...). Our
+    // subset doesn't model segments or symbols, so directives are no-ops.
+    // Including them lets templates stay compatible with full SPIM, which
+    // requires `.globl main` / `main:` for its startup trap handler.
+    if (line.startsWith('.'))
+      continue
+
     // Strip optional leading label
     const labelMatch = line.match(/^([a-z_]\w*):(.*)/i)
     if (labelMatch) {

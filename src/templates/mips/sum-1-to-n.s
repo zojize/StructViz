@@ -1,6 +1,9 @@
 # Sum 1 to 10, print result, exit.
 # Demonstrates: registers, arithmetic, comparison, branches, syscalls.
 
+.text
+.globl main
+main:
       li $t0, 1          # i = 1
       li $t1, 0          # sum = 0
       li $t2, 10         # n = 10

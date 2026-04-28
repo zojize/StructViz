@@ -1,7 +1,7 @@
 {
   "halted": true,
   "pc": 13,
-  "pausedAtLine": 18,
+  "pausedAtLine": 21,
   "stdout": "55",
   "registers": {
     "$zero": "0x00000000",

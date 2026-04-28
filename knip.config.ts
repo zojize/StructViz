@@ -4,6 +4,10 @@ const config: KnipConfig = {
   vue: {
     entry: ['src/**/*.vue'],
   },
+  // vendor/jsspim is a git submodule of pre-built JsSpim assets — its JS
+  // files are loaded at runtime by the Emscripten loader (or unused fixtures
+  // shipping alongside it), not directly by our app. Don't audit them.
+  ignore: ['vendor/**'],
   entry: [
     'src/composables/dark.ts', // side-effect: Monaco theme registration
     'src/composables/interpreter/index.ts', // public API for interpreter

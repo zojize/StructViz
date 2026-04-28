@@ -14,3 +14,6 @@ docs
 .superpowers
 skills-lock.json
 test-results
+
+# Playwright screenshot artifacts captured during development
+/*.png

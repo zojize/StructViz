@@ -11,11 +11,15 @@ import { Language, Parser } from 'web-tree-sitter'
 import DataStructureView from '~/components/DataStructureView.vue'
 import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
+import JsSpimPanel from '~/components/JsSpimPanel.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
+import Terminal from '~/components/Terminal.vue'
 import { useCppAdapter } from '~/composables/adapters/cpp'
+import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { useMipsSubsetAdapter } from '~/composables/adapters/mips-subset'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
+import { layoutToType } from '~/composables/interpreter/layout'
 import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -52,18 +56,20 @@ const selectedMipsTemplate = useLocalStorage('selected-mips-template', 'sum-1-to
 
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
-const visibleTemplateNames = computed(() => language.value === 'mips' ? mipsTemplateNames : cppTemplateNames)
+/** Both MIPS variants share the same `.s` template pool. */
+const isMipsLike = computed(() => language.value === 'mips' || language.value === 'mips-spim')
+const visibleTemplateNames = computed(() => isMipsLike.value ? mipsTemplateNames : cppTemplateNames)
 const selectedTemplateName = computed({
-  get: () => language.value === 'mips' ? selectedMipsTemplate.value : selectedCppTemplate.value,
+  get: () => isMipsLike.value ? selectedMipsTemplate.value : selectedCppTemplate.value,
   set: (v) => {
-    if (language.value === 'mips')
+    if (isMipsLike.value)
       selectedMipsTemplate.value = v
     else selectedCppTemplate.value = v
   },
 })
 
 function templateSourceFor(lang: AppLanguage, name: string): string {
-  if (lang === 'mips')
+  if (lang === 'mips' || lang === 'mips-spim')
     return mipsTemplates[name] ?? ''
   return templates[name] ?? ''
 }
@@ -127,8 +133,9 @@ function active() {
 function setEndianness(e: 'le' | 'be') {
   if (language.value === 'mips')
     mips.memory.setEndianness(e)
-  else
+  else if (language.value === 'cpp')
     cppSetEndianness(e)
+  // mips-spim: SPIM is fixed little-endian; no-op.
 }
 
 provideInterpreterContext(context, setEndianness)
@@ -144,13 +151,38 @@ provideInterpreterContext(context, setEndianness)
 // state the step button advances (not a separate copy).
 const cppAdapter = useCppAdapter(cppInterp)
 const mipsAdapter = useMipsSubsetAdapter(mips)
-const activeAdapter = shallowRef<AdapterHandle>(
-  language.value === 'mips' ? mipsAdapter : cppAdapter,
-)
+const jsspimAdapter = useJsSpimAdapter(code)
+function pickAdapter(lang: AppLanguage): AdapterHandle {
+  if (lang === 'mips')
+    return mipsAdapter
+  if (lang === 'mips-spim')
+    return jsspimAdapter
+  return cppAdapter
+}
+const activeAdapter = shallowRef<AdapterHandle>(pickAdapter(language.value))
 watch(language, (lang) => {
-  activeAdapter.value = lang === 'mips' ? mipsAdapter : cppAdapter
+  activeAdapter.value = pickAdapter(lang)
 })
 provideAdapterRegistry(activeAdapter)
+
+/** True when the active language has live execution (not halted / pre-init).
+ *  For cpp/mips-subset this falls through to the underlying composable's
+ *  isActive ref; for mips-spim there's no composable, so we read adapter
+ *  state directly. */
+function activeIsActive(): boolean {
+  if (language.value === 'mips-spim')
+    return !jsspimAdapter.state.halted
+  return active().isActive.value
+}
+
+/** Reset execution state. Routed through the adapter for mips-spim where
+ *  there's no underlying composable to call. */
+function activeReset(): void {
+  if (language.value === 'mips-spim')
+    jsspimAdapter.reset()
+  else
+    active().reset()
+}
 
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
 const memoryDiff = useMemoryDiff(
@@ -216,25 +248,7 @@ const selectedAlloc = computed(() => {
   activeAdapter.value.version.value
   return activeAdapter.value.query.findAllocation(selectedAddress.value)
 })
-const selectedType = computed(() => {
-  const a = selectedAlloc.value
-  if (!a)
-    return null
-  const l = a.layout
-  if (l.kind === 'scalar')
-    return l.type
-  if (l.kind === 'array')
-    return { type: 'array' as const, of: fieldNodeToType(l.element), size: l.length }
-  return { type: 'struct' as const, name: l.structName }
-})
-
-function fieldNodeToType(node: import('~/composables/interpreter/layout').LayoutNode): import('~/composables/interpreter/types').CppType {
-  if (node.kind === 'scalar')
-    return node.type
-  if (node.kind === 'array')
-    return { type: 'array' as const, of: fieldNodeToType(node.element), size: node.length }
-  return { type: 'struct' as const, name: node.structName }
-}
+const selectedType = computed(() => selectedAlloc.value ? layoutToType(selectedAlloc.value) : null)
 
 // Provide the shared hover-highlight store. Descendants (MemoryMap,
 // DataStructureView, FieldTable) inject via useHoverHighlight() instead of
@@ -257,6 +271,19 @@ watch(() => mips.context.currentLine, (line) => {
     return
   highlightCurrentLine(line)
 })
+
+// JsSpim line highlight — sourced from the adapter's state.currentLocation,
+// which is built from a PC→line map parsed out of the disassembly.
+watch(
+  () => language.value === 'mips-spim'
+    ? activeAdapter.value.state.currentLocation?.line
+    : undefined,
+  (line) => {
+    if (language.value !== 'mips-spim' || !line)
+      return
+    highlightCurrentLine(line)
+  },
+)
 
 // ---- Speed control ----
 
@@ -467,7 +494,7 @@ function onMemoryMapSelectByteCell(addr: number) {
 function handleReset() {
   clearHighlight()
   pause()
-  active().reset()
+  activeReset()
   resetTracking()
   clearSelection()
   executionError.value = null
@@ -475,9 +502,9 @@ function handleReset() {
 }
 
 function handleRun() {
-  if (!active().isActive.value || editedWhileActive.value) {
+  if (!activeIsActive() || editedWhileActive.value) {
     editedWhileActive.value = false
-    active().init()
+    activeAdapter.value.init()
   }
   executionError.value = null
   clearSelection()
@@ -491,8 +518,12 @@ function handlePause() {
 function runStep() {
   try {
     previousSnapshot.value = snapshotSpace((language.value === 'mips' ? mips.memory : context.memory).space)
-    const result = active().step() as { done: boolean, breakpoint?: boolean }
-    if (result.done || result.breakpoint)
+    // Drive execution through the adapter so its event log (recentEvents) is
+    // populated for downstream consumers (e.g. useStepHighlights). The
+    // adapter wraps the underlying composable's step, so legacy state stays
+    // in sync; we just gain the event emission.
+    const result = activeAdapter.value.step()
+    if (result.done || result.hitBreakpoint)
       pause()
   }
   catch (e) {
@@ -511,9 +542,9 @@ function runStep() {
 function handleStep() {
   executionError.value = null
   clearSelection()
-  if (!active().isActive.value || editedWhileActive.value) {
+  if (!activeIsActive() || editedWhileActive.value) {
     editedWhileActive.value = false
-    active().init()
+    activeAdapter.value.init()
   }
   runStep()
 }
@@ -689,11 +720,18 @@ onMounted(() => nextTick(reparentMonaco))
 
     <!-- Desktop: Splitpanes layout (hidden on mobile via CSS) -->
     <Splitpanes class="min-h-0 flex-1" :class="isMobile && 'hidden!'">
-      <!-- Left: Editor -->
+      <!-- Left: Editor + integrated terminal -->
       <Pane :size="50" :min-size="20" class="flex flex-col">
-        <div id="desktop-editor-slot" class="min-h-0 flex flex-1 flex-col">
-          <div ref="monaco-container" class="min-h-0 flex-1" />
-        </div>
+        <Splitpanes horizontal class="min-h-0 flex-1">
+          <Pane :size="70" :min-size="20">
+            <div id="desktop-editor-slot" class="h-full flex flex-col">
+              <div ref="monaco-container" class="min-h-0 flex-1" />
+            </div>
+          </Pane>
+          <Pane :size="30" :min-size="10">
+            <Terminal />
+          </Pane>
+        </Splitpanes>
 
         <!-- Error toast -->
         <Transition
@@ -725,10 +763,14 @@ onMounted(() => nextTick(reparentMonaco))
       <!-- Right: Visualization -->
       <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
         <Splitpanes horizontal class="h-full">
-          <!-- Memory map (works for both languages; mem prop picks the active language's MemoryManager) -->
+          <!-- Memory map (cpp + mips-subset) — JsSpim has a 4GB address space
+               that doesn't fit our 16KB ByteMap, so it gets a standalone
+               panel showing registers / stdout / PC instead. -->
           <Pane :size="50" :min-size="15">
             <div class="h-full overflow-hidden panel-border">
+              <JsSpimPanel v-if="language === 'mips-spim'" />
               <MemoryMap
+                v-else
                 :mem="language === 'mips' ? mips.memory : context.memory"
                 :changed-addresses="changedAddresses"
                 :selected-address="selectedAddress"
@@ -736,9 +778,6 @@ onMounted(() => nextTick(reparentMonaco))
                 :statement-lhs-addresses="lhsAddresses"
                 :statement-rhs-addresses="rhsAddresses"
                 :pc="language === 'mips' ? mips.context.pc : undefined"
-                :current-line="language === 'mips' ? mips.context.currentLine : undefined"
-                :halted="language === 'mips' ? mips.context.halted : undefined"
-                :stdout="language === 'mips' ? mips.context.stdout : undefined"
                 :force-byte-view="language === 'mips'"
                 @select-cell="onMemoryMapSelectCell($event)"
                 @select-byte-cell="onMemoryMapSelectByteCell($event)"
@@ -763,7 +802,7 @@ onMounted(() => nextTick(reparentMonaco))
                   />
                 </div>
               </Pane>
-              <Pane v-if="selectedByteAddress !== null && !running" :size="35" :min-size="15" class="overflow-auto p-2">
+              <Pane v-if="(selectedByteAddress !== null || selectedAddress !== null) && !running" :size="35" :min-size="15" class="overflow-auto p-2">
                 <div class="mb-1.5 flex items-center justify-between">
                   <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
                   <button
@@ -846,18 +885,17 @@ onMounted(() => nextTick(reparentMonaco))
 
       <!-- Viz tab -->
       <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
-        <!-- Memory map (works for both languages via shared context) -->
+        <!-- Memory map (cpp + mips-subset) or JsSpim panel (mips-spim). -->
         <div class="h-1/2 overflow-hidden panel-border">
+          <JsSpimPanel v-if="language === 'mips-spim'" />
           <MemoryMap
+            v-else
             :mem="language === 'mips' ? mips.memory : context.memory"
             :changed-addresses="changedAddresses"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
             :statement-rhs-addresses="rhsAddresses"
             :pc="language === 'mips' ? mips.context.pc : undefined"
-            :current-line="language === 'mips' ? mips.context.currentLine : undefined"
-            :halted="language === 'mips' ? mips.context.halted : undefined"
-            :stdout="language === 'mips' ? mips.context.stdout : undefined"
             @select-cell="onMemoryMapSelectCell($event)"
             @select-byte-cell="onMemoryMapSelectByteCell($event)"
             @hover-variable="highlightVariable($event, context.currentNode)"
@@ -880,7 +918,7 @@ onMounted(() => nextTick(reparentMonaco))
           leave-active-class="transition-all duration-150 ease-in"
           leave-to-class="translate-y-full"
         >
-          <div v-if="selectedByteAddress !== null && !running" class="max-h-1/3 overflow-auto border-t border-gray-200 bg-white p-2 dark:border-gray-800 dark:bg-gray-900">
+          <div v-if="(selectedByteAddress !== null || selectedAddress !== null) && !running" class="max-h-1/3 overflow-auto border-t border-gray-200 bg-white p-2 dark:border-gray-800 dark:bg-gray-900">
             <div class="mb-1.5 flex items-center justify-between">
               <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
               <button

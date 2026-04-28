@@ -1,0 +1,487 @@
+// src/composables/adapters/jsspim.ts
+import type { Ref } from 'vue'
+import type {
+  AdapterError,
+  AdapterEvent,
+  AdapterHandle,
+  AdapterState,
+  ErrorEvent,
+  HaltEvent,
+  StdoutEvent,
+  StepEvent,
+} from './types'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
+
+/**
+ * Minimal type surface for the JsSpim Emscripten module — just the methods
+ * we actually call. The full Module surface includes Emscripten internals
+ * (HEAP*, ccall, _malloc, etc.) we don't need to type.
+ */
+interface JsSpimModule {
+  init: () => void
+  step: (stepSize: number, skipBreakpoint: boolean) => -1 | 0 | 1
+  addBreakpoint: (address: number) => void
+  deleteBreakpoint: (address: number) => void
+  getSpecialRegVals: () => Int32Array
+  getGeneralRegVals: () => Int32Array
+  getFloatRegVals: () => Float32Array
+  getDoubleRegVals: () => Float64Array
+  getUserData: () => Int32Array
+  getKernelData: () => Int32Array
+  getStack: () => Int32Array
+  getUserText: () => string
+  getKernelText: () => string
+  // JsSpim's wasm.js exposes FS globally (not on Module). The demo's
+  // index.js writes the source like:
+  //   const stream = FS.open('input.s', 'w+'); FS.write(...); FS.close(...);
+}
+
+interface EmscriptenFS {
+  open: (path: string, flags: string) => unknown
+  write: (stream: unknown, buf: Uint8Array, offset: number, length: number, position: number) => number
+  close: (stream: unknown) => void
+}
+
+interface JsSpimSinks {
+  print: (text: string) => void
+  printErr: (text: string) => void
+}
+
+declare global {
+  interface Window {
+    Module?: unknown
+    FS?: EmscriptenFS
+  }
+}
+
+/**
+ * Standard MIPS data segment start (`.data`). Module.getUserData()
+ *  returns int32 words mapped to this address onward.
+ */
+const DATA_SEG_START = 0x10000000
+/**
+ * Top-of-stack (exclusive). Module.getStack() returns int32 words ending
+ *  here; the array's last word lives at STACK_TOP - 4.
+ */
+const STACK_TOP = 0x80000000
+
+/**
+ * JsSpim's general-register ordering matches our MIPS_REGISTERS array
+ *  ($zero..$ra). The only quirk: index 30 is $fp/$s8 (same physical reg).
+ */
+const GENERAL_REG_NAMES = [
+  '$zero',
+  '$at',
+  '$v0',
+  '$v1',
+  '$a0',
+  '$a1',
+  '$a2',
+  '$a3',
+  '$t0',
+  '$t1',
+  '$t2',
+  '$t3',
+  '$t4',
+  '$t5',
+  '$t6',
+  '$t7',
+  '$s0',
+  '$s1',
+  '$s2',
+  '$s3',
+  '$s4',
+  '$s5',
+  '$s6',
+  '$s7',
+  '$t8',
+  '$t9',
+  '$k0',
+  '$k1',
+  '$gp',
+  '$sp',
+  '$fp',
+  '$ra',
+] as const
+
+let modulePromise: Promise<JsSpimModule> | null = null
+let activeSinks: JsSpimSinks = {
+  print: () => {},
+  printErr: () => {},
+}
+
+/**
+ * Singleton loader. The Emscripten Module is global by design (wasm.js does
+ *  `var Module = typeof Module !== "undefined" ? Module : {};`), so we set up
+ *  window.Module once with our config and inject the loader script. Sinks are
+ *  swapped via `activeSinks` so re-running with different state still routes
+ *  output to the current adapter instance.
+ */
+function loadJsSpimOnce(): Promise<JsSpimModule> {
+  if (modulePromise)
+    return modulePromise
+
+  modulePromise = new Promise<JsSpimModule>((resolve, reject) => {
+    const base = import.meta.env.BASE_URL
+    // Module config picked up by wasm.js when it's loaded.
+    window.Module = {
+      locateFile: (path: string) => `${base}jsspim/${path}`,
+      print: (text: string) => activeSinks.print(text),
+      printErr: (text: string) => activeSinks.printErr(text),
+      postRun: [
+        () => resolve(window.Module as unknown as JsSpimModule),
+      ],
+    }
+    const script = document.createElement('script')
+    script.src = `${base}jsspim/wasm.js`
+    script.async = true
+    script.onerror = () => reject(new Error('Failed to load JsSpim wasm loader'))
+    document.head.appendChild(script)
+  })
+
+  return modulePromise
+}
+
+/**
+ * useJsSpimAdapter — wraps JsSpim (Emscripten-built SPIM full simulator) as
+ * an AdapterHandle. JsSpim has a full 4GB MIPS address space and richer
+ * instruction set than the hand-written subset; in exchange, it has no
+ * notion of typed allocations, so the contract's allocation/typed-read
+ * surfaces stay empty/unsupported.
+ *
+ * The wasm loader is global (Emscripten constraint), so this composable is
+ * effectively a singleton-per-page.
+ */
+export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
+  const eventLog = shallowRef<AdapterEvent[]>([])
+  let nextSeq = 0
+  function emit(event: AdapterEvent): void {
+    const next = eventLog.value.length >= EVENT_LOG_LIMIT
+      ? eventLog.value.slice(eventLog.value.length - (EVENT_LOG_LIMIT - 1))
+      : [...eventLog.value]
+    next.push(event)
+    eventLog.value = next
+  }
+
+  const version = ref(0)
+  const moduleRef = shallowRef<JsSpimModule | null>(null)
+  const halted = ref(true)
+  /**
+   * PC → source line map built from the disassembly after init. SPIM emits
+   *  `[ADDR] HEX DECODED ; LINE: source_text` lines via getUserText(); we
+   *  parse the LINE column to enable Monaco line highlighting on each step.
+   *  Lines from the trap handler (lines beyond input.s's length) are kept
+   *  but harmlessly point past the editor — Monaco no-ops on out-of-range.
+   */
+  let pcToLine = new Map<number, number>()
+  /**
+   * True from init() until the wasm module finishes loading and assembling.
+   *  step() must NOT report done:true while loading — that would pause the
+   *  host's Run loop on the very first tick, before any code has run.
+   */
+  const loading = ref(false)
+  const stdout = ref('')
+  const adapterError = ref<AdapterError | null>(null)
+  const pc = ref<number | null>(null)
+
+  // Wire global sinks to this instance's reactive state. With a single page
+  // load we only ever have one JsSpim adapter live at a time.
+  activeSinks = {
+    print: (text: string) => {
+      stdout.value += `${text}\n`
+      emit({
+        seq: nextSeq++,
+        at: null,
+        kind: 'stdout',
+        text: `${text}\n`,
+      } satisfies StdoutEvent)
+      version.value++
+    },
+    printErr: (text: string) => {
+      // SPIM emits its boot banner, "Execution finished", and runtime
+      // warnings all through stderr. Filter out the banner (contains an
+      // <a> tag — purely cosmetic) and the finish message (halted state
+      // already conveys this). Anything else is a real warning the user
+      // should see.
+      if (/<a\s+href/i.test(text))
+        return
+      if (/^\s*Execution finished\s*$/i.test(text))
+        return
+      stdout.value += `${text}\n`
+      version.value++
+    },
+  }
+
+  const state: AdapterState = {
+    // While loading the wasm module the program isn't executable yet, but we
+    // also can't expose halted=true (that would pause Run). Pretend we're
+    // active for state.halted purposes; step() returns done:false to let the
+    // host's Run interval keep ticking until load completes.
+    get halted() { return halted.value && !loading.value },
+    get currentLocation() {
+      // eslint-disable-next-line ts/no-unused-expressions
+      version.value
+      const p = pc.value
+      if (p === null)
+        return null
+      const line = pcToLine.get(p)
+      return line ? { line } : null
+    },
+    get stdout() { return stdout.value },
+    get error() { return adapterError.value },
+    get frames() { return [] },
+    get allocations() { return new Map() },
+  }
+
+  /**
+   * Parse a single SPIM disassembly line. Format observed:
+   *    `[0x00400020] 0x24080001  addiu $8, $0, 1  ; 5: li $t0, 1`
+   *  The `; N:` annotation is the source line in input.s. Returns null if
+   *  the line doesn't match (e.g. blank, or trap handler line missing
+   *  source mapping).
+   */
+  function parseDisasmLine(text: string): { pc: number, line: number } | null {
+    const m = text.match(/^\[0x([0-9a-f]+)\][^;]*;\s*(\d+):/i)
+    if (!m)
+      return null
+    return { pc: Number.parseInt(m[1], 16), line: Number.parseInt(m[2], 10) }
+  }
+
+  function buildPcToLine(m: JsSpimModule): Map<number, number> {
+    const map = new Map<number, number>()
+    const text = m.getUserText()
+    for (const ln of text.split('\n')) {
+      const parsed = parseDisasmLine(ln)
+      if (parsed)
+        map.set(parsed.pc, parsed.line)
+    }
+    return map
+  }
+
+  function writeSourceAndAssemble(m: JsSpimModule): void {
+    const fs = window.FS
+    if (!fs)
+      throw new Error('JsSpim FS global not available — module may not be fully loaded')
+    const bytes = new TextEncoder().encode(source.value)
+    const stream = fs.open('input.s', 'w+')
+    fs.write(stream, bytes, 0, bytes.byteLength, 0)
+    fs.close(stream)
+    m.init()
+    pc.value = m.getSpecialRegVals()[0]
+    pcToLine = buildPcToLine(m)
+  }
+
+  function init(): void {
+    eventLog.value = []
+    nextSeq = 0
+    stdout.value = ''
+    adapterError.value = null
+    halted.value = true
+    loading.value = true
+
+    loadJsSpimOnce()
+      .then((m) => {
+        moduleRef.value = m
+        try {
+          writeSourceAndAssemble(m)
+          halted.value = false
+          loading.value = false
+          version.value++
+          emit({
+            seq: nextSeq++,
+            at: null,
+            kind: 'step',
+          } satisfies StepEvent)
+        }
+        catch (e) {
+          const message = e instanceof Error ? e.message : String(e)
+          adapterError.value = { kind: 'parse', message, at: null }
+          loading.value = false
+          emit({
+            seq: nextSeq++,
+            at: null,
+            kind: 'error',
+            errorKind: 'parse',
+            message,
+          } satisfies ErrorEvent)
+          version.value++
+        }
+      })
+      .catch((e) => {
+        const message = e instanceof Error ? e.message : String(e)
+        adapterError.value = { kind: 'unsupported', message, at: null }
+        loading.value = false
+        emit({
+          seq: nextSeq++,
+          at: null,
+          kind: 'error',
+          errorKind: 'unsupported',
+          message,
+        } satisfies ErrorEvent)
+        version.value++
+      })
+  }
+
+  function step() {
+    // Loading: keep the Run loop alive, no-op until module is ready.
+    if (loading.value)
+      return { done: false, hitBreakpoint: false }
+    const m = moduleRef.value
+    if (!m || halted.value)
+      return { done: true, hitBreakpoint: false }
+    let result: -1 | 0 | 1
+    try {
+      result = m.step(1, true)
+    }
+    catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      adapterError.value = { kind: 'runtime', message, at: null }
+      emit({
+        seq: nextSeq++,
+        at: null,
+        kind: 'error',
+        errorKind: 'runtime',
+        message,
+      } satisfies ErrorEvent)
+      halted.value = true
+      version.value++
+      return { done: true, hitBreakpoint: false }
+    }
+    pc.value = m.getSpecialRegVals()[0]
+    version.value++
+    emit({
+      seq: nextSeq++,
+      at: null,
+      kind: 'step',
+    } satisfies StepEvent)
+    if (result === 0) {
+      halted.value = true
+      emit({
+        seq: nextSeq++,
+        at: null,
+        kind: 'halt',
+        reason: 'exit',
+      } satisfies HaltEvent)
+      return { done: true, hitBreakpoint: false }
+    }
+    return { done: false, hitBreakpoint: result === -1 }
+  }
+
+  function reset(): void {
+    halted.value = true
+    eventLog.value = []
+    nextSeq = 0
+    stdout.value = ''
+    adapterError.value = null
+    pc.value = null
+    version.value++
+  }
+
+  function dispose(): void {
+    reset()
+  }
+
+  // Expose PC for the host UI (mirrors how the subset adapter passes
+  // ctx.pc through). Computed off the version tap so it re-renders.
+  void computed(() => {
+    void version.value
+    return pc.value
+  })
+
+  // If the source code changes while the adapter is initialized, the user
+  // needs to re-init to assemble fresh. We don't auto-reinit here — the host
+  // already calls init() on Run/Step after edits.
+  watch(source, () => {
+    halted.value = true
+  })
+
+  return {
+    id: 'mips-spim',
+    contractVersion: CONTRACT_VERSION,
+    features: {
+      semanticClass: 'byte-addressable',
+      byteLevelMemory: true,
+      registers: true,
+      refcount: false,
+      taggedValues: false,
+      breakpoints: true,
+      sourceLocations: false,
+    },
+    state,
+    version,
+    recentEvents: eventLog,
+    query: {
+      readByte(addr) {
+        // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
+        // from 0x80000000. Read the int32 array returned by Module's getters
+        // and pick the right byte (little-endian, which SPIM is by default).
+        const m = moduleRef.value
+        if (!m)
+          return null
+        if (addr >= DATA_SEG_START) {
+          const data = m.getUserData()
+          const wordIdx = (addr - DATA_SEG_START) >> 2
+          if (wordIdx < 0 || wordIdx >= data.length)
+            return null
+          return (data[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+        }
+        const stack = m.getStack()
+        const stackBaseAddr = STACK_TOP - stack.length * 4
+        if (addr >= stackBaseAddr && addr < STACK_TOP) {
+          const wordIdx = stack.length - ((STACK_TOP - (addr & ~3)) >> 2)
+          if (wordIdx < 0 || wordIdx >= stack.length)
+            return null
+          return (stack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+        }
+        return null
+      },
+      isByteWritten(addr) {
+        // SPIM doesn't track per-byte write status. Treat any address whose
+        // backing word is non-zero as "written" — close enough for a hex
+        // dump's "this row has content" highlighting.
+        const m = moduleRef.value
+        if (!m)
+          return false
+        if (addr >= DATA_SEG_START) {
+          const data = m.getUserData()
+          const wordIdx = (addr - DATA_SEG_START) >> 2
+          return wordIdx >= 0 && wordIdx < data.length && data[wordIdx] !== 0
+        }
+        const stack = m.getStack()
+        const stackBaseAddr = STACK_TOP - stack.length * 4
+        if (addr >= stackBaseAddr && addr < STACK_TOP) {
+          const wordIdx = stack.length - ((STACK_TOP - (addr & ~3)) >> 2)
+          return wordIdx >= 0 && wordIdx < stack.length && stack[wordIdx] !== 0
+        }
+        return false
+      },
+      findAllocation() { return null },
+      describeByte() { return null },
+      readRegister(name) {
+        const m = moduleRef.value
+        if (!m)
+          return 0
+        const idx = GENERAL_REG_NAMES.indexOf(name as typeof GENERAL_REG_NAMES[number])
+        if (idx >= 0)
+          return m.getGeneralRegVals()[idx]
+        if (name === '$pc' || name === 'PC')
+          return m.getSpecialRegVals()[0]
+        return 0
+      },
+      readScalar() {
+        throw new Error('jsspim adapter: readScalar not implemented (no typed memory model)')
+      },
+    },
+    init,
+    step,
+    reset,
+    dispose,
+  }
+}
+
+/**
+ * Public metadata used by the host UI to render the JsSpim panel without
+ *  reimporting the adapter implementation.
+ */
+export const JSSPIM_REGISTER_NAMES = GENERAL_REG_NAMES
