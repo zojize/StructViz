@@ -8,6 +8,7 @@ import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType, isPointerValue } from '~/composables/interpreter/helpers'
+import { fieldNodeToType, layoutToType } from '~/composables/interpreter/layout'
 import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
@@ -27,13 +28,9 @@ const emit = defineEmits<{
   hoverVariable: [name: string | null]
 }>()
 
-// AllocationMap retains the legacy useInterpreterContext for two reasons:
-//  1. context.envStack / context.structLayouts are cpp-specific and not
-//     part of v1 of the adapter contract.
-//  2. context.memory.readScalar is a typed read that v1 query doesn't
-//     surface (adapter.query.readByte is byte-level).
-// A follow-up plan will rebuild AllocationMap from events; until then
-// it reads from cpp's context for those surfaces.
+// AllocationMap retains the legacy useInterpreterContext for cpp-specific
+// envStack / callStack / globalEnv / structLayouts, none of which exist on
+// the v1 contract. Typed memory reads route through the adapter.
 const adapter = useActiveAdapter()
 const context = useInterpreterContext()
 const hover = useHoverHighlight()
@@ -50,23 +47,6 @@ interface SyntheticCell {
 
 // ---- Helpers ----
 
-function fieldNodeToType(node: LayoutNode): CppType {
-  if (node.kind === 'scalar')
-    return node.type
-  if (node.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(node.element), size: node.length }
-  return { type: 'struct', name: node.structName }
-}
-
-function layoutToType(alloc: Allocation): CppType {
-  const l = alloc.layout
-  if (l.kind === 'scalar')
-    return l.type
-  if (l.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(l.element), size: l.length }
-  return { type: 'struct', name: l.structName }
-}
-
 function readByLayout(address: number, node: LayoutNode): CppValue {
   if (node.kind === 'struct') {
     return { type: 'struct', name: node.structName, base: address }
@@ -76,7 +56,7 @@ function readByLayout(address: number, node: LayoutNode): CppValue {
   }
   // scalar — node.type is CppPrimitiveType | PointerType
   try {
-    const raw = context.memory.readScalar(address, node.type)
+    const raw = adapter.value.query.readScalar(address, node.type)
     // Wrap pointer reads into the transient CppValue object shape so isPointerValue() works downstream.
     if (typeof node.type === 'object' && node.type.type === 'pointer')
       return { type: 'pointer', address: raw as number }

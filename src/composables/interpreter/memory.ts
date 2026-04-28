@@ -1,6 +1,6 @@
 import type { LayoutNode } from './layout'
 import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType } from './types'
-import { alignOf, alignUp, sizeOf } from './layout'
+import { alignOf, alignUp, fieldNodeToType, sizeOf } from './layout'
 import { MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
 
 export interface MemoryManager {
@@ -465,14 +465,6 @@ export function createAddressSpace(): MemoryManager {
       }
     }
     return null
-  }
-
-  function fieldNodeToType(n: LayoutNode): CppType {
-    if (n.kind === 'scalar')
-      return n.type
-    if (n.kind === 'array')
-      return { type: 'array', of: fieldNodeToType(n.element), size: n.length }
-    return { type: 'struct', name: n.structName }
   }
 
   function describeByte(address: number) {

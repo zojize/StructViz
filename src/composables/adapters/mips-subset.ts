@@ -7,10 +7,13 @@ import type {
   AdapterState,
   ErrorEvent,
   HaltEvent,
+  RefEvent,
   StdoutEvent,
   StepEvent,
+  WriteEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { instructionAccess } from '../mips/registers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
@@ -94,8 +97,40 @@ export function useMipsSubsetAdapter(mips: ReturnType<typeof useMipsInterpreter>
   }
 
   function step() {
+    // Capture the instruction about to execute so we can emit register
+    // ref/write events for it after the step. PC may advance during step()
+    // (branches, jumps) so reading after would point at the wrong instr.
+    const program = ctx.program
+    const aboutToRun = program && ctx.pc >= 0 && ctx.pc < program.instructions.length
+      ? program.instructions[ctx.pc]
+      : null
+
     const result = mips.step()
     version.value++
+
+    // Per-instruction register access events. Static analysis from the
+    // instruction shape — see instructionAccess for the read/write derivation.
+    if (aboutToRun) {
+      const { reads, writes } = instructionAccess(aboutToRun)
+      for (const name of reads) {
+        emit({
+          seq: nextSeq++,
+          at: currentLocation.value,
+          kind: 'ref',
+          from: { kind: 'register', name },
+          toAllocId: null,
+        } satisfies RefEvent)
+      }
+      for (const name of writes) {
+        emit({
+          seq: nextSeq++,
+          at: currentLocation.value,
+          kind: 'write',
+          target: { kind: 'register', name },
+        } satisfies WriteEvent)
+      }
+    }
+
     // Stdout delta → emit a stdout event before the step event so consumers
     // see causally ordered events.
     if (ctx.stdout.length > lastStdout.length) {
@@ -194,6 +229,9 @@ export function useMipsSubsetAdapter(mips: ReturnType<typeof useMipsInterpreter>
       },
       readRegister(name) {
         return mem.readRegister(name)
+      },
+      readScalar(addr, type) {
+        return mem.readScalar(addr, type)
       },
     },
     init,

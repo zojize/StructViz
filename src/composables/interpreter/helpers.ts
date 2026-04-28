@@ -1,3 +1,5 @@
+import type { AdapterQuery } from '../adapters/types'
+import type { PointerArrow } from '../useHoverHighlight'
 import type { CppType, CppValue } from './types'
 import { NULL_ADDRESS } from './types'
 
@@ -71,6 +73,32 @@ export function formatValue(value: CppValue): string {
 
 export function isPointerValue(value: CppValue): value is { type: 'pointer', address: number } {
   return typeof value === 'object' && value.type === 'pointer'
+}
+
+/**
+ * Resolve the byte at `address` to the pointer arrow it represents, or null
+ *  when the byte isn't part of a live pointer scalar. Returns null for
+ *  padding, dead allocations, non-pointer leaf types, or if reading the
+ *  scalar throws (e.g. UseAfterFreeError on a freed alloc — caller stays
+ *  responsible for surfacing that, we just suppress the arrow). Shared by
+ *  ByteMap (hover sync), MemoryMap (pinned arrows), and DataStructureView
+ *  (DS-view arrow / pointer-card hover) — three sites that previously
+ *  reimplemented this same shape.
+ */
+export function resolvePointerArrow(query: AdapterQuery, address: number): PointerArrow | null {
+  const info = query.describeByte(address)
+  if (!info || info.isPadding || info.allocation.dead)
+    return null
+  const leafType = info.leafType
+  if (typeof leafType !== 'object' || leafType.type !== 'pointer')
+    return null
+  try {
+    const target = query.readScalar(info.leafBase, leafType) as number
+    return { source: info.leafBase, sourceSize: info.leafSize, target }
+  }
+  catch {
+    return null
+  }
 }
 
 export function castIfNull(type: CppType, value: CppValue | null): CppValue {

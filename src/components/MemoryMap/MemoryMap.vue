@@ -4,6 +4,7 @@ import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext, useSetEndianness } from '~/composables/useInterpreterContext'
 import AllocationMap from './AllocationMap.vue'
@@ -20,11 +21,9 @@ const props = defineProps<{
   /** Precise byte clicked in Bytes view — lets a struct field pointer pin
    *  its arrow even though the owning selection is the whole struct. */
   selectedByteAddress?: number | null
-  /** MIPS-only status passed through to the registers column inside ByteMap. */
+  /** MIPS-only PC (instruction index) passed through to the registers column
+   *  inside ByteMap. Source line / halted / stdout come from the adapter. */
   pc?: number
-  currentLine?: number
-  halted?: boolean
-  stdout?: string
   /** When true, hide the Allocations tab and lock to byte mode. The register
    *  column lives inside byte view, and languages without C-style allocations
    *  (e.g. MIPS) have nothing to show in allocation mode — byte view is the
@@ -94,28 +93,6 @@ function toggleEndianness() {
   setEndianness(context.endianness === 'le' ? 'be' : 'le')
 }
 
-/** Build an arrow from a pointer scalar's position. Returns null when the
- *  address doesn't lie inside a pointer (e.g. int field, padding) or when
- *  the owning allocation has since been freed — reading a dead scalar
- *  throws UseAfterFreeError, which would otherwise bubble out of the
- *  computed that calls us and leave every downstream consumer stuck on the
- *  previous value. */
-function pointerArrowAt(address: number): PointerArrow | null {
-  const info = props.mem.describeByte(address)
-  if (!info || info.isPadding || info.allocation.dead)
-    return null
-  const leafType = info.leafType
-  if (typeof leafType !== 'object' || leafType.type !== 'pointer')
-    return null
-  try {
-    const target = props.mem.readScalar(info.leafBase, leafType) as number
-    return { source: info.leafBase, sourceSize: info.leafSize, target }
-  }
-  catch {
-    return null
-  }
-}
-
 /** Enumerate arrows for every live pointer in the address space. Used by
  *  the "show all pointer arrows" toggle. */
 function enumerateAllPointers(): PointerArrow[] {
@@ -162,7 +139,7 @@ const pinnedArrows = computed<PointerArrow[]>(() => {
   if (props.selectedAddress !== null && props.selectedAddress !== undefined)
     candidates.push(props.selectedAddress)
   for (const c of candidates) {
-    const pinned = pointerArrowAt(c)
+    const pinned = resolvePointerArrow(adapter.value.query, c)
     if (pinned)
       return [pinned]
   }
@@ -255,9 +232,6 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
           :statement-rhs-addresses="statementRhsAddresses"
           :selected-address="selectedAddress"
           :pc="pc"
-          :current-line="currentLine"
-          :halted="halted"
-          :stdout="stdout"
           @select-cell="emit('selectByteCell', $event)"
         />
       </KeepAlive>

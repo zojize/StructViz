@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import type { ArrowAnchor, ArrowStyle, CppType, FieldDirection } from '~/composables/interpreter/types'
+import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
+import type { DataItem } from '~/composables/useDsItems'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr, formatType } from '~/composables/interpreter/helpers'
+import { formatAddr, resolvePointerArrow } from '~/composables/interpreter/helpers'
+import { useDsItems } from '~/composables/useDsItems'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { usePlacementEngine } from '~/composables/usePlacementEngine'
 import { usePointerGraph } from '~/composables/usePointerGraph'
+import { useTreePlacement } from '~/composables/useTreePlacement'
 
 const props = defineProps<{
   selectedAddress?: number | null
@@ -22,6 +25,11 @@ const emit = defineEmits<{
   hoverVariable: [name: string | null]
 }>()
 
+/** Hysteresis threshold for pointer-card relocation: only move a placed
+ *  pointer when the improvement exceeds this many pixels, so small target
+ *  nudges don't thrash the pointer back and forth. */
+const RELOCATION_HYSTERESIS = 40
+
 // useInterpreterContext is kept for cpp-specific state (envStack,
 // structLayouts, currentNode) that isn't part of v1 of the adapter
 // contract. memoryVersion + findAllocation route through the adapter.
@@ -30,124 +38,7 @@ const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const pointerGraph = usePointerGraph(context)
 
-// ---- Standalone data items (in-scope stack + live heap) ----
-
-interface DataItem {
-  address: number
-  type: CppType
-  label: string
-  kind: 'int' | 'float' | 'char' | 'bool' | 'pointer' | 'struct' | 'array'
-  dimmed: boolean
-  /** Variable name for editor highlighting (only for stack variables) */
-  varName: string | null
-}
-
-/** Addresses that are sub-allocations (struct fields or array elements within a larger allocation).
- *  Sub-allocations don't get their own top-level cards. */
-const subCellAddresses = computed(() => {
-  const sub = new Set<number>()
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  for (const alloc of context.memory.space.allocations.values()) {
-    if (alloc.dead)
-      continue
-    // Mark all byte addresses within a struct or array allocation (except the base) as sub-addresses.
-    // Only top-level allocations are shown as cards.
-    if (alloc.layout.kind === 'struct' || alloc.layout.kind === 'array') {
-      for (let i = 1; i < alloc.size; i++)
-        sub.add(alloc.base + i)
-    }
-  }
-  return sub
-})
-
-function layoutToType(alloc: import('~/composables/interpreter/types').Allocation): CppType {
-  const l = alloc.layout
-  if (l.kind === 'scalar')
-    return l.type
-  if (l.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(l.element), size: l.length }
-  return { type: 'struct', name: l.structName }
-}
-
-function fieldNodeToType(node: import('~/composables/interpreter/layout').LayoutNode): CppType {
-  if (node.kind === 'scalar')
-    return node.type
-  if (node.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(node.element), size: node.length }
-  return { type: 'struct', name: node.structName }
-}
-
-function getKind(type: CppType): DataItem['kind'] {
-  if (typeof type === 'string') {
-    if (type === 'float' || type === 'double')
-      return 'float'
-    if (type === 'char')
-      return 'char'
-    if (type === 'bool')
-      return 'bool'
-    return 'int'
-  }
-  if (type.type === 'pointer')
-    return 'pointer'
-  if (type.type === 'array')
-    return 'array'
-  return 'struct'
-}
-
-const standaloneItems = computed((): DataItem[] => {
-  const items: DataItem[] = []
-  const subCells = subCellAddresses.value
-  const seen = new Set<number>()
-
-  function addItem(name: string, address: number, type: CppType, dimmed: boolean, varName: string | null = null) {
-    const alloc = adapter.value.query.findAllocation(address)
-    if (!alloc || alloc.dead || seen.has(address))
-      return
-    if (subCells.has(address))
-      return
-    seen.add(address)
-    items.push({
-      address,
-      type,
-      label: name,
-      kind: getKind(type),
-      dimmed,
-      varName,
-    })
-  }
-
-  // Current scope variables (not dimmed)
-  for (let i = context.envStack.length - 1; i >= 0; i--) {
-    const env = context.envStack[i]
-    for (const [name, entry] of Object.entries(env)) {
-      addItem(name, entry.address, entry.type, false, name)
-    }
-  }
-
-  // Caller scope variables (dimmed)
-  for (let ci = context.callStack.length - 1; ci >= 0; ci--) {
-    const savedEnvs = context.callStack[ci].env
-    for (let i = savedEnvs.length - 1; i >= 0; i--) {
-      const env = savedEnvs[i]
-      for (const [name, entry] of Object.entries(env)) {
-        addItem(name, entry.address, entry.type, true, name)
-      }
-    }
-  }
-
-  // Live heap data (allocations not owned by any in-scope variable)
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  for (const alloc of context.memory.space.allocations.values()) {
-    if (alloc.dead || alloc.region !== 'heap')
-      continue
-    const type = layoutToType(alloc)
-    addItem(formatType(type), alloc.base, type, false)
-  }
-
-  return items
-})
+const { standaloneItems } = useDsItems()
 
 // ---- Whether anything is shown ----
 
@@ -253,216 +144,12 @@ function addressToKey(address: number): string | undefined {
   return addressKeyMap.value.get(address)
 }
 
-/**
- * Track tree structure for change detection:
- * - childKey → parentKey (which parent a child belongs to)
- * - parentKey → Set<childKey> (sibling groups)
- * When a node's parent changes OR its sibling group changes, all affected
- * siblings are invalidated so placeRelative recalculates them as a group.
- */
-const prevChildToParent = new Map<string, string | null>()
-const prevParentToChildren = new Map<string, Set<string>>()
-
-/** Build current tree maps from the pointer graph */
-function buildTreeMaps(graph: typeof pointerGraph.value) {
-  const childToParent = new Map<string, string | null>()
-  const parentToChildren = new Map<string, Set<string>>()
-
-  for (const tree of graph.trees) {
-    const rootKey = addressToKey(tree.rootAddress)
-    if (rootKey)
-      childToParent.set(rootKey, null)
-    for (const edge of tree.edges) {
-      const childKey = addressToKey(edge.toAddress)
-      const parentKey = addressToKey(edge.fromAddress)
-      if (childKey && parentKey) {
-        childToParent.set(childKey, parentKey)
-        if (!parentToChildren.has(parentKey))
-          parentToChildren.set(parentKey, new Set())
-        parentToChildren.get(parentKey)!.add(childKey)
-      }
-    }
-  }
-  return { childToParent, parentToChildren }
-}
-
-/** Invalidate positions for items whose tree parent or sibling group changed */
-function invalidateStaleTreePositions(
-  newChildToParent: Map<string, string | null>,
-  newParentToChildren: Map<string, Set<string>>,
-) {
-  const toInvalidate = new Set<string>()
-
-  // 1. Items whose parent changed or that newly entered a tree
-  for (const [key, newParent] of newChildToParent) {
-    const oldParent = prevChildToParent.get(key)
-    if (oldParent === undefined) {
-      // Newly entered a tree → invalidate standalone position
-      toInvalidate.add(key)
-    }
-    else if (oldParent !== newParent) {
-      // Parent changed
-      toInvalidate.add(key)
-    }
-  }
-
-  // 2. Sibling groups that changed → invalidate ALL siblings of that parent
-  for (const [parentKey, newChildren] of newParentToChildren) {
-    const oldChildren = prevParentToChildren.get(parentKey)
-    // Compare sets: different size or different members
-    let childrenChanged = !oldChildren || oldChildren.size !== newChildren.size
-    if (!childrenChanged) {
-      for (const k of newChildren) {
-        if (!oldChildren!.has(k)) {
-          childrenChanged = true
-          break
-        }
-      }
-    }
-    if (childrenChanged) {
-      for (const childKey of newChildren)
-        toInvalidate.add(childKey)
-      // Also invalidate old siblings that may have been removed from the group
-      if (oldChildren) {
-        for (const childKey of oldChildren)
-          toInvalidate.add(childKey)
-      }
-    }
-  }
-
-  // 3. Recursively invalidate descendants of any invalidated item.
-  // When a parent is re-placed (e.g. moved to a new tree position), all its
-  // children need recalculation relative to the parent's new position.
-  const expanded = new Set(toInvalidate)
-  const queue = [...toInvalidate]
-  while (queue.length > 0) {
-    const key = queue.shift()!
-    const children = newParentToChildren.get(key)
-    if (children) {
-      for (const child of children) {
-        if (!expanded.has(child)) {
-          expanded.add(child)
-          queue.push(child)
-        }
-      }
-    }
-  }
-
-  for (const key of expanded)
-    placement.remove(key)
-
-  // Update stored maps
-  prevChildToParent.clear()
-  for (const [k, v] of newChildToParent)
-    prevChildToParent.set(k, v)
-  prevParentToChildren.clear()
-  for (const [k, v] of newParentToChildren)
-    prevParentToChildren.set(k, new Set(v))
-}
-
-/** Measure and place all visible items with tree-aware layout. Returns the queried elements for reuse. */
-function measureAndPlace(): NodeListOf<HTMLElement> | null {
-  if (!contentRef.value)
-    return null
-  // Step 1: Measure all DOM elements
-  const els = contentRef.value.querySelectorAll<HTMLElement>('[data-place-key]')
-  const measured = new Map<string, { w: number, h: number }>()
-  for (const el of els) {
-    const key = el.dataset.placeKey!
-    const w = el.offsetWidth
-    const h = el.offsetHeight
-    placement.setSize(key, w, h)
-    measured.set(key, { w, h })
-  }
-
-  // Step 1.5: Detect tree structure changes and invalidate stale positions
-  const graph = pointerGraph.value
-  const { childToParent, parentToChildren } = buildTreeMaps(graph)
-  invalidateStaleTreePositions(childToParent, parentToChildren)
-
-  // Step 2: Place tree roots first, then their children via placeRelative
-  const treePlacedKeys = new Set<string>()
-
-  for (const tree of graph.trees) {
-    const rootKey = addressToKey(tree.rootAddress)
-    if (!rootKey || !measured.has(rootKey))
-      continue
-
-    // Build adjacency map once per tree (O(edges) instead of O(nodes × edges))
-    const edgesByParent = new Map<number, typeof tree.edges>()
-    for (const edge of tree.edges) {
-      let list = edgesByParent.get(edge.fromAddress)
-      if (!list) {
-        list = []
-        edgesByParent.set(edge.fromAddress, list)
-      }
-      list.push(edge)
-    }
-
-    // Place root normally
-    const rootSize = measured.get(rootKey)!
-    placement.placeNew(rootKey, rootSize.w, rootSize.h)
-    treePlacedKeys.add(rootKey)
-
-    // Recursively place children
-    placeTreeChildren(tree.rootAddress, rootKey, edgesByParent, measured, treePlacedKeys)
-  }
-
-  // Step 2.5: Evict non-tree items whose positions now overlap with tree items.
-  // This happens when a new tree edge forms and placeRelative puts a child
-  // where a standalone item was already sitting from a prior render.
-  if (treePlacedKeys.size > 0)
-    placement.evictOverlapping(treePlacedKeys)
-
-  // Step 3: Place non-pointer standalone items first so pointer cards (in
-  // step 3.5) can see their targets' positions.
-  const pointerItems: DataItem[] = []
-  for (const item of standaloneItems.value) {
-    const key = `item-${item.address}`
-    if (treePlacedKeys.has(key))
-      continue
-    const size = measured.get(key)
-    if (!size)
-      continue
-    if (item.kind === 'pointer') {
-      pointerItems.push(item)
-      continue
-    }
-    placement.placeNew(key, size.w, size.h)
-  }
-
-  // Step 3.5: Place pointer cards, topo-sorted so targets land first when a
-  // chain of pointers points through each other (p1 -> p2 -> x). Each pointer
-  // is probed against four target-adjacent candidate slots; the closest free
-  // one wins. Past a distance cap it falls through to a free-slot placement
-  // so crowded graphs don't shove pointers into far corners just to hug the
-  // target.
-  const sortedPointers = topoSortPointers(pointerItems)
-  for (const item of sortedPointers) {
-    const key = `item-${item.address}`
-    const size = measured.get(key)
-    if (!size)
-      continue
-    if (placement.getPosition(key)) {
-      // Already placed — consider relocating closer to target if the target
-      // has since moved far enough to open a significantly better slot.
-      // Guarded by a hysteresis threshold to prevent chasing small drifts.
-      maybeRelocatePointerNearTarget(key, item, size)
-      continue
-    }
-    const placedNearTarget = tryPlacePointerNearTarget(key, item, size)
-    if (!placedNearTarget)
-      placement.placeNew(key, size.w, size.h)
-  }
-
-  // Step 4: Retain only active keys
-  const activeKeys = new Set<string>()
-  for (const el of els)
-    activeKeys.add(el.dataset.placeKey!)
-  placement.retainOnly(activeKeys)
-
-  return els
-}
+const treePlacement = useTreePlacement({
+  placement,
+  pointerGraph,
+  addressToKey,
+  structMeta: context.structMeta,
+})
 
 /** Resolve a pointer item's target allocation base, or null if the pointer
  *  is null / points outside any live allocation. */
@@ -471,7 +158,7 @@ function pointerTargetBase(item: DataItem): number | null {
     return null
   let raw: number
   try {
-    raw = context.memory.readScalar(item.address, item.type) as number
+    raw = adapter.value.query.readScalar(item.address, item.type) as number
   }
   catch {
     return null
@@ -484,270 +171,33 @@ function pointerTargetBase(item: DataItem): number | null {
   return alloc.base
 }
 
-/** DFS-based topological sort: targets come before pointers that reference
- *  them. Pointer-to-pointer cycles fall through in original order so we
- *  always place every item exactly once. */
-function topoSortPointers(items: DataItem[]): DataItem[] {
-  const byAddr = new Map(items.map(i => [i.address, i]))
-  const visited = new Set<number>()
-  const onPath = new Set<number>()
-  const sorted: DataItem[] = []
-  function visit(item: DataItem) {
-    if (visited.has(item.address) || onPath.has(item.address))
-      return
-    onPath.add(item.address)
-    const tgt = pointerTargetBase(item)
-    if (tgt !== null) {
-      const depItem = byAddr.get(tgt)
-      if (depItem)
-        visit(depItem)
-    }
-    onPath.delete(item.address)
-    visited.add(item.address)
-    sorted.push(item)
-  }
-  for (const item of items) visit(item)
-  return sorted
+interface PlaceableItem {
+  address: number
+  key: string
+  isPointer: boolean
+  item: DataItem
 }
 
-/** Find the target's tree parent and return a candidate position inside the
- *  gutter between them (if wide enough to fit). Null when the target has
- *  no structural parent or the gutter is too narrow. */
-function gutterCandidate(
-  tgtBase: number,
-  tPos: { x: number, y: number },
-  tSize: { w: number, h: number },
-  size: { w: number, h: number },
-): { x: number, y: number } | null {
-  const margin = 8
-  for (const tree of pointerGraph.value.trees) {
-    for (const edge of tree.edges) {
-      if (edge.toAddress !== tgtBase)
-        continue
-      const pKey = addressToKey(edge.fromAddress)
-      if (!pKey)
-        return null
-      const pPos = placement.getPosition(pKey)
-      const pSize = placement.getSize(pKey)
-      if (!pPos || !pSize)
-        return null
-      const tCy = tPos.y + tSize.h / 2
-      // Parent left of target — gutter between parent.right and target.left
-      if (pPos.x + pSize.w <= tPos.x) {
-        const l = pPos.x + pSize.w + margin
-        const r = tPos.x - margin
-        if (r - l >= size.w)
-          return { x: (l + r) / 2 - size.w / 2, y: tCy - size.h / 2 }
-      }
-      else if (pPos.x >= tPos.x + tSize.w) {
-        const l = tPos.x + tSize.w + margin
-        const r = pPos.x - margin
-        if (r - l >= size.w)
-          return { x: (l + r) / 2 - size.w / 2, y: tCy - size.h / 2 }
-      }
-      return null
-    }
-  }
-  return null
-}
+const placeableItems = computed((): PlaceableItem[] =>
+  standaloneItems.value.map(item => ({
+    address: item.address,
+    key: `item-${item.address}`,
+    isPointer: item.kind === 'pointer',
+    item,
+  })),
+)
 
-/** Candidate slots around `target` that a pointer card might occupy:
- *  four sides at a fixed gap + an optional gutter between target and its
- *  tree parent when the gap is wide enough. Shared by initial placement
- *  and relocation so both paths consider the same geometry. */
-function pointerCandidatesAround(
-  tgtBase: number,
-  tPos: { x: number, y: number },
-  tSize: { w: number, h: number },
-  size: { w: number, h: number },
-): Array<{ x: number, y: number }> {
-  const gap = 20
-  const tCx = tPos.x + tSize.w / 2
-  const tCy = tPos.y + tSize.h / 2
-  const candidates: Array<{ x: number, y: number }> = [
-    { x: tPos.x + tSize.w + gap, y: tCy - size.h / 2 },
-    { x: tPos.x - size.w - gap, y: tCy - size.h / 2 },
-    { x: tCx - size.w / 2, y: tPos.y + tSize.h + gap },
-    { x: tCx - size.w / 2, y: tPos.y - size.h - gap },
-  ]
-  const gutter = gutterCandidate(tgtBase, tPos, tSize, size)
-  if (gutter)
-    candidates.push(gutter)
-  return candidates
-}
-
-/** If the pointer is already placed but the target has drifted so far that
- *  a candidate slot is now meaningfully closer, relocate it. A
- *  hysteresis threshold prevents oscillation: we only move when the
- *  improvement exceeds ~40px, so a series of small target nudges doesn't
- *  thrash the pointer back and forth. */
-const RELOCATION_HYSTERESIS = 40
-function maybeRelocatePointerNearTarget(key: string, item: DataItem, size: { w: number, h: number }) {
-  const tgtBase = pointerTargetBase(item)
-  if (tgtBase === null)
-    return
-  const targetKey = addressToKey(tgtBase)
-  if (!targetKey)
-    return
-  const tPos = placement.getPosition(targetKey)
-  const tSize = placement.getSize(targetKey)
-  const currentPos = placement.getPosition(key)
-  if (!tPos || !tSize || !currentPos)
-    return
-  const tCx = tPos.x + tSize.w / 2
-  const tCy = tPos.y + tSize.h / 2
-  const currentDist = Math.hypot(
-    currentPos.x + size.w / 2 - tCx,
-    currentPos.y + size.h / 2 - tCy,
-  )
-  const threshold = currentDist - RELOCATION_HYSTERESIS
-  if (threshold <= 0)
-    return
-  const ordered = pointerCandidatesAround(tgtBase, tPos, tSize, size)
-    .map((c) => {
-      const cx = c.x + size.w / 2
-      const cy = c.y + size.h / 2
-      return { ...c, d: Math.hypot(cx - tCx, cy - tCy) }
-    })
-    .filter(c => c.d < threshold)
-    .sort((a, b) => a.d - b.d)
-  for (const c of ordered) {
-    if (placement.tryPlaceAt(key, c.x, c.y, size.w, size.h))
-      return
-  }
-}
-
-/** Try target-adjacent candidate slots (right, left, below, above, plus an
- *  optional "gutter between target and its tree parent" slot when an
- *  arrow-size override leaves room) and place the pointer at the closest
- *  free one within a distance cap. Returns true on success. */
-function tryPlacePointerNearTarget(key: string, item: DataItem, size: { w: number, h: number }): boolean {
-  const tgtBase = pointerTargetBase(item)
-  if (tgtBase === null)
-    return false
-  const targetKey = addressToKey(tgtBase)
-  if (!targetKey)
-    return false
-  const tPos = placement.getPosition(targetKey)
-  const tSize = placement.getSize(targetKey)
-  if (!tPos || !tSize)
-    return false
-
-  // Distance cap: ~2x the bigger of the two card dimensions. Past that the
-  // "near target" heuristic breaks down and free-slot placement looks
-  // cleaner in crowded graphs.
-  const maxDist = 2 * Math.max(tSize.w, tSize.h, size.w, size.h)
-
-  const tCx = tPos.x + tSize.w / 2
-  const tCy = tPos.y + tSize.h / 2
-
-  // Walk nearest → farthest until one commits successfully. Candidate list
-  // is tiny, so sort is trivial; tryPlaceAt is the only side-effect.
-  const ordered = pointerCandidatesAround(tgtBase, tPos, tSize, size)
-    .map((c) => {
-      const cx = c.x + size.w / 2
-      const cy = c.y + size.h / 2
-      return { ...c, d: Math.hypot(cx - tCx, cy - tCy) }
-    })
-    .filter(c => c.d <= maxDist)
-    .sort((a, b) => a.d - b.d)
-  for (const c of ordered) {
-    if (placement.tryPlaceAt(key, c.x, c.y, size.w, size.h))
-      return true
-  }
-  return false
-}
-
-/** Recursively place children of a tree node via placeRelative */
-function placeTreeChildren(
-  parentAddress: number,
-  parentKey: string,
-  edgesByParent: Map<number, typeof pointerGraph.value.trees[number]['edges']>,
-  measured: Map<string, { w: number, h: number }>,
-  placedKeys: Set<string>,
-) {
-  const parentNode = pointerGraph.value.nodes.get(parentAddress)
-  if (!parentNode)
-    return
-
-  const childEdges = edgesByParent.get(parentAddress)
-  if (!childEdges || childEdges.length === 0)
-    return
-
-  // Collect children with their direction, skipping already-placed nodes
-  // (left/prev edges can point back to the parent — must not recurse into them)
-  interface ChildInfo { key: string, address: number, h: number, direction: FieldDirection }
-  const children: ChildInfo[] = []
-  for (const edge of childEdges) {
-    const childKey = addressToKey(edge.toAddress)
-    if (!childKey || !measured.has(childKey) || placedKeys.has(childKey))
-      continue
-    children.push({ key: childKey, address: edge.toAddress, h: measured.get(childKey)!.h, direction: edge.direction })
-  }
-
-  if (children.length === 0)
-    return
-
-  // Split children by direction — each direction group is centered independently
-  const rightChildren = children.filter(c => c.direction === 'right')
-  const leftChildren = children.filter(c => c.direction === 'left')
-  const dynamicChildren = children.filter(c => c.direction === 'dynamic')
-
-  // Look up struct-level arrowSize for the parent
-  const arrowSizeOverride = context.structMeta[parentNode.structName]?.arrowSize
-
-  // Subtree leaf count — used in place of the physical card height so each
-  // branch reserves Y-space proportional to its descendants. Without this,
-  // deep branches' leaves land at the same Y as shallow branches' in
-  // different subtrees (classic "tidy tree" collision). Forward edges only
-  // so back-links / cycle edges don't cause infinite recursion; visit guard
-  // as belt and suspenders.
-  const leafCache = new Map<number, number>()
-  const leafVisiting = new Set<number>()
-  function leafCount(addr: number): number {
-    const cached = leafCache.get(addr)
-    if (cached !== undefined)
-      return cached
-    if (leafVisiting.has(addr))
-      return 1
-    leafVisiting.add(addr)
-    const edges = edgesByParent.get(addr) ?? []
-    const forward = edges.filter(e => e.direction !== 'left')
-    const count = forward.length === 0
-      ? 1
-      : forward.reduce((s, e) => s + leafCount(e.toAddress), 0)
-    leafVisiting.delete(addr)
-    leafCache.set(addr, count)
-    return count
-  }
-  let maxH = 0
-  for (const [, s] of measured) maxH = Math.max(maxH, s.h)
-  const rowPitch = (maxH || 88) + 16
-
-  function placeGroup(group: ChildInfo[], dir: 'right' | 'left') {
-    // Pass subtree extents as sibling heights so placeRelative's centering
-    // reserves enough room for each branch's descendants. A child with N
-    // leaves gets `N * rowPitch` of Y-space; a leaf gets rowPitch.
-    const extents = group.map(c => Math.max(c.h, leafCount(c.address) * rowPitch - 16))
-    for (let i = 0; i < group.length; i++) {
-      const child = group[i]
-      const size = measured.get(child.key)!
-      placement.placeRelative(child.key, parentKey, size.w, size.h, i, extents, dir, arrowSizeOverride)
-      placedKeys.add(child.key)
-      placeTreeChildren(child.address, child.key, edgesByParent, measured, placedKeys)
-    }
-  }
-
-  placeGroup(rightChildren, 'right')
-  placeGroup(leftChildren, 'left')
-
-  // Dynamic children: no preferred placement — use standalone positioning
-  for (const child of dynamicChildren) {
-    const size = measured.get(child.key)!
-    placement.placeNew(child.key, size.w, size.h)
-    placedKeys.add(child.key)
-    placeTreeChildren(child.address, child.key, edgesByParent, measured, placedKeys)
-  }
+function measureAndPlace(): NodeListOf<HTMLElement> | null {
+  return treePlacement.relayout({
+    contentEl: contentRef.value,
+    items: placeableItems.value,
+    pointerTargetKey: ({ item }) => {
+      const tgt = pointerTargetBase(item)
+      return tgt !== null ? addressToKey(tgt) : undefined
+    },
+    pointerTargetAddress: ({ item }) => pointerTargetBase(item),
+    relocationHysteresis: RELOCATION_HYSTERESIS,
+  })
 }
 
 /** Snapshot of content bounds before placement, used to detect layout shifts */
@@ -897,113 +347,64 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
   const edges: (ArrowEdge | DanglingArrowEdge)[] = []
   const graph = pointerGraph.value
 
-  /** Look up the target struct's arrow anchor from struct-level metadata */
-  function getTargetAnchor(targetAddress: number): ArrowAnchor | undefined {
-    const targetNode = graph.nodes.get(targetAddress)
-    if (!targetNode)
-      return undefined
-    return context.structMeta[targetNode.structName]?.arrowAnchor
+  function targetAnchor(toAddr: number): ArrowAnchor | undefined {
+    const node = graph.nodes.get(toAddr)
+    return node ? context.structMeta[node.structName]?.arrowAnchor : undefined
+  }
+
+  interface EdgeIn { fromAddress: number, toAddress: number, fromFieldAddress: number, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
+
+  function pushConnected(idPrefix: string, edge: EdgeIn, opts: { isCycle?: boolean, forceStyle?: ArrowStyle } = {}) {
+    const fromKey = addressToKey(edge.fromAddress)
+    const toKey = addressToKey(edge.toAddress)
+    if (!fromKey || !toKey)
+      return
+    edges.push({
+      id: `${idPrefix}${edge.fromFieldAddress}->${edge.toAddress}`,
+      fromKey,
+      toKey,
+      fieldAddress: edge.fromFieldAddress,
+      isCycle: opts.isCycle ?? false,
+      isDangling: false,
+      direction: edge.direction,
+      color: edge.color,
+      arrowStyle: opts.forceStyle ?? edge.style,
+      fallbackStyle: edge.fallbackStyle,
+      arrowAnchor: targetAnchor(edge.toAddress),
+    })
+  }
+
+  function pushDangling(idPrefix: string, edge: EdgeIn) {
+    const fromKey = addressToKey(edge.fromAddress)
+    if (!fromKey)
+      return
+    edges.push({
+      id: `${idPrefix}${edge.fromFieldAddress}`,
+      fromKey,
+      toKey: undefined,
+      fieldAddress: edge.fromFieldAddress,
+      isCycle: false,
+      isDangling: true,
+      danglingLabel: formatAddr(edge.toAddress),
+      direction: edge.direction,
+      color: edge.color,
+      arrowStyle: edge.style,
+      fallbackStyle: edge.fallbackStyle,
+    })
   }
 
   for (const tree of graph.trees) {
-    for (const edge of tree.edges) {
-      const fromKey = addressToKey(edge.fromAddress)
-      const toKey = addressToKey(edge.toAddress)
-      if (fromKey && toKey) {
-        edges.push({
-          id: `${edge.fromFieldAddress}->${edge.toAddress}`,
-          fromKey,
-          toKey,
-          fieldAddress: edge.fromFieldAddress,
-          isCycle: false,
-          isDangling: false,
-          direction: edge.direction,
-          color: edge.color,
-          arrowStyle: edge.style,
-          fallbackStyle: edge.fallbackStyle,
-          arrowAnchor: getTargetAnchor(edge.toAddress),
-        })
-      }
-    }
-    for (const edge of tree.cycleEdges) {
-      const fromKey = addressToKey(edge.fromAddress)
-      const toKey = addressToKey(edge.toAddress)
-      if (fromKey && toKey) {
-        edges.push({
-          id: `cycle-${edge.fromFieldAddress}->${edge.toAddress}`,
-          fromKey,
-          toKey,
-          fieldAddress: edge.fromFieldAddress,
-          isCycle: true,
-          isDangling: false,
-          direction: edge.direction,
-          arrowStyle: 'bezier',
-          arrowAnchor: getTargetAnchor(edge.toAddress),
-        })
-      }
-    }
+    for (const edge of tree.edges)
+      pushConnected('', edge)
+    for (const edge of tree.cycleEdges)
+      pushConnected('cycle-', edge, { isCycle: true, forceStyle: 'bezier' })
   }
-
-  for (const edge of graph.danglingEdges) {
-    const fromKey = addressToKey(edge.fromAddress)
-    if (fromKey) {
-      edges.push({
-        id: `dangling-${edge.fromFieldAddress}`,
-        fromKey,
-        toKey: undefined,
-        fieldAddress: edge.fromFieldAddress,
-        isCycle: false,
-        isDangling: true,
-        danglingLabel: formatAddr(edge.toAddress),
-        direction: edge.direction,
-        color: edge.color,
-        arrowStyle: edge.style,
-        fallbackStyle: edge.fallbackStyle,
-      })
-    }
-  }
-
-  // Extra (non-tree) pointer edges: primitive pointer variables, struct
-  // fields whose target is not a struct, etc. Rendered with direction
-  // 'dynamic' so the arrow picks the nearest borders on both ends.
-  for (const edge of graph.extraEdges) {
-    const fromKey = addressToKey(edge.fromAddress)
-    const toKey = addressToKey(edge.toAddress)
-    if (fromKey && toKey) {
-      edges.push({
-        id: `extra-${edge.fromFieldAddress}->${edge.toAddress}`,
-        fromKey,
-        toKey,
-        fieldAddress: edge.fromFieldAddress,
-        isCycle: false,
-        isDangling: false,
-        direction: edge.direction,
-        color: edge.color,
-        arrowStyle: edge.style,
-        fallbackStyle: edge.fallbackStyle,
-        arrowAnchor: getTargetAnchor(edge.toAddress),
-      })
-    }
-  }
-
-  for (const edge of graph.extraDanglingEdges) {
-    const fromKey = addressToKey(edge.fromAddress)
-    if (fromKey) {
-      edges.push({
-        id: `extra-dangling-${edge.fromFieldAddress}`,
-        fromKey,
-        toKey: undefined,
-        fieldAddress: edge.fromFieldAddress,
-        isCycle: false,
-        isDangling: true,
-        danglingLabel: formatAddr(edge.toAddress),
-        direction: edge.direction,
-        color: edge.color,
-        arrowStyle: edge.style,
-        fallbackStyle: edge.fallbackStyle,
-      })
-    }
-  }
+  for (const edge of graph.danglingEdges) pushDangling('dangling-', edge)
+  // Extra (non-tree) pointer edges: primitive pointer variables, struct fields
+  // whose target is not a struct, etc. Rendered with direction 'dynamic' so
+  // the arrow picks the nearest borders on both ends.
+  for (const edge of graph.extraEdges) pushConnected('extra-', edge)
+  for (const edge of graph.extraDanglingEdges) pushDangling('extra-dangling-', edge)
 
   return edges
 })
@@ -1097,8 +498,7 @@ function autoLayout() {
   // Call measureAndPlace immediately so the re-render sees final positions
   // directly — no flash at (0,0).
   placement.clearPositions()
-  prevChildToParent.clear()
-  prevParentToChildren.clear()
+  treePlacement.clearTreeState()
   settlingKeys.clear()
   resetPan()
   measureAndPlace()
@@ -1110,8 +510,7 @@ function autoLayout() {
  *  current pan / zoom so the viewport frame stays stable. */
 function autoRelayoutInPlace() {
   placement.clearPositions()
-  prevChildToParent.clear()
-  prevParentToChildren.clear()
+  treePlacement.clearTreeState()
   settlingKeys.clear()
   measureAndPlace()
 }
@@ -1160,28 +559,6 @@ watch(() => props.selectedAddress, (addr) => {
 
 // ---- Pointer-arrow hover wiring ----
 
-/** Resolve a byte address inside a pointer scalar to the memory-map arrow it
- *  represents. Returns null for non-pointer bytes, padding, or dead allocs.
- *  Mirrors ByteMap's syncPointerArrow so hovering a DS-view arrow / pointer
- *  card produces the same primary-emphasis arrow in MemoryMap. */
-function pointerArrowFor(fieldAddr: number) {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
-  const info = adapter.value.query.describeByte(fieldAddr)
-  if (!info || info.isPadding || info.allocation.dead)
-    return null
-  const leafType = info.leafType
-  if (typeof leafType !== 'object' || leafType.type !== 'pointer')
-    return null
-  try {
-    const target = context.memory.readScalar(info.leafBase, leafType) as number
-    return { source: info.leafBase, sourceSize: info.leafSize, target }
-  }
-  catch {
-    return null
-  }
-}
-
 /** Wired into <CanvasArrow @hover-field>. Extends the existing setField call
  *  (which highlights the field row / pointer card via `data-field-addr`) with
  *  a setPointerArrow so MemoryMap's arrow overlay lights up with primary
@@ -1192,7 +569,7 @@ function onArrowHoverField(fieldAddress: number | null) {
     hover.setPointerArrow(null)
     return
   }
-  hover.setPointerArrow(pointerArrowFor(fieldAddress))
+  hover.setPointerArrow(resolvePointerArrow(adapter.value.query, fieldAddress))
 }
 
 function onItemEnter(item: DataItem) {
@@ -1202,7 +579,7 @@ function onItemEnter(item: DataItem) {
   // Hovering a primitive pointer card mirrors the effect of hovering its
   // byte in ByteMap — MemoryMap draws the primary arrow.
   if (item.kind === 'pointer')
-    hover.setPointerArrow(pointerArrowFor(item.address))
+    hover.setPointerArrow(resolvePointerArrow(adapter.value.query, item.address))
 }
 
 function onItemLeave() {
@@ -1300,44 +677,42 @@ const kindBg: Record<DataItem['kind'], string> = {
       class="relative"
     >
       <!-- Data items -->
-      <div class="contents">
-        <div
-          v-for="item in standaloneItems"
-          :key="item.address"
-          :data-testid="`ds-item-${item.address}`"
-          :data-drag-key="`item-${item.address}`"
-          :data-place-key="`item-${item.address}`"
-          class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
-          :class="[
-            kindColors[item.kind],
-            kindBg[item.kind],
-            isNodeSelected(item.address) ? 'outline outline-2 outline-blue-400' : '',
-            isHoverBoosted(item.address) ? 'bg-blue-500/20!' : '',
-            !isHoverBoosted(item.address) && isStatementLhs(item.address) ? 'bg-blue-500/10!' : '',
-            !isHoverBoosted(item.address) && isStatementRhs(item.address) && !isStatementLhs(item.address) ? 'bg-green-500/10!' : '',
-            !hasCodeHighlight(item.address) && isArrowSourceItem(item) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
-            !hasCodeHighlight(item.address) && isNodeHighlighted(item.address) && !isArrowSourceItem(item) ? 'bg-blue-500/10!' : '',
-            item.dimmed ? 'opacity-40' : '',
-          ]"
-          :style="getItemStyle(`item-${item.address}`)"
-          @click="!didDrag && emit('selectNode', item.address)"
-          @pointerenter="onItemEnter(item)"
-          @pointerleave="onItemLeave()"
-        >
-          <div class="mb-0.5 flex items-baseline gap-1.5 text-[10px]">
-            <span class="text-gray-600 font-semibold dark:text-gray-400">{{ item.label }}</span>
-            <span class="text-gray-400">{{ formatAddr(item.address) }}</span>
-          </div>
-          <DSValue
-            :address="item.address"
-            :type="item.type"
-            :highlighted-field-address="hover.fieldAddress.value"
-            :statement-lhs-addresses="statementLhsAddresses"
-            :statement-rhs-addresses="statementRhsAddresses"
-            @navigate="emit('selectNode', $event)"
-            @hover-node="hover.setHover($event, 'ds')"
-          />
+      <div
+        v-for="item in standaloneItems"
+        :key="item.address"
+        :data-testid="`ds-item-${item.address}`"
+        :data-drag-key="`item-${item.address}`"
+        :data-place-key="`item-${item.address}`"
+        class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
+        :class="[
+          kindColors[item.kind],
+          kindBg[item.kind],
+          isNodeSelected(item.address) ? 'outline outline-2 outline-blue-400' : '',
+          isHoverBoosted(item.address) ? 'bg-blue-500/20!' : '',
+          !isHoverBoosted(item.address) && isStatementLhs(item.address) ? 'bg-blue-500/10!' : '',
+          !isHoverBoosted(item.address) && isStatementRhs(item.address) && !isStatementLhs(item.address) ? 'bg-green-500/10!' : '',
+          !hasCodeHighlight(item.address) && isArrowSourceItem(item) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
+          !hasCodeHighlight(item.address) && isNodeHighlighted(item.address) && !isArrowSourceItem(item) ? 'bg-blue-500/10!' : '',
+          item.dimmed ? 'opacity-40' : '',
+        ]"
+        :style="getItemStyle(`item-${item.address}`)"
+        @click="!didDrag && emit('selectNode', item.address)"
+        @pointerenter="onItemEnter(item)"
+        @pointerleave="onItemLeave()"
+      >
+        <div class="mb-0.5 flex items-baseline gap-1.5 text-[10px]">
+          <span class="text-gray-600 font-semibold dark:text-gray-400">{{ item.label }}</span>
+          <span class="text-gray-400">{{ formatAddr(item.address) }}</span>
         </div>
+        <DSValue
+          :address="item.address"
+          :type="item.type"
+          :highlighted-field-address="hover.fieldAddress.value"
+          :statement-lhs-addresses="statementLhsAddresses"
+          :statement-rhs-addresses="statementRhsAddresses"
+          @navigate="emit('selectNode', $event)"
+          @hover-node="hover.setHover($event, 'ds')"
+        />
       </div>
 
       <!-- SVG arrow overlay (after items so it paints on top; h-[1px]/w-[1px] gives it

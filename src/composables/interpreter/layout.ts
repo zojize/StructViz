@@ -1,7 +1,25 @@
-import type { CppPrimitiveType, CppType } from './types'
+import type { Allocation, CppPrimitiveType, CppType } from './types'
 
 export function alignUp(n: number, a: number): number {
   return (n + a - 1) & ~(a - 1)
+}
+
+/**
+ * Lower a LayoutNode (the byte-level shape stored in an Allocation) back to
+ *  the user-facing CppType. The two representations carry the same information
+ *  for our visualization purposes; this is the inverse of layout computation.
+ */
+export function fieldNodeToType(node: LayoutNode): CppType {
+  if (node.kind === 'scalar')
+    return node.type
+  if (node.kind === 'array')
+    return { type: 'array', of: fieldNodeToType(node.element), size: node.length }
+  return { type: 'struct', name: node.structName }
+}
+
+/** CppType for a top-level allocation, derived from its layout root. */
+export function layoutToType(alloc: Allocation): CppType {
+  return fieldNodeToType(alloc.layout)
 }
 
 function sizeOfPrimitive(t: CppPrimitiveType): number {

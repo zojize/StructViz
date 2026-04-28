@@ -4,8 +4,10 @@ import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { MEMORY_SIZE } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { useStepHighlights } from '~/composables/useStepHighlights'
 import ByteMapOverlay from './ByteMapOverlay.vue'
 import MemoryMapByteRow from './MemoryMapByteRow.vue'
 
@@ -16,15 +18,10 @@ const props = defineProps<{
   statementRhsAddresses?: ReadonlySet<number>
   selectedAddress?: number | null
   /** MIPS-only: program counter (instruction index). Shown in the registers
-   *  column header when the register file is initialized. */
+   *  column header when the register file is initialized. The contract's
+   *  `state.currentLocation` carries source-line info but no PC concept,
+   *  so this stays as a host-supplied prop. */
   pc?: number
-  /** MIPS-only: source line of the current instruction. */
-  currentLine?: number
-  /** MIPS-only: program halted via syscall 10. Shown as a HALTED badge. */
-  halted?: boolean
-  /** MIPS-only: stdout buffer from print syscalls. Shown above the register
-   *  table when non-empty. */
-  stdout?: string
 }>()
 
 const emit = defineEmits<{
@@ -32,6 +29,13 @@ const emit = defineEmits<{
 }>()
 
 const hover = useHoverHighlight()
+const adapter = useActiveAdapter()
+
+/** Source line / halted come from the adapter contract directly so the
+ *  host doesn't have to language-branch and pass them as props. Stdout
+ *  lives in the integrated Terminal pane. */
+const currentLine = computed(() => adapter.value.state.currentLocation?.line)
+const halted = computed(() => adapter.value.state.halted)
 
 /** Resolve a byte address to its owning allocation's base, or the byte itself
  *  if unallocated. Padding bytes inside a struct resolve to the struct's base
@@ -41,29 +45,10 @@ function resolveForHover(addr: number): number {
   return alloc ? alloc.base : addr
 }
 
-/** If the hovered byte lies inside a pointer scalar (either a top-level
- *  pointer allocation or a pointer field of a struct), publish an arrow from
+/** If the hovered byte lies inside a pointer scalar, publish an arrow from
  *  that scalar to its current target. Otherwise clear any previous arrow. */
 function syncPointerArrow(addr: number): void {
-  const info = props.mem.describeByte(addr)
-  if (!info || info.isPadding || info.allocation.dead) {
-    hover.setPointerArrow(null)
-    return
-  }
-  const leafType = info.leafType
-  if (typeof leafType !== 'object' || leafType.type !== 'pointer') {
-    hover.setPointerArrow(null)
-    return
-  }
-  // Dead alloc makes readScalar throw; swallow and drop the arrow — the
-  // store stays stale otherwise and the last arrow would persist visually.
-  try {
-    const target = props.mem.readScalar(info.leafBase, leafType) as number
-    hover.setPointerArrow({ source: info.leafBase, sourceSize: info.leafSize, target })
-  }
-  catch {
-    hover.setPointerArrow(null)
-  }
+  hover.setPointerArrow(resolvePointerArrow(adapter.value.query, addr))
 }
 
 function onHoverStack(addr: number | null) {
@@ -93,27 +78,33 @@ const lhsSet = computed<ReadonlySet<number>>(() => props.statementLhsAddresses ?
 const rhsSet = computed<ReadonlySet<number>>(() => props.statementRhsAddresses ?? new Set<number>())
 const selected = computed<number | null>(() => props.selectedAddress ?? null)
 
-const adapter = useActiveAdapter()
-
 /** Whether the active language has a register file (currently MIPS only). */
 const hasRegisters = computed(() => {
   void adapter.value.version.value
   return !!props.mem.space.registerNames?.length
 })
 
-/** Per-register row data: name + hex + dec. Reads through props.mem so we
- *  follow the language-aware shared context. */
+/** Reads/writes touched by the most recent instruction — sourced from the
+ *  adapter's event stream. Lights up rows in the register panel so it's
+ *  visible at a glance which registers each instruction touched. */
+const { lastStepRegisters } = useStepHighlights()
+
+/** Per-register row data: name + hex + dec + per-step access flags. Reads
+ *  values through props.mem so we follow the language-aware shared context. */
 const registerRows = computed(() => {
   void adapter.value.version.value
   const names = props.mem.space.registerNames
   if (!names)
     return []
+  const { reads, writes } = lastStepRegisters.value
   return names.map((name) => {
     const v = props.mem.readRegister(name)
     return {
       name,
       hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`,
       dec: v.toString(10),
+      read: reads.has(name),
+      written: writes.has(name),
     }
   })
 })
@@ -490,17 +481,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
           </div>
         </div>
 
-        <!-- Optional stdout strip — only renders when the program has printed
-             something. Pre-line wrap so newlines surface without horizontal
-             scroll. -->
-        <div v-if="stdout" class="whitespace-pre-wrap border-b border-gray-200 bg-gray-100 px-2 py-1 text-[11px] font-mono dark:border-gray-700 dark:bg-gray-800">
-          <div class="text-[9px] text-gray-500 tracking-wide uppercase dark:text-gray-400">
-            stdout
-          </div>
-          <div class="text-gray-700 dark:text-gray-300">
-            {{ stdout }}
-          </div>
-        </div>
+        <!-- stdout moved to the integrated terminal pane below the editor. -->
 
         <!-- Scrollable register table. -->
         <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
@@ -522,7 +503,13 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
               <tr
                 v-for="r in registerRows"
                 :key="r.name"
-                class="border-t border-gray-200/50 text-gray-700 dark:border-gray-800/50 dark:text-gray-300"
+                :data-testid="`register-row-${r.name}`"
+                :data-access="r.written ? 'write' : (r.read ? 'read' : '')"
+                class="border-t border-gray-200/50 text-gray-700 transition-colors dark:border-gray-800/50 dark:text-gray-300"
+                :class="[
+                  r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
+                  !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
+                ]"
               >
                 <td class="py-0.5">
                   {{ r.name }}

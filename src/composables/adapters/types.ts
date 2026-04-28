@@ -1,7 +1,10 @@
 // src/composables/adapters/types.ts
 import type { Ref } from 'vue'
 import type { LayoutNode } from '../interpreter/layout'
-import type { Allocation, CppType, MemoryRegion } from '../interpreter/types'
+import type { Allocation, CppPrimitiveType, CppType, MemoryRegion } from '../interpreter/types'
+
+/** A scalar type the adapter can decode in one shot — primitives + pointer types. */
+export type ScalarType = CppPrimitiveType | { type: 'pointer', to: CppType }
 
 /** 1-based source location. column / length absent ⇒ whole-line highlight. */
 export interface SourceLocation {
@@ -63,6 +66,12 @@ export interface AdapterQuery {
     leafSize: number
   } | null
   readRegister: (name: string) => number
+  /**
+   * Read a scalar value (primitive or pointer) from memory. Throws on
+   *  null pointer, OOB, or use-after-free. Adapters that don't expose
+   *  a typed memory model may throw `unsupported`.
+   */
+  readScalar: (address: number, type: ScalarType) => number | boolean
 }
 
 interface BaseEvent {

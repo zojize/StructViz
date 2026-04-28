@@ -3,7 +3,7 @@ import type { ArrowStyle, FieldDirection, InterpreterContext } from '~/composabl
 import { computed } from 'vue'
 import { NULL_ADDRESS } from '~/composables/interpreter/types'
 
-interface PointerEdge {
+export interface PointerEdge {
   fromAddress: number
   fromFieldAddress: number
   fieldName: string
@@ -23,7 +23,7 @@ interface GraphNode {
   outEdges: PointerEdge[]
 }
 
-interface TreeInfo {
+export interface TreeInfo {
   rootAddress: number
   nodes: Set<number>
   edges: PointerEdge[] // tree edges (non-cycle)

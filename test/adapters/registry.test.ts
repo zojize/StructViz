@@ -35,6 +35,7 @@ function makeStubAdapter(id: string): AdapterHandle {
       findAllocation: () => null,
       describeByte: () => null,
       readRegister: () => { throw new Error('no registers') },
+      readScalar: () => 0,
     },
     init: () => {},
     step: () => ({ done: false, hitBreakpoint: false }),

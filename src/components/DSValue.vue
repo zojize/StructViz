@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatType } from '~/composables/interpreter/helpers'
+import { fieldNodeToType } from '~/composables/interpreter/layout'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
 
 const props = defineProps<{
@@ -25,9 +26,8 @@ const emit = defineEmits<{
   hoverNode: [address: number | null]
 }>()
 
-// useInterpreterContext is kept for typed reads (context.memory.readScalar)
-// not in v1 of the adapter contract. memoryVersion + findAllocation route
-// through the adapter.
+// useInterpreterContext is kept for cpp-specific structLayouts (no v1
+// contract equivalent). Memory reads route through the adapter.
 const context = useInterpreterContext()
 const adapter = useActiveAdapter()
 
@@ -51,7 +51,7 @@ const primitiveDisplay = computed(() => {
   if (!isPrimitive.value)
     return ''
   try {
-    const v = context.memory.readScalar(props.address, props.type as Parameters<typeof context.memory.readScalar>[1])
+    const v = adapter.value.query.readScalar(props.address, props.type as Parameters<typeof adapter.value.query.readScalar>[1])
     return String(v)
   }
   catch {
@@ -66,7 +66,7 @@ const pointerAddress = computed(() => {
   if (!isPointer.value || typeof props.type !== 'object' || props.type.type !== 'pointer')
     return 0
   try {
-    return context.memory.readScalar(props.address, props.type) as number
+    return adapter.value.query.readScalar(props.address, props.type) as number
   }
   catch {
     return 0
@@ -146,13 +146,6 @@ const arrayElements = computed((): ArrayEntry[] => {
 })
 
 /** Convert a LayoutNode to a CppType for child rendering */
-function fieldNodeToType(node: import('~/composables/interpreter/layout').LayoutNode): CppType {
-  if (node.kind === 'scalar')
-    return node.type
-  if (node.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(node.element), size: node.length }
-  return { type: 'struct', name: node.structName }
-}
 </script>
 
 <template>

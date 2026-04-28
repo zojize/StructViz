@@ -190,6 +190,9 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       readRegister() {
         throw new Error('cpp adapter has no register file')
       },
+      readScalar(addr, type) {
+        return ctx.memory.readScalar(addr, type)
+      },
     },
     init,
     step,

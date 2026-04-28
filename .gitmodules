@@ -1,0 +1,3 @@
+[submodule "vendor/jsspim"]
+	path = vendor/jsspim
+	url = https://github.com/ShawnZhong/JsSpim.git

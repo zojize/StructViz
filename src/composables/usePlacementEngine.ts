@@ -180,6 +180,133 @@ export function usePlacementEngine(options: PlacementOptions = {}) {
     return pos
   }
 
+  // ---- Near-target placement ----
+
+  /** Cardinal candidate slots around a target rect: right, left, below, above. */
+  function candidatesAroundTarget(
+    target: Rect,
+    ownW: number,
+    ownH: number,
+    pointerGap: number,
+  ): Array<{ x: number, y: number }> {
+    const tCx = target.x + target.w / 2
+    const tCy = target.y + target.h / 2
+    return [
+      { x: target.x + target.w + pointerGap, y: tCy - ownH / 2 },
+      { x: target.x - ownW - pointerGap, y: tCy - ownH / 2 },
+      { x: tCx - ownW / 2, y: target.y + target.h + pointerGap },
+      { x: tCx - ownW / 2, y: target.y - ownH - pointerGap },
+    ]
+  }
+
+  /** Distance from the candidate slot's center to the target rect's center. */
+  function distToTargetCenter(
+    candidate: { x: number, y: number },
+    ownW: number,
+    ownH: number,
+    target: Rect,
+  ): number {
+    return Math.hypot(
+      candidate.x + ownW / 2 - (target.x + target.w / 2),
+      candidate.y + ownH / 2 - (target.y + target.h / 2),
+    )
+  }
+
+  /**
+   * Build {target rect, all candidates ordered by distance, filtered by maxDist}.
+   *  Returns null when the target isn't placed.
+   */
+  function nearTargetCandidates(
+    targetKey: string,
+    ownW: number,
+    ownH: number,
+    pointerGap: number,
+    extraSlots: Array<{ x: number, y: number }> | undefined,
+    maxDist: number,
+  ): { target: Rect, ordered: Array<{ x: number, y: number, d: number }> } | null {
+    const tPos = positions.get(targetKey)
+    const tSize = sizes.get(targetKey)
+    if (!tPos || !tSize)
+      return null
+    const target: Rect = { x: tPos.x, y: tPos.y, w: tSize.w, h: tSize.h }
+    const slots = candidatesAroundTarget(target, ownW, ownH, pointerGap)
+    if (extraSlots)
+      slots.push(...extraSlots)
+    const ordered = slots
+      .map(c => ({ ...c, d: distToTargetCenter(c, ownW, ownH, target) }))
+      .filter(c => c.d <= maxDist)
+      .sort((a, b) => a.d - b.d)
+    return { target, ordered }
+  }
+
+  interface NearTargetOpts {
+    /** Key of the target item. Its rect is read from the engine. */
+    targetKey: string
+    /** Distance cap (slot center to target center). Slots farther than this are skipped. */
+    maxDist: number
+    /** Additional candidate slots beyond the four cardinal sides. */
+    extraSlots?: Array<{ x: number, y: number }>
+    /** Visual gap between target and the placed card. Defaults to 20. */
+    pointerGap?: number
+  }
+
+  /**
+   * Place `key` at the closest free target-adjacent slot whose distance to
+   *  `targetKey` is below `maxDist`. Probes the four cardinal sides plus any
+   *  caller-provided `extraSlots` (e.g. a gutter slot between target and its
+   *  tree parent). Non-destructive — no other items move. Returns true on
+   *  commit, false if no candidate fit (caller can fall through to placeNew).
+   */
+  function placeNearTarget(key: string, w: number, h: number, opts: NearTargetOpts): boolean {
+    const built = nearTargetCandidates(
+      opts.targetKey,
+      w,
+      h,
+      opts.pointerGap ?? 20,
+      opts.extraSlots,
+      opts.maxDist,
+    )
+    if (!built)
+      return false
+    for (const c of built.ordered) {
+      if (tryPlaceAt(key, c.x, c.y, w, h))
+        return true
+    }
+    return false
+  }
+
+  interface RelocateNearerOpts {
+    targetKey: string
+    /** Only relocate if a candidate is at least this many pixels closer than the current position. */
+    hysteresis: number
+    extraSlots?: Array<{ x: number, y: number }>
+    pointerGap?: number
+  }
+
+  /**
+   * Hysteresis-guarded relocation. If `key` is already placed and a candidate
+   *  slot near `targetKey` is at least `hysteresis` pixels closer (center-to-
+   *  center) than the current position, move there. Prevents thrashing when
+   *  the target nudges by a few pixels each render. Returns true on commit.
+   */
+  function tryRelocateNearer(key: string, w: number, h: number, opts: RelocateNearerOpts): boolean {
+    const currentPos = positions.get(key)
+    const tPos = positions.get(opts.targetKey)
+    const tSize = sizes.get(opts.targetKey)
+    if (!currentPos || !tPos || !tSize)
+      return false
+    const currentDist = distToTargetCenter(currentPos, w, h, { x: tPos.x, y: tPos.y, w: tSize.w, h: tSize.h })
+    const threshold = currentDist - opts.hysteresis
+    if (threshold <= 0)
+      return false
+    return placeNearTarget(key, w, h, {
+      targetKey: opts.targetKey,
+      maxDist: threshold,
+      extraSlots: opts.extraSlots,
+      pointerGap: opts.pointerGap,
+    })
+  }
+
   /**
    * Non-destructive attempt: place at (x, y) only if no currently-placed item
    * would overlap. Used by callers (e.g. DS-view pointer placement) that want
@@ -440,6 +567,8 @@ export function usePlacementEngine(options: PlacementOptions = {}) {
     setSize,
     placeNew,
     placeRelative,
+    placeNearTarget,
+    tryRelocateNearer,
     tryPlaceAt,
     displaceAndPlace,
     reLayout,

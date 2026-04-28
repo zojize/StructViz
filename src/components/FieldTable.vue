@@ -5,6 +5,7 @@ import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType } from '~/composables/interpreter/helpers'
+import { fieldNodeToType } from '~/composables/interpreter/layout'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import { useMemoryDecoder } from '~/composables/useMemoryDecoder'
@@ -29,9 +30,9 @@ const emit = defineEmits<{
   navigate: [address: number]
 }>()
 
-// useInterpreterContext is kept for cpp-specific state (structLayouts,
-// memory.readScalar, memory.space) that isn't part of v1 of the adapter
-// contract. memoryVersion + findAllocation route through the adapter.
+// useInterpreterContext is kept for cpp-specific structLayouts and the
+// memory.space allocation iteration (no v1 contract equivalents).
+// Memory reads route through the adapter.
 const context = useInterpreterContext()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
@@ -66,13 +67,6 @@ interface FieldRow {
 }
 
 /** Convert a LayoutNode to a CppType for rendering */
-function fieldNodeToType(node: import('~/composables/interpreter/layout').LayoutNode): CppType {
-  if (node.kind === 'scalar')
-    return node.type
-  if (node.kind === 'array')
-    return { type: 'array', of: fieldNodeToType(node.element), size: node.length }
-  return { type: 'struct', name: node.structName }
-}
 
 // ---- Referenced-by: find all pointer allocations pointing to this allocation's address ----
 
@@ -95,7 +89,7 @@ const referencedBy = computed((): RefEntry[] => {
     if (typeof t !== 'object' || t.type !== 'pointer')
       continue
     try {
-      const ptr = context.memory.readScalar(a.base, t) as number
+      const ptr = adapter.value.query.readScalar(a.base, t) as number
       if (ptr === targetAddr)
         refs.push({ address: a.base, label: formatAddr(a.base) })
     }
@@ -131,7 +125,7 @@ const fields = computed((): FieldRow[] => {
       let ptrAddr = 0
       if (isPtr) {
         try {
-          ptrAddr = context.memory.readScalar(addr, elemType) as number
+          ptrAddr = adapter.value.query.readScalar(addr, elemType) as number
         }
         catch { /* ignore */ }
       }
@@ -163,7 +157,7 @@ const fields = computed((): FieldRow[] => {
     let ptrAddr = 0
     if (isPtr && field.node.kind === 'scalar' && typeof field.node.type === 'object') {
       try {
-        ptrAddr = context.memory.readScalar(addr, field.node.type as { type: 'pointer', to: CppType }) as number
+        ptrAddr = adapter.value.query.readScalar(addr, field.node.type as { type: 'pointer', to: CppType }) as number
       }
       catch { /* ignore */ }
     }
