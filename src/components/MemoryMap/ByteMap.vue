@@ -52,25 +52,38 @@ const stickyRegions = computed(() => [
   ...declaredSticky.value,
   ...autoRegions.value.filter(r => pinnedAutoIds.value.has(r.id)),
 ])
+/** Auto regions not yet promoted to columns — drives the per-column
+ *  "jump to" dropdown so the user only sees options they haven't already
+ *  pinned. */
+const unpinnedAutoRegions = computed(() =>
+  autoRegions.value.filter(r => !pinnedAutoIds.value.has(r.id)),
+)
 
 const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
 
-function onJumpAutoRegion(e: Event) {
-  const select = e.target as HTMLSelectElement
-  const id = select.value
-  if (!id)
-    return
-  pinnedAutoIds.value = new Set([...pinnedAutoIds.value, id])
-  select.value = ''
-  // Scroll the new column to its base after it mounts.
+/** Map of region id → initial scroll address. Read by ByteColumn on mount
+ *  so the user lands on the non-zero content rather than empty padding. */
+const initialScrollByRegionId = shallowRef<Record<string, number>>({})
+
+/** Promote an auto region to a sticky column. The promoted column reads
+ *  `initialScrollByRegionId` to know where to scroll on mount — passing
+ *  via props avoids the timing dance of scrolling from outside the
+ *  child's lifecycle. */
+function pinAutoRegion(id: string) {
   const region = autoRegions.value.find(r => r.id === id)
   if (!region)
     return
-  setTimeout(() => {
-    const idx = stickyRegions.value.findIndex(r => r.id === id)
-    if (idx >= 0)
-      columnRefs.value?.[idx]?.scrollToAddress(region.base)
-  }, 50)
+  initialScrollByRegionId.value = {
+    ...initialScrollByRegionId.value,
+    [id]: region.firstContentAddress ?? region.base,
+  }
+  pinnedAutoIds.value = new Set([...pinnedAutoIds.value, id])
+}
+
+function unpinAutoRegion(id: string) {
+  const next = new Set(pinnedAutoIds.value)
+  next.delete(id)
+  pinnedAutoIds.value = next
 }
 
 /** Resolve a byte address to its owning allocation's base, or the byte itself
@@ -161,30 +174,9 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
 
 <template>
   <div class="h-full flex flex-col overflow-hidden p-2">
-    <!-- Splitpane-wrapped region columns. The user can drag dividers to
-         change bytes-per-row ratios independently per column. -->
-    <!-- Auto-allocated regions appear as a "jump to" dropdown above the
-         columns. SPIM's startup data scatters non-zero bytes (argv strings,
-         environment) at far-flung addresses; surfacing them as columns
-         would fragment the layout, so the user opts in via this menu. -->
-    <div v-if="autoRegions.length > 0" class="mb-2 flex items-center gap-1.5 text-[10px]">
-      <span class="text-gray-500 dark:text-gray-400">jump to</span>
-      <select
-        class="border border-gray-300 rounded bg-transparent px-1.5 py-0.5 font-mono dark:border-gray-700"
-        @change="onJumpAutoRegion"
-      >
-        <option value="">
-          —
-        </option>
-        <option v-for="r in autoRegions" :key="r.id" :value="r.id">
-          {{ r.label }} (0x{{ r.base.toString(16) }} +{{ r.size }})
-        </option>
-      </select>
-    </div>
-
     <Splitpanes class="min-h-0 flex-1" @resize="onSplitStart" @resized="onSplitEnd">
       <Pane
-        v-for="region in stickyRegions"
+        v-for="(region, i) in stickyRegions"
         :key="region.id"
         :min-size="15"
         class="min-h-0 flex flex-col"
@@ -197,8 +189,12 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
           :lhs="lhsSet"
           :rhs="rhsSet"
           :is-dragging="isDragging"
+          :aux-regions="i === 0 ? unpinnedAutoRegions : []"
+          :initial-scroll-address="initialScrollByRegionId[region.id]"
           @hover="addr => onColumnHover(region.id, addr)"
           @click="onClick"
+          @jump-aux="pinAutoRegion"
+          @close="unpinAutoRegion(region.id)"
         />
       </Pane>
 

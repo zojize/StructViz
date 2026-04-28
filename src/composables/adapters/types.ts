@@ -62,6 +62,13 @@ export interface MemoryRegionView {
    *  separately — e.g. via a "jump to" menu rather than a sticky column.
    */
   auto?: boolean
+  /**
+   * Address of the first non-zero byte. Auto-allocated regions pad some
+   *  context bytes before the first hit; the UI scrolls here so the user
+   *  lands on the meaningful content rather than the empty padding rows.
+   *  Pre-declared regions can leave this undefined.
+   */
+  firstContentAddress?: number
 }
 
 export interface AdapterState {

@@ -88,9 +88,12 @@ const AUTO_PAD_BEFORE = 1024
 /**
  * Two non-empty stretches separated by less than this many empty bytes
  *  collapse into a single region; bigger gaps split. Keeps argv strings
- *  + adjacent env in one region rather than fragmenting.
+ *  + adjacent env in one region rather than fragmenting. Tuned generous
+ *  so SPIM startup scatter (which spans a few KB of mostly-zero between
+ *  related allocations) collapses to a small handful of regions, not
+ *  dozens.
  */
-const AUTO_GAP_MERGE = 256
+const AUTO_GAP_MERGE = 8192
 
 /**
  * JsSpim's general-register ordering matches our MIPS_REGISTERS array
@@ -285,21 +288,27 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       const data = m.getUserData()
       const startOffset = PRE_DECLARED_DATA_SIZE
       const wPerChunk = CHUNK_SIZE / 4
-      let runStart = -1
+      // First non-zero offset of the current run — preserves the original
+      // origin label even after the run extends to absorb later clusters.
+      let runFirstContent = -1
       let runEnd = -1
       let autoIdx = 0
       function commit() {
-        if (runStart < 0)
+        if (runFirstContent < 0)
           return
-        const padded = Math.max(startOffset, runStart - AUTO_PAD_BEFORE)
+        const padded = Math.max(startOffset, runFirstContent - AUTO_PAD_BEFORE)
         regions.push({
           id: `data-auto-${autoIdx++}`,
           base: DATA_SEG_START + padded,
           size: runEnd - padded,
-          label: `.data+${(DATA_SEG_START + padded - DATA_SEG_START).toString(16)}`,
+          // Label uses the un-padded origin (where the actual content
+          // lives) so the user can see where the cluster started even
+          // when merged with later clusters.
+          label: `.data+${(runFirstContent).toString(16)}`,
           auto: true,
+          firstContentAddress: DATA_SEG_START + runFirstContent,
         })
-        runStart = runEnd = -1
+        runFirstContent = runEnd = -1
       }
       for (let off = startOffset; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
         const wOff = off / 4
@@ -311,11 +320,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
           }
         }
         if (nz) {
-          if (runStart < 0)
-            runStart = off
+          if (runFirstContent < 0)
+            runFirstContent = off
           runEnd = off + CHUNK_SIZE
         }
-        else if (runStart >= 0 && off - runEnd > AUTO_GAP_MERGE) {
+        else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
           commit()
         }
       }

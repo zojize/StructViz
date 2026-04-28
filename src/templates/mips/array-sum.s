@@ -1,6 +1,13 @@
 # Build an array of 5 ints on the stack via sw, then load and sum them.
 # Demonstrates memory operations: lw, sw, signed offsets.
+# Note: address 100 is in the subset's flat 16KB memory; SPIM will assemble
+# this but the runtime sw to that low address may not write where SPIM
+# expects (it uses real MIPS address space). Subset is the canonical
+# runner for this template.
 
+.text
+.globl main
+main:
       # Reserve 20 bytes (5 ints) at base 100
       li   $s0, 100         # array base address
       li   $t0, 0            # i = 0

@@ -15,11 +15,22 @@ const props = defineProps<{
   /** Whether the parent splitpane is being dragged. We freeze our width
    *  during drag to avoid mid-drag bytes-per-row reflow. */
   isDragging?: boolean
+  /** Auxiliary regions associated with this column (e.g. SPIM's auto-
+   *  detected non-zero clusters belong to the .data column). When non-
+   *  empty, the column's header shows a "jump to" dropdown. */
+  auxRegions?: readonly MemoryRegionView[]
+  /** Initial scroll target — used when an auto region is just promoted
+   *  to a sticky column and the parent wants the user to land on the
+   *  meaningful (non-zero) content rather than the empty padding rows
+   *  at the region's base. Only honored once on mount. */
+  initialScrollAddress?: number
 }>()
 
 const emit = defineEmits<{
   hover: [address: number | null]
   click: [address: number]
+  jumpAux: [regionId: string]
+  close: []
 }>()
 
 const adapter = useActiveAdapter()
@@ -85,16 +96,38 @@ const {
 
 defineExpose({ scrollToAddress })
 
-/** Public method: bring `address` into view. Caller handles same-column
- *  guards (e.g. don't scroll if user is hovering this column already). */
-function scrollToAddress(address: number) {
+function onJumpChange(e: Event) {
+  const select = e.target as HTMLSelectElement
+  const id = select.value
+  if (!id)
+    return
+  emit('jumpAux', id)
+  select.value = ''
+}
+
+/** Public method: bring `address` into view. Retries via rAF if the column
+ *  hasn't been measured yet (caller may invoke this immediately after the
+ *  column was promoted/mounted, before the ResizeObserver has fired).
+ *
+ *  Sets scrollTop directly on the scroll container — useVirtualList's
+ *  `scrollTo` was unreliable here because the container element isn't yet
+ *  bound when we want to scroll on initial mount. */
+function scrollToAddress(address: number, retries = 60) {
   const bpr = bytesPerRow.value
-  if (bpr <= 0)
+  const containerEl = (containerProps.ref as { value: HTMLElement | null })?.value
+  // Retry conditions:
+  //   - bpr <= 0: column width not yet measured
+  //   - containerEl null: ref not yet bound
+  //   - scrollHeight too small: useVirtualList's wrapper height hasn't
+  //     grown yet (its layout settles a frame after width is measured) —
+  //     setting scrollTop before then gets clamped to 0 by the browser
+  const targetTop = bpr > 0 ? Math.floor((address - props.region.base) / bpr) * ROW_HEIGHT : 0
+  if (bpr <= 0 || !containerEl || containerEl.scrollHeight < targetTop + ROW_HEIGHT) {
+    if (retries > 0)
+      requestAnimationFrame(() => scrollToAddress(address, retries - 1))
     return
-  const rowIdx = Math.floor((address - props.region.base) / bpr)
-  if (rowIdx < 0 || rowIdx >= rows.value.length)
-    return
-  scrollTo(rowIdx)
+  }
+  containerEl.scrollTop = targetTop
 }
 
 // ---- Heap-style auto-scroll-to-bottom ----
@@ -113,9 +146,22 @@ onActivated(() => {
   nextTick().then(() => scrollTo(rows.value.length - 1))
 })
 
-// ---- Initial scroll for stack-like regions whose interesting content
-//      isn't at byte 0 (MIPS templates put their data at byte 100). ----
+// ---- Initial scroll: either the caller-provided address (auto-promoted
+//      regions land on their first non-zero content) or the legacy MIPS
+//      hack for stack-rooted-at-0 columns. ----
 let initialScrolled = false
+watch(
+  () => props.initialScrollAddress,
+  (addr) => {
+    if (initialScrolled || addr == null)
+      return
+    initialScrolled = true
+    // scrollToAddress retries via rAF until bpr is measured AND the
+    // wrapper has grown enough to absorb the target scrollTop.
+    scrollToAddress(addr)
+  },
+  { immediate: true },
+)
 onMounted(() => {
   if (props.region.id !== 'stack' || props.region.base !== 0)
     return
@@ -142,14 +188,42 @@ onMounted(() => {
 
 <template>
   <div class="min-h-0 flex flex-1 flex-col border border-gray-200 rounded-lg dark:border-gray-800">
-    <div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
-      <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
+    <div class="sticky top-0 z-10 flex items-center justify-between gap-1.5 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
+      <span class="min-w-0 truncate text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
         {{ region.label }}
       </span>
-      <span class="text-[10px] text-gray-400 font-mono dark:text-gray-500">
-        0x{{ region.base.toString(16).padStart(region.base > 0xFFFF ? 8 : 4, '0') }}
-        +{{ region.size }}
-      </span>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <!-- Per-column "jump to" dropdown for auxiliary regions associated
+             with this column (e.g. SPIM's auto-detected clusters live under
+             .data). Only renders when there are auxiliary regions to jump
+             to — otherwise the header is just label + extents. -->
+        <select
+          v-if="auxRegions && auxRegions.length > 0"
+          :data-testid="`jump-to-${region.id}`"
+          class="border border-gray-300 rounded bg-transparent px-1 py-0 text-[10px] font-mono dark:border-gray-700"
+          @change="onJumpChange"
+        >
+          <option value="">
+            jump to…
+          </option>
+          <option v-for="r in auxRegions" :key="r.id" :value="r.id">
+            {{ r.label }} (+{{ r.size }})
+          </option>
+        </select>
+        <span class="text-[10px] text-gray-400 font-mono dark:text-gray-500">
+          0x{{ region.base.toString(16).padStart(region.base > 0xFFFF ? 8 : 4, '0') }}
+          +{{ region.size }}
+        </span>
+        <!-- Close button — only on auto-promoted columns. Pre-declared
+             columns are sticky and can't be dismissed. -->
+        <button
+          v-if="region.auto"
+          :data-testid="`close-${region.id}`"
+          class="i-carbon-close h-3.5 w-3.5 cursor-pointer text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
+          title="Close this region"
+          @click="emit('close')"
+        />
+      </div>
     </div>
 
     <!-- Width sizer (not scrollable) -->
