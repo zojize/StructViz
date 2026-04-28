@@ -214,30 +214,62 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
   const adapterError = ref<AdapterError | null>(null)
   const pc = ref<number | null>(null)
 
+  /**
+   * Lines we've already shown this session, keyed by trimmed text. SPIM
+   *  splits exception messages across stdout and stderr (e.g.
+   *  "Bad address" via stderr, "Exception 7 ... ignored" via stdout) and
+   *  fires both on every offending instruction in a loop, flooding the
+   *  terminal with thousands of identical lines. We collapse repeats
+   *  across both channels — exception-style noise is the same regardless
+   *  of which file descriptor SPIM chose.
+   */
+  const seenLines = new Set<string>()
+
+  /**
+   * Filter SPIM noise + dedupe lines across stdout/stderr. Returns the
+   *  un-trimmed lines that should still be appended (preserves SPIM's
+   *  original indentation in the visible output).
+   */
+  function filterLines(text: string): string[] {
+    const out: string[] = []
+    for (const line of text.split('\n')) {
+      if (/<a\s+href/i.test(line))
+        continue
+      if (/^\s*Execution finished\s*$/i.test(line))
+        continue
+      const trimmed = line.trim()
+      if (!trimmed)
+        continue
+      if (seenLines.has(trimmed))
+        continue
+      seenLines.add(trimmed)
+      out.push(line)
+    }
+    return out
+  }
+
   // Wire global sinks to this instance's reactive state. With a single page
   // load we only ever have one JsSpim adapter live at a time.
   activeSinks = {
     print: (text: string) => {
-      stdout.value += `${text}\n`
+      const filtered = filterLines(text)
+      if (filtered.length === 0)
+        return
+      const joined = `${filtered.join('\n')}\n`
+      stdout.value += joined
       emit({
         seq: nextSeq++,
         at: null,
         kind: 'stdout',
-        text: `${text}\n`,
+        text: joined,
       } satisfies StdoutEvent)
       version.value++
     },
     printErr: (text: string) => {
-      // SPIM emits its boot banner, "Execution finished", and runtime
-      // warnings all through stderr. Filter out the banner (contains an
-      // <a> tag — purely cosmetic) and the finish message (halted state
-      // already conveys this). Anything else is a real warning the user
-      // should see.
-      if (/<a\s+href/i.test(text))
+      const filtered = filterLines(text)
+      if (filtered.length === 0)
         return
-      if (/^\s*Execution finished\s*$/i.test(text))
-        return
-      stdout.value += `${text}\n`
+      stdout.value += `${filtered.join('\n')}\n`
       version.value++
     },
   }
@@ -391,6 +423,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     eventLog.value = []
     nextSeq = 0
     stdout.value = ''
+    seenLines.clear()
     adapterError.value = null
     halted.value = true
     loading.value = true
@@ -488,6 +521,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     eventLog.value = []
     nextSeq = 0
     stdout.value = ''
+    seenLines.clear()
     adapterError.value = null
     pc.value = null
     version.value++

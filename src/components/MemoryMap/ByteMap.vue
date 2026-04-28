@@ -35,28 +35,48 @@ const halted = computed(() => adapter.value.state.halted)
 /** Memory regions drive the byte view layout: one column per region. The
  *  hardcoded stack/heap split is gone — adapters now declare their own
  *  shape. cpp + mips-subset declare two regions to preserve the
- *  pre-region UI; JsSpim declares data + stack windows.
+ *  pre-region UI; JsSpim declares data + stack windows plus auto-detected
+ *  non-zero clusters.
  *
- *  Pre-declared regions become sticky columns. Auto-allocated regions are
- *  surfaced via the jump dropdown — picking one promotes it to a sticky
- *  column for the session. Without the dropdown, SPIM's scattered argv /
- *  environment data would fragment the layout into many columns. */
-const declaredSticky = computed(() =>
-  adapter.value.state.memoryRegions.filter(r => !r.auto),
+ *  Visibility model: every region is closable. Closed regions appear in
+ *  the "jump to" dropdown above the byte view; selecting one re-opens it.
+ *  Auto-allocated regions start closed; pre-declared regions start open.
+ */
+const allRegions = computed(() => adapter.value.state.memoryRegions)
+/** Region ids the user has explicitly closed (declared) or hasn't yet
+ *  opened (auto). Persists across reactivity-induced re-renders so we
+ *  don't flicker on each step. */
+const hiddenIds = shallowRef(new Set<string>())
+/** Regions ever seen — used to seed `hiddenIds` with new auto regions
+ *  the first time they appear, so they default to hidden. */
+const seenIds = shallowRef(new Set<string>())
+
+watch(allRegions, (regions) => {
+  const seen = seenIds.value
+  const hidden = hiddenIds.value
+  let nextSeen: Set<string> | null = null
+  let nextHidden: Set<string> | null = null
+  for (const r of regions) {
+    if (seen.has(r.id))
+      continue
+    nextSeen ??= new Set(seen)
+    nextSeen.add(r.id)
+    if (r.auto) {
+      nextHidden ??= new Set(hidden)
+      nextHidden.add(r.id)
+    }
+  }
+  if (nextSeen)
+    seenIds.value = nextSeen
+  if (nextHidden)
+    hiddenIds.value = nextHidden
+}, { immediate: true })
+
+const visibleRegions = computed(() =>
+  allRegions.value.filter(r => !hiddenIds.value.has(r.id)),
 )
-const autoRegions = computed(() =>
-  adapter.value.state.memoryRegions.filter(r => r.auto),
-)
-const pinnedAutoIds = shallowRef(new Set<string>())
-const stickyRegions = computed(() => [
-  ...declaredSticky.value,
-  ...autoRegions.value.filter(r => pinnedAutoIds.value.has(r.id)),
-])
-/** Auto regions not yet promoted to columns — drives the per-column
- *  "jump to" dropdown so the user only sees options they haven't already
- *  pinned. */
-const unpinnedAutoRegions = computed(() =>
-  autoRegions.value.filter(r => !pinnedAutoIds.value.has(r.id)),
+const dropdownRegions = computed(() =>
+  allRegions.value.filter(r => hiddenIds.value.has(r.id)),
 )
 
 const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
@@ -65,25 +85,35 @@ const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }
  *  so the user lands on the non-zero content rather than empty padding. */
 const initialScrollByRegionId = shallowRef<Record<string, number>>({})
 
-/** Promote an auto region to a sticky column. The promoted column reads
- *  `initialScrollByRegionId` to know where to scroll on mount — passing
- *  via props avoids the timing dance of scrolling from outside the
- *  child's lifecycle. */
-function pinAutoRegion(id: string) {
-  const region = autoRegions.value.find(r => r.id === id)
+/** Open a closed region as a column. The promoted column reads
+ *  `initialScrollByRegionId` to know where to scroll on mount — auto
+ *  regions land on their firstContentAddress. */
+function openRegion(id: string) {
+  const region = allRegions.value.find(r => r.id === id)
   if (!region)
     return
-  initialScrollByRegionId.value = {
-    ...initialScrollByRegionId.value,
-    [id]: region.firstContentAddress ?? region.base,
+  if (region.firstContentAddress != null) {
+    initialScrollByRegionId.value = {
+      ...initialScrollByRegionId.value,
+      [id]: region.firstContentAddress,
+    }
   }
-  pinnedAutoIds.value = new Set([...pinnedAutoIds.value, id])
+  const next = new Set(hiddenIds.value)
+  next.delete(id)
+  hiddenIds.value = next
 }
 
-function unpinAutoRegion(id: string) {
-  const next = new Set(pinnedAutoIds.value)
-  next.delete(id)
-  pinnedAutoIds.value = next
+function closeRegion(id: string) {
+  hiddenIds.value = new Set([...hiddenIds.value, id])
+}
+
+function onJumpDropdown(e: Event) {
+  const select = e.target as HTMLSelectElement
+  const id = select.value
+  if (!id)
+    return
+  openRegion(id)
+  select.value = ''
 }
 
 /** Resolve a byte address to its owning allocation's base, or the byte itself
@@ -160,8 +190,8 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
   if (target == null || target <= 0)
     return
   const src = hover.source.value
-  for (let i = 0; i < stickyRegions.value.length; i++) {
-    const region = stickyRegions.value[i]
+  for (let i = 0; i < visibleRegions.value.length; i++) {
+    const region = visibleRegions.value[i]
     if (target < region.base || target >= region.base + region.size)
       continue
     if (src === `byte-${region.id}`)
@@ -174,9 +204,28 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
 
 <template>
   <div class="h-full flex flex-col overflow-hidden p-2">
+    <!-- Hidden regions appear in this dropdown — both auto-allocated
+         clusters (default-hidden) and any pre-declared regions the user
+         has closed. Selecting an entry re-opens it as a column. -->
+    <div v-if="dropdownRegions.length > 0" class="mb-1.5 flex items-center gap-1.5 text-[10px]">
+      <span class="text-gray-500 dark:text-gray-400">jump to</span>
+      <select
+        data-testid="region-jump"
+        class="border border-gray-300 rounded bg-transparent px-1.5 py-0.5 font-mono dark:border-gray-700"
+        @change="onJumpDropdown"
+      >
+        <option value="">
+          —
+        </option>
+        <option v-for="r in dropdownRegions" :key="r.id" :value="r.id">
+          {{ r.label }} (0x{{ r.base.toString(16) }} +{{ r.size }})
+        </option>
+      </select>
+    </div>
+
     <Splitpanes class="min-h-0 flex-1" @resize="onSplitStart" @resized="onSplitEnd">
       <Pane
-        v-for="(region, i) in stickyRegions"
+        v-for="region in visibleRegions"
         :key="region.id"
         :min-size="15"
         class="min-h-0 flex flex-col"
@@ -189,12 +238,10 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
           :lhs="lhsSet"
           :rhs="rhsSet"
           :is-dragging="isDragging"
-          :aux-regions="i === 0 ? unpinnedAutoRegions : []"
           :initial-scroll-address="initialScrollByRegionId[region.id]"
           @hover="addr => onColumnHover(region.id, addr)"
           @click="onClick"
-          @jump-aux="pinAutoRegion"
-          @close="unpinAutoRegion(region.id)"
+          @close="closeRegion(region.id)"
         />
       </Pane>
 

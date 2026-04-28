@@ -201,6 +201,19 @@ function activeReset(): void {
     active().reset()
 }
 
+/** Terminal pane visibility. Hidden by default; auto-opens on first
+ *  stdout/error so the editor area stays uncluttered for cpp programs
+ *  that don't print. User can dismiss via the X button; subsequent
+ *  output reopens it. Reset and language switch hide the terminal. */
+const terminalVisible = shallowRef(false)
+watch(
+  () => activeAdapter.value.state.stdout || activeAdapter.value.state.error?.message,
+  (val) => {
+    if (val)
+      terminalVisible.value = true
+  },
+)
+
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
 const memoryDiff = useMemoryDiff(
   () => (language.value === 'mips' ? mips.memory : context.memory).space,
@@ -419,7 +432,8 @@ watch(selectedCppTemplate, (name) => {
 })
 
 watch(selectedMipsTemplate, (name) => {
-  if (language.value !== 'mips')
+  // Both MIPS variants (subset + spim) share this template list.
+  if (!isMipsLike.value)
     return
   pause()
   const tmpl = mipsTemplates[name]
@@ -516,6 +530,7 @@ function handleReset() {
   clearSelection()
   executionError.value = null
   previousSnapshot.value = null
+  terminalVisible.value = false
 }
 
 function handleRun() {
@@ -737,16 +752,18 @@ onMounted(() => nextTick(reparentMonaco))
 
     <!-- Desktop: Splitpanes layout (hidden on mobile via CSS) -->
     <Splitpanes class="min-h-0 flex-1" :class="isMobile && 'hidden!'">
-      <!-- Left: Editor + integrated terminal -->
+      <!-- Left: Editor + integrated terminal. Terminal pane only renders
+           after the program produces output or errors out — keeps the
+           editor area uncluttered for cpp programs that never print. -->
       <Pane :size="50" :min-size="20" class="flex flex-col">
         <Splitpanes horizontal class="min-h-0 flex-1">
-          <Pane :size="70" :min-size="20">
+          <Pane :size="terminalVisible ? 70 : 100" :min-size="20">
             <div id="desktop-editor-slot" class="h-full flex flex-col">
               <div ref="monaco-container" class="min-h-0 flex-1" />
             </div>
           </Pane>
-          <Pane :size="30" :min-size="10">
-            <Terminal />
+          <Pane v-if="terminalVisible" :size="30" :min-size="10">
+            <Terminal @close="terminalVisible = false" />
           </Pane>
         </Splitpanes>
 

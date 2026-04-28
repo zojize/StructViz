@@ -15,10 +15,6 @@ const props = defineProps<{
   /** Whether the parent splitpane is being dragged. We freeze our width
    *  during drag to avoid mid-drag bytes-per-row reflow. */
   isDragging?: boolean
-  /** Auxiliary regions associated with this column (e.g. SPIM's auto-
-   *  detected non-zero clusters belong to the .data column). When non-
-   *  empty, the column's header shows a "jump to" dropdown. */
-  auxRegions?: readonly MemoryRegionView[]
   /** Initial scroll target — used when an auto region is just promoted
    *  to a sticky column and the parent wants the user to land on the
    *  meaningful (non-zero) content rather than the empty padding rows
@@ -29,7 +25,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   hover: [address: number | null]
   click: [address: number]
-  jumpAux: [regionId: string]
   close: []
 }>()
 
@@ -95,15 +90,6 @@ const {
 } = useVirtualList(rows, { itemHeight: ROW_HEIGHT })
 
 defineExpose({ scrollToAddress })
-
-function onJumpChange(e: Event) {
-  const select = e.target as HTMLSelectElement
-  const id = select.value
-  if (!id)
-    return
-  emit('jumpAux', id)
-  select.value = ''
-}
 
 /** Public method: bring `address` into view. Retries via rAF if the column
  *  hasn't been measured yet (caller may invoke this immediately after the
@@ -193,31 +179,14 @@ onMounted(() => {
         {{ region.label }}
       </span>
       <div class="flex shrink-0 items-center gap-1.5">
-        <!-- Per-column "jump to" dropdown for auxiliary regions associated
-             with this column (e.g. SPIM's auto-detected clusters live under
-             .data). Only renders when there are auxiliary regions to jump
-             to — otherwise the header is just label + extents. -->
-        <select
-          v-if="auxRegions && auxRegions.length > 0"
-          :data-testid="`jump-to-${region.id}`"
-          class="border border-gray-300 rounded bg-transparent px-1 py-0 text-[10px] font-mono dark:border-gray-700"
-          @change="onJumpChange"
-        >
-          <option value="">
-            jump to…
-          </option>
-          <option v-for="r in auxRegions" :key="r.id" :value="r.id">
-            {{ r.label }} (+{{ r.size }})
-          </option>
-        </select>
         <span class="text-[10px] text-gray-400 font-mono dark:text-gray-500">
           0x{{ region.base.toString(16).padStart(region.base > 0xFFFF ? 8 : 4, '0') }}
           +{{ region.size }}
         </span>
-        <!-- Close button — only on auto-promoted columns. Pre-declared
-             columns are sticky and can't be dismissed. -->
+        <!-- Close button — every column is closable. Closed regions show
+             up in the parent's "jump to" dropdown so they can be re-
+             opened later in the session. -->
         <button
-          v-if="region.auto"
           :data-testid="`close-${region.id}`"
           class="i-carbon-close h-3.5 w-3.5 cursor-pointer text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
           title="Close this region"

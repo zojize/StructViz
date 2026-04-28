@@ -2,6 +2,10 @@
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 
+defineEmits<{
+  close: []
+}>()
+
 const adapter = useActiveAdapter()
 
 /** Stdout from the active adapter. cpp/mips-subset return '' so the
@@ -27,11 +31,19 @@ watch(stdout, () => {
        derived); avoids the abrupt dark-on-light mismatch a true-terminal
        black background would create. -->
   <div class="h-full flex flex-col panel-border" data-testid="terminal-panel">
-    <div class="flex shrink-0 items-center gap-1.5 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1 dark:border-gray-700 dark:bg-gray-900">
-      <div class="i-carbon-terminal h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
-      <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
-        Terminal
-      </span>
+    <div class="flex shrink-0 items-center justify-between gap-1.5 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1 dark:border-gray-700 dark:bg-gray-900">
+      <div class="flex items-center gap-1.5">
+        <div class="i-carbon-terminal h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
+        <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
+          Terminal
+        </span>
+      </div>
+      <button
+        data-testid="terminal-close"
+        class="i-carbon-close h-3.5 w-3.5 cursor-pointer text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
+        title="Hide terminal"
+        @click="$emit('close')"
+      />
     </div>
     <div
       ref="scroller"
