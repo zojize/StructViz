@@ -5,14 +5,17 @@ import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string'
-import { Pane, Splitpanes } from 'splitpanes'
-import { computed, markRaw, nextTick, onMounted, readonly, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, markRaw, readonly, shallowRef, useTemplateRef, watch } from 'vue'
 import { Language, Parser } from 'web-tree-sitter'
 import DataStructureView from '~/components/DataStructureView.vue'
-import FieldTable from '~/components/FieldTable.vue'
+import DesktopLayout from '~/components/DesktopLayout.vue'
+import DetailPanel from '~/components/DetailPanel.vue'
+import ErrorToast from '~/components/ErrorToast.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
+import MobileLayout from '~/components/MobileLayout.vue'
+import MonacoEditor from '~/components/MonacoEditor.vue'
 import Terminal from '~/components/Terminal.vue'
 import { useCppAdapter } from '~/composables/adapters/cpp'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
@@ -24,7 +27,6 @@ import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { provideInterpreterContext } from '~/composables/useInterpreterContext'
 import { snapshotSpace, useMemoryDiff } from '~/composables/useMemoryDiff'
-import { useMonacoEditor } from '~/composables/useMonacoEditor'
 import { usePointerGraph } from '~/composables/usePointerGraph'
 import { useStatementAddresses } from '~/composables/useStatementAddresses'
 import 'splitpanes/dist/splitpanes.css'
@@ -82,25 +84,9 @@ if (queryParams.has('code')) {
   code.value = userCode
 }
 
-// ---- Monaco editor (composable) ----
-
-const monacoContainer = useTemplateRef('monaco-container')
-const {
-  completeCode,
-  highlightCurrentNode,
-  highlightCurrentLine,
-  highlightError,
-  clearHighlight,
-  resetTracking,
-  setReadOnly,
-  setTemplateCode,
-  highlightVariable,
-  showForeignCodeZone,
-  hideForeignCodeZone,
-} = useMonacoEditor({
-  container: monacoContainer,
-  code,
-})
+const editorRef = useTemplateRef<InstanceType<typeof MonacoEditor>>('editor-ref')
+const desktopLayoutRef = useTemplateRef<InstanceType<typeof DesktopLayout>>('desktop-layout')
+const mobileLayoutRef = useTemplateRef<InstanceType<typeof MobileLayout>>('mobile-layout')
 
 // ---- Tree-Sitter ----
 
@@ -116,7 +102,7 @@ Parser.init().then(() => Language.load('tree-sitter-cpp.wasm')).then((language) 
 const tree = computed(() => {
   if (!parser.value)
     return undefined
-  const result = parser.value.parse(completeCode.value)
+  const result = parser.value.parse(code.value)
   return result ? markRaw(result) : undefined
 })
 
@@ -294,14 +280,14 @@ const executionError = shallowRef<{ message: string, line?: number } | null>(nul
 watch(() => context.currentNode, (node) => {
   if (!node || !isActive.value)
     return
-  highlightCurrentNode(node)
+  editorRef.value?.highlightCurrentNode(node)
 })
 
 // MIPS line highlight (no tree-sitter — just the raw source line from the executor).
 watch(() => mips.context.currentLine, (line) => {
   if (language.value !== 'mips' || !line || !mips.isActive.value)
     return
-  highlightCurrentLine(line)
+  editorRef.value?.highlightCurrentLine(line)
 })
 
 // JsSpim line highlight — and foreign-code zone widget when execution
@@ -311,7 +297,7 @@ watch(() => mips.context.currentLine, (line) => {
 // annotations in the disassembly. For user-typed lines it's a valid input.s
 // line; for SPIM's bundled trap handler it points past input.s's end; for
 // kernel handler addresses there's no annotation at all so it's null.
-const lastUserLine = shallowRef(1)
+let lastUserLine = 1
 watch(
   () => language.value === 'mips-spim'
     ? [activeAdapter.value.state.currentLocation?.line, activeAdapter.value.version.value] as const
@@ -323,9 +309,9 @@ watch(
     const userLineCount = code.value.split('\n').length
     const inForeignCode = line == null || line > userLineCount
     if (!inForeignCode && line) {
-      lastUserLine.value = line
-      highlightCurrentLine(line)
-      hideForeignCodeZone()
+      lastUserLine = line
+      editorRef.value?.highlightCurrentLine(line)
+      editorRef.value?.hideForeignCodeZone()
       return
     }
     // In foreign code — render the zone widget anchored under the last
@@ -342,7 +328,7 @@ watch(
       return
     const window = activeAdapter.value.query.disassembleWindow?.(adapterPc, 3, 3)
     if (!window || window.length === 0) {
-      hideForeignCodeZone()
+      editorRef.value?.hideForeignCodeZone()
       return
     }
     const isKernel = adapterPc >= 0x80000000
@@ -354,7 +340,7 @@ watch(
       return `<div class="${cls}">${escapeHtml(entry.text)}</div>`
     }).join('')
     const html = `<div class="foreign-code-zone-header">${headerLabel} · pc=0x${adapterPc.toString(16).padStart(8, '0')}</div>${lines}`
-    showForeignCodeZone(lastUserLine.value, html)
+    editorRef.value?.showForeignCodeZone(lastUserLine, html)
   },
 )
 
@@ -372,7 +358,7 @@ function escapeHtml(s: string): string {
 
 const speedMs = useLocalStorage('sim-speed', 200)
 const { resume, pause, isActive: running } = useIntervalFn(handleStep, speedMs, { immediate: false, immediateCallback: true })
-watch(running, r => setReadOnly(r))
+watch(running, r => editorRef.value?.setReadOnly(r))
 
 // ---- E2E snapshot hook (dev only — runtime-gated) ----
 // Exposes the canonical "what do the three views show" state for Playwright
@@ -481,7 +467,7 @@ watch(selectedCppTemplate, (name) => {
   pause()
   const tmpl = templates[name]
   if (tmpl)
-    setTemplateCode(tmpl)
+    editorRef.value?.setTemplateCode(tmpl)
 })
 
 watch(selectedMipsTemplate, (name) => {
@@ -491,14 +477,14 @@ watch(selectedMipsTemplate, (name) => {
   pause()
   const tmpl = mipsTemplates[name]
   if (tmpl)
-    setTemplateCode(tmpl)
+    editorRef.value?.setTemplateCode(tmpl)
 })
 
 watch(language, (lang) => {
   pause()
   const tmpl = templateSourceFor(lang, selectedTemplateName.value)
   if (tmpl)
-    setTemplateCode(tmpl)
+    editorRef.value?.setTemplateCode(tmpl)
 })
 
 const editedWhileActive = shallowRef(false)
@@ -576,11 +562,11 @@ function onMemoryMapSelectByteCell(addr: number) {
 }
 
 function handleReset() {
-  clearHighlight()
-  hideForeignCodeZone()
+  editorRef.value?.clearHighlight()
+  editorRef.value?.hideForeignCodeZone()
   pause()
   activeReset()
-  resetTracking()
+  editorRef.value?.resetTracking()
   clearSelection()
   executionError.value = null
   previousSnapshot.value = null
@@ -620,7 +606,7 @@ function runStep() {
       line: context.currentNode ? context.currentNode.startPosition.row + 1 : undefined,
     }
     if (context.currentNode)
-      highlightError(context.currentNode, err.message || 'Error')
+      editorRef.value?.highlightError(context.currentNode, err.message || 'Error')
     pause()
   }
 }
@@ -653,31 +639,16 @@ const speedLabel = computed(() => {
 const isMobile = useMediaQuery('(max-width: 767px)')
 const mobileTab = shallowRef<'code' | 'viz'>('code')
 
-// Move Monaco between desktop and mobile editor slots
-function reparentMonaco() {
-  const el = monacoContainer.value
-  if (!el)
-    return
-  const mobileSlot = document.getElementById('mobile-editor-slot')
-  const desktopSlot = document.getElementById('desktop-editor-slot')
-  const mobileCodeTab = document.getElementById('mobile-code-tab')
-  if (isMobile.value && mobileSlot && mobileCodeTab) {
-    // Move slot into code tab and show it, then move Monaco into it
-    mobileCodeTab.insertBefore(mobileSlot, mobileCodeTab.firstChild)
-    mobileSlot.className = 'min-h-0 flex flex-1 flex-col'
-    if (el.parentElement !== mobileSlot)
-      mobileSlot.appendChild(el)
-  }
-  else if (desktopSlot) {
-    // Hide mobile slot, move Monaco back to desktop
-    if (mobileSlot)
-      mobileSlot.className = 'hidden'
-    if (el.parentElement !== desktopSlot)
-      desktopSlot.appendChild(el)
-  }
-}
-watch(isMobile, reparentMonaco, { flush: 'post' })
-onMounted(() => nextTick(reparentMonaco))
+/** The active editor slot for Teleport. Falls back to the desktop slot
+ *  when the mobile one isn't ready (between v-if mount cycles), so
+ *  Teleport always has a valid target during transitions and never
+ *  bounces back to its declared position. Both slots come from the
+ *  layouts via defineExpose — no DOM IDs are shared across components. */
+const editorTarget = computed<HTMLElement | null>(() => {
+  if (isMobile.value && mobileLayoutRef.value?.editorSlot)
+    return mobileLayoutRef.value.editorSlot
+  return desktopLayoutRef.value?.editorSlot ?? null
+})
 </script>
 
 <template>
@@ -780,271 +751,110 @@ onMounted(() => nextTick(reparentMonaco))
       </div>
     </div>
 
-    <!-- Mobile tab toggle -->
-    <div v-if="isMobile" class="flex border-b border-gray-200 dark:border-gray-800">
-      <button
-        class="flex-1 py-1.5 text-center text-xs font-medium transition-colors"
-        :class="mobileTab === 'code'
-          ? 'text-vitesse border-b-2 border-vitesse'
-          : 'text-gray-500 dark:text-gray-400'"
-        @click="mobileTab = 'code'"
-      >
-        <div class="i-carbon-code mr-1 inline-block align-middle text-[0.85em]" />
-        Code
-      </button>
-      <button
-        class="flex-1 py-1.5 text-center text-xs font-medium transition-colors"
-        :class="mobileTab === 'viz'
-          ? 'text-vitesse border-b-2 border-vitesse'
-          : 'text-gray-500 dark:text-gray-400'"
-        @click="mobileTab = 'viz'"
-      >
-        <div class="i-carbon-data-vis-1 mr-1 inline-block align-middle text-[0.85em]" />
-        Visualize
-      </button>
-    </div>
+    <!-- MonacoEditor renders once at the top level (inside a hidden
+         wrapper) and uses Vue's <Teleport> to project its DOM into
+         whichever layout's editorSlot is currently active. The layouts
+         expose their slots via defineExpose; nothing is coupled by ID. -->
+    <MobileLayout
+      v-if="isMobile"
+      ref="mobile-layout"
+      v-model:mobile-tab="mobileTab"
+      :show-detail="(selectedByteAddress !== null || selectedAddress !== null) && !running"
+    >
+      <template #error-toast>
+        <ErrorToast :error="executionError" @close="executionError = null" />
+      </template>
+      <template #memory-map>
+        <MemoryMap
+          :changed-addresses="changedAddresses"
+          :selected-address="selectedAddress"
+          :statement-lhs-addresses="lhsAddresses"
+          :statement-rhs-addresses="rhsAddresses"
+          :pc="headerPc"
+          :force-byte-view="isMipsLike"
+          @select-cell="onMemoryMapSelectCell($event)"
+          @select-byte-cell="onMemoryMapSelectByteCell($event)"
+          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
+        />
+      </template>
+      <template #data-structure-view>
+        <DataStructureView
+          :selected-address="selectedAddress"
+          :statement-lhs-addresses="lhsAddresses"
+          :statement-rhs-addresses="rhsAddresses"
+          @select-node="selectedAddress = $event"
+          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
+        />
+      </template>
+      <template #detail-panel>
+        <DetailPanel
+          :selected-address="selectedAddress"
+          :selected-alloc="selectedAlloc"
+          :selected-type="selectedType"
+          :selected-byte-detail="selectedByteDetail"
+          :selected-raw-byte="selectedRawByte"
+          :changed-addresses="changedAddresses"
+          @navigate="selectedAddress = $event"
+          @close="clearSelection()"
+        />
+      </template>
+    </MobileLayout>
 
-    <!-- Desktop: Splitpanes layout (hidden on mobile via CSS) -->
-    <Splitpanes class="min-h-0 flex-1" :class="isMobile && 'hidden!'">
-      <!-- Left: Editor + integrated terminal. Terminal pane only renders
-           after the program produces output or errors out — keeps the
-           editor area uncluttered for cpp programs that never print. -->
-      <Pane :size="50" :min-size="20" class="flex flex-col">
-        <Splitpanes horizontal class="min-h-0 flex-1">
-          <Pane :size="terminalVisible ? 70 : 100" :min-size="20">
-            <div id="desktop-editor-slot" class="h-full flex flex-col">
-              <div ref="monaco-container" class="min-h-0 flex-1" />
-            </div>
-          </Pane>
-          <Pane v-if="terminalVisible" :size="30" :min-size="10">
-            <Terminal @close="terminalVisible = false" />
-          </Pane>
-        </Splitpanes>
+    <DesktopLayout
+      ref="desktop-layout"
+      :class="isMobile && 'hidden!'"
+      :terminal-visible="terminalVisible"
+      :show-detail="(selectedByteAddress !== null || selectedAddress !== null) && !running"
+    >
+      <template #terminal>
+        <Terminal @close="terminalVisible = false" />
+      </template>
+      <template #error-toast>
+        <ErrorToast :error="executionError" @close="executionError = null" />
+      </template>
+      <template #memory-map>
+        <MemoryMap
+          :changed-addresses="changedAddresses"
+          :selected-address="selectedAddress"
+          :selected-byte-address="selectedByteAddress"
+          :statement-lhs-addresses="lhsAddresses"
+          :statement-rhs-addresses="rhsAddresses"
+          :pc="headerPc"
+          :force-byte-view="isMipsLike"
+          @select-cell="onMemoryMapSelectCell($event)"
+          @select-byte-cell="onMemoryMapSelectByteCell($event)"
+          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
+        />
+      </template>
+      <template #data-structure-view>
+        <DataStructureView
+          :selected-address="selectedAddress"
+          :statement-lhs-addresses="lhsAddresses"
+          :statement-rhs-addresses="rhsAddresses"
+          @select-node="selectedAddress = $event"
+          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
+        />
+      </template>
+      <template #detail-panel>
+        <DetailPanel
+          :selected-address="selectedAddress"
+          :selected-alloc="selectedAlloc"
+          :selected-type="selectedType"
+          :selected-byte-detail="selectedByteDetail"
+          :selected-raw-byte="selectedRawByte"
+          :changed-addresses="changedAddresses"
+          @navigate="selectedAddress = $event"
+          @close="clearSelection()"
+        />
+      </template>
+    </DesktopLayout>
 
-        <!-- Error toast -->
-        <Transition
-          enter-active-class="transition-all duration-250 ease-out"
-          enter-from-class="translate-y-full opacity-0"
-          leave-active-class="transition-all duration-200 ease-in"
-          leave-to-class="translate-y-full opacity-0"
-        >
-          <div
-            v-if="executionError"
-            class="mx-2 mb-2 flex items-start gap-2 border border-accent-rose/20 rounded-lg bg-accent-rose/10 px-3 py-2"
-          >
-            <div class="i-carbon-warning-alt mt-0.5 shrink-0 text-accent-rose" />
-            <div class="min-w-0 flex-1">
-              <p class="text-xs text-accent-rose font-medium">
-                {{ executionError.message }}
-              </p>
-              <p v-if="executionError.line" class="mt-0.5 text-[10px] text-accent-rose/60 font-mono">
-                line {{ executionError.line }}
-              </p>
-            </div>
-            <button class="shrink-0 text-accent-rose/60 hover:text-accent-rose" @click="executionError = null">
-              <div class="i-carbon-close text-xs" />
-            </button>
-          </div>
-        </Transition>
-      </Pane>
-
-      <!-- Right: Visualization -->
-      <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
-        <Splitpanes horizontal class="h-full">
-          <!-- Memory map: byte view's region columns come from the
-               adapter's state.memoryRegions, so the same component works
-               for cpp / mips-subset / mips-spim. -->
-          <Pane :size="50" :min-size="15">
-            <div class="h-full overflow-hidden panel-border">
-              <MemoryMap
-                :changed-addresses="changedAddresses"
-                :selected-address="selectedAddress"
-                :selected-byte-address="selectedByteAddress"
-                :statement-lhs-addresses="lhsAddresses"
-                :statement-rhs-addresses="rhsAddresses"
-                :pc="headerPc"
-                :force-byte-view="isMipsLike"
-                @select-cell="onMemoryMapSelectCell($event)"
-                @select-byte-cell="onMemoryMapSelectByteCell($event)"
-                @hover-variable="highlightVariable($event, context.currentNode)"
-              />
-            </div>
-          </Pane>
-          <!-- Data structure + detail -->
-          <Pane :size="50" :min-size="15">
-            <Splitpanes class="h-full">
-              <Pane :min-size="30">
-                <div class="h-full overflow-hidden panel-border">
-                  <!-- DS view stays mounted for both languages. Empty for
-                       MIPS today; future "interpret as" feature will paint
-                       interpreted byte-range overlays here. -->
-                  <DataStructureView
-                    :selected-address="selectedAddress"
-                    :statement-lhs-addresses="lhsAddresses"
-                    :statement-rhs-addresses="rhsAddresses"
-                    @select-node="selectedAddress = $event"
-                    @hover-variable="highlightVariable($event, context.currentNode)"
-                  />
-                </div>
-              </Pane>
-              <Pane v-if="(selectedByteAddress !== null || selectedAddress !== null) && !running" :size="35" :min-size="15" class="overflow-auto p-2">
-                <div class="mb-1.5 flex items-center justify-between">
-                  <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
-                  <button
-                    data-testid="detail-close"
-                    class="i-mdi-close h-4 w-4 cursor-pointer text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                    title="Close"
-                    @click="clearSelection()"
-                  />
-                </div>
-                <FieldTable
-                  v-if="selectedAlloc && selectedType"
-                  :address="selectedAddress!"
-                  :type="selectedType!"
-                  :changed-addresses="changedAddresses"
-                  :byte-detail="selectedByteDetail"
-                  @navigate="selectedAddress = $event"
-                />
-                <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-gray-700 font-mono dark:text-gray-300">
-                  <dt class="text-gray-500 dark:text-gray-400">
-                    Address
-                  </dt>
-                  <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
-                  <dt class="text-gray-500 dark:text-gray-400">
-                    Hex
-                  </dt>
-                  <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
-                  <dt class="text-gray-500 dark:text-gray-400">
-                    Dec
-                  </dt>
-                  <dd>{{ selectedRawByte.byte }}</dd>
-                  <dt class="text-gray-500 dark:text-gray-400">
-                    Bin
-                  </dt>
-                  <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
-                  <dt class="text-gray-500 dark:text-gray-400">
-                    Status
-                  </dt>
-                  <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
-                </dl>
-              </Pane>
-            </Splitpanes>
-          </Pane>
-        </Splitpanes>
-      </Pane>
-    </Splitpanes>
-
-    <!-- Mobile editor slot (always in DOM for reparenting) -->
-    <div id="mobile-editor-slot" class="hidden" />
-
-    <!-- Mobile: tabbed layout -->
-    <div v-if="isMobile" class="min-h-0 flex flex-1 flex-col overflow-hidden">
-      <!-- Code tab -->
-      <div v-show="mobileTab === 'code'" id="mobile-code-tab" class="min-h-0 flex flex-1 flex-col">
-        <!-- Error toast -->
-        <Transition
-          enter-active-class="transition-all duration-250 ease-out"
-          enter-from-class="translate-y-full opacity-0"
-          leave-active-class="transition-all duration-200 ease-in"
-          leave-to-class="translate-y-full opacity-0"
-        >
-          <div
-            v-if="executionError"
-            class="mx-2 mb-2 flex items-start gap-2 border border-accent-rose/20 rounded-lg bg-accent-rose/10 px-3 py-2"
-          >
-            <div class="i-carbon-warning-alt mt-0.5 shrink-0 text-accent-rose" />
-            <div class="min-w-0 flex-1">
-              <p class="text-xs text-accent-rose font-medium">
-                {{ executionError.message }}
-              </p>
-              <p v-if="executionError.line" class="mt-0.5 text-[10px] text-accent-rose/60 font-mono">
-                line {{ executionError.line }}
-              </p>
-            </div>
-            <button class="shrink-0 text-accent-rose/60 hover:text-accent-rose" @click="executionError = null">
-              <div class="i-carbon-close text-xs" />
-            </button>
-          </div>
-        </Transition>
-      </div>
-
-      <!-- Viz tab -->
-      <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
-        <!-- Memory map: shared across cpp / mips-subset / mips-spim via the
-             adapter contract. -->
-        <div class="h-1/2 overflow-hidden panel-border">
-          <MemoryMap
-            :changed-addresses="changedAddresses"
-            :selected-address="selectedAddress"
-            :statement-lhs-addresses="lhsAddresses"
-            :statement-rhs-addresses="rhsAddresses"
-            :pc="headerPc"
-            :force-byte-view="isMipsLike"
-            @select-cell="onMemoryMapSelectCell($event)"
-            @select-byte-cell="onMemoryMapSelectByteCell($event)"
-            @hover-variable="highlightVariable($event, context.currentNode)"
-          />
-        </div>
-        <!-- Data structure view (cpp) or register panel (mips) -->
-        <div class="min-h-0 flex-1 overflow-hidden panel-border">
-          <DataStructureView
-            :selected-address="selectedAddress"
-            :statement-lhs-addresses="lhsAddresses"
-            :statement-rhs-addresses="rhsAddresses"
-            @select-node="selectedAddress = $event"
-            @hover-variable="highlightVariable($event, context.currentNode)"
-          />
-        </div>
-        <!-- Detail panel (bottom sheet on mobile) -->
-        <Transition
-          enter-active-class="transition-all duration-200 ease-out"
-          enter-from-class="translate-y-full"
-          leave-active-class="transition-all duration-150 ease-in"
-          leave-to-class="translate-y-full"
-        >
-          <div v-if="(selectedByteAddress !== null || selectedAddress !== null) && !running" class="max-h-1/3 overflow-auto border-t border-gray-200 bg-white p-2 dark:border-gray-800 dark:bg-gray-900">
-            <div class="mb-1.5 flex items-center justify-between">
-              <span class="text-[10px] text-gray-500 tracking-wide uppercase">Detail</span>
-              <button
-                data-testid="detail-close"
-                class="i-mdi-close h-4 w-4 cursor-pointer text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                title="Close"
-                @click="clearSelection()"
-              />
-            </div>
-            <FieldTable
-              v-if="selectedAlloc && selectedType"
-              :address="selectedAddress!"
-              :type="selectedType!"
-              :changed-addresses="changedAddresses"
-              :byte-detail="selectedByteDetail"
-              @navigate="selectedAddress = $event"
-            />
-            <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-mono">
-              <dt class="text-gray-500 dark:text-gray-400">
-                Address
-              </dt>
-              <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
-              <dt class="text-gray-500 dark:text-gray-400">
-                Hex
-              </dt>
-              <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
-              <dt class="text-gray-500 dark:text-gray-400">
-                Dec
-              </dt>
-              <dd>{{ selectedRawByte.byte }}</dd>
-              <dt class="text-gray-500 dark:text-gray-400">
-                Bin
-              </dt>
-              <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
-              <dt class="text-gray-500 dark:text-gray-400">
-                Status
-              </dt>
-              <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
-            </dl>
-          </div>
-        </Transition>
-      </div>
+    <!-- Hidden host for the Teleport's declared position. When no layout
+         slot is yet available (e.g. on the first render before refs are
+         set), the editor renders here instead of becoming a stray
+         flex-child of the page. -->
+    <div class="hidden">
+      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" />
     </div>
   </div>
 
