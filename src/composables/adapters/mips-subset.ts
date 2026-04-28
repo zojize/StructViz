@@ -7,14 +7,24 @@ import type {
   AdapterState,
   ErrorEvent,
   HaltEvent,
+  MemoryRegionView,
   RefEvent,
   StdoutEvent,
   StepEvent,
   WriteEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { MEMORY_SIZE } from '../interpreter/types'
 import { instructionAccess } from '../mips/registers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
+
+/**
+ * Single static region covering the mips-subset's 16KB byte-addressable
+ *  memory. The region is the entire address space — same as cpp.
+ */
+const MIPS_SUBSET_REGIONS: readonly MemoryRegionView[] = Object.freeze([
+  { id: 'memory', base: 0, size: MEMORY_SIZE, label: 'memory' },
+])
 
 /**
  * MipsSubsetAdapter — wraps an existing useMipsInterpreter instance as an
@@ -61,6 +71,8 @@ export function useMipsSubsetAdapter(mips: ReturnType<typeof useMipsInterpreter>
     get error() { return adapterError.value },
     get frames() { return [] },
     get allocations() { return mem.space.allocations },
+    get memoryRegions() { return MIPS_SUBSET_REGIONS },
+    get registerNames() { return mem.space.registerNames ?? [] },
   }
 
   // Track stdout deltas so we emit StdoutEvent on grow.

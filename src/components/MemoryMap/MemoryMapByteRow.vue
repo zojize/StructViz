@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { MemoryManager } from '~/composables/interpreter/memory'
 import { computed } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import MemoryMapByteCell from './MemoryMapByteCell.vue'
@@ -11,7 +10,6 @@ const props = defineProps<{
   bytesPerRow: number
   /** Total buffer length — used to clamp out-of-range addresses */
   bufferLength: number
-  mem: MemoryManager
 }>()
 
 defineEmits<{
@@ -21,10 +19,12 @@ defineEmits<{
 
 const adapter = useActiveAdapter()
 
-/** Per-cell info for each of the bytesPerRow slots in the row */
+/** Per-cell info for each of the bytesPerRow slots in the row. All reads
+ *  go through the adapter contract so this works for any backend (cpp,
+ *  mips-subset, JsSpim, future). */
 const cells = computed(() => {
   void adapter.value.version.value
-  const written = props.mem.space.bytesWritten
+  const q = adapter.value.query
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
     const addr = props.rowStart + i
     if (addr >= props.bufferLength) {
@@ -33,32 +33,38 @@ const cells = computed(() => {
     if (addr === 0) {
       return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined }
     }
-    const alloc = props.mem.findAllocation(addr)
-    const desc = props.mem.describeByte(addr)
+    const alloc = q.findAllocation(addr)
+    const desc = q.describeByte(addr)
     return {
       addr,
       inBuffer: true,
       isNull: false,
-      byte: props.mem.space.buffer[addr],
-      allocation: alloc,
+      byte: q.readByte(addr) ?? 0,
+      allocation: alloc ?? undefined,
       isPadding: desc?.isPadding ?? false,
       isDead: alloc?.dead ?? false,
       isBoundary: alloc?.base === addr,
-      isLive: written?.[addr] === 1,
+      isLive: q.isByteWritten(addr),
       leafType: desc?.leafType,
     }
   })
 })
 
-const addrLabel = computed(() =>
-  `0x${props.rowStart.toString(16).padStart(4, '0')}`,
-)
+/** Address label width auto-adjusts: 4 hex digits for 16-bit address spaces
+ *  (cpp/mips-subset), 8 digits for 32-bit (SPIM). */
+const addrLabel = computed(() => {
+  const padded = props.rowStart > 0xFFFF ? 8 : 4
+  return `0x${props.rowStart.toString(16).padStart(padded, '0')}`
+})
 </script>
 
 <template>
   <div class="flex items-center gap-0 text-xs font-mono">
-    <!-- Address label (left-aligned to row start) -->
-    <span class="w-14 shrink-0 pr-1.5 text-right text-[10px] text-gray-400 leading-7 dark:text-gray-500">
+    <!-- Address label (left-aligned to row start). Width sized for the
+         widest label (32-bit / 8-digit hex); 16-bit address spaces leave
+         the extra room as left padding rather than rendering at varying
+         widths across columns. -->
+    <span class="w-18 shrink-0 pr-1.5 text-right text-[10px] text-gray-400 leading-7 dark:text-gray-500">
       {{ addrLabel }}
     </span>
 

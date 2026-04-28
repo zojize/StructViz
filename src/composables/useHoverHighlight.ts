@@ -4,8 +4,7 @@ import { computed, inject, provide, readonly, shallowRef } from 'vue'
 type HoverSource
   = | 'stack'
     | 'heap'
-    | 'byte-stack'
-    | 'byte-heap'
+    | `byte-${string}`
     | 'ds'
     | 'field-table'
 

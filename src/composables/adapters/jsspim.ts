@@ -7,6 +7,7 @@ import type {
   AdapterState,
   ErrorEvent,
   HaltEvent,
+  MemoryRegionView,
   StdoutEvent,
   StepEvent,
 } from './types'
@@ -65,6 +66,31 @@ const DATA_SEG_START = 0x10000000
  *  here; the array's last word lives at STACK_TOP - 4.
  */
 const STACK_TOP = 0x80000000
+
+// ---- Auto-allocate-on-touch tuning ----
+/**
+ * Pre-declared `.data` column size. Most user programs put statics here;
+ *  bytes beyond this offset get auto-detected as separate regions instead
+ *  of forcing the .data column to render KB of intervening zeros (SPIM
+ *  scatters argv/env strings deep into the segment).
+ */
+const PRE_DECLARED_DATA_SIZE = 4096
+/**
+ * Granularity for the non-empty scan: only chunks with at least one
+ *  non-zero byte at this alignment become candidates.
+ */
+const CHUNK_SIZE = 16
+/**
+ * Bytes of context to render before each auto-allocated region's first
+ *  non-empty chunk. Gives the user some headroom when scrolling within.
+ */
+const AUTO_PAD_BEFORE = 1024
+/**
+ * Two non-empty stretches separated by less than this many empty bytes
+ *  collapse into a single region; bigger gaps split. Keeps argv strings
+ *  + adjacent env in one region rather than fragmenting.
+ */
+const AUTO_GAP_MERGE = 256
 
 /**
  * JsSpim's general-register ordering matches our MIPS_REGISTERS array
@@ -232,6 +258,86 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     get error() { return adapterError.value },
     get frames() { return [] },
     get allocations() { return new Map() },
+    get memoryRegions() {
+      // eslint-disable-next-line ts/no-unused-expressions
+      version.value
+      const m = moduleRef.value
+      if (!m)
+        return []
+      const regions: MemoryRegionView[] = []
+
+      // Pre-declared .data column: the first 4KB of the data segment. Most
+      // programs put their static data here. SPIM also tucks argv strings,
+      // environment, and other startup data far higher in the segment —
+      // those become auto-allocated regions so we don't render hundreds of
+      // KB of intervening zeros.
+      regions.push({
+        id: 'data',
+        base: DATA_SEG_START,
+        size: PRE_DECLARED_DATA_SIZE,
+        label: '.data',
+      })
+
+      // Auto-detect non-zero clusters beyond pre-declared. Scan in
+      // CHUNK_SIZE blocks; merge runs of non-empty chunks into a single
+      // region; pad each region's start by AUTO_PAD_BEFORE bytes so the
+      // user sees some context above the live bytes.
+      const data = m.getUserData()
+      const startOffset = PRE_DECLARED_DATA_SIZE
+      const wPerChunk = CHUNK_SIZE / 4
+      let runStart = -1
+      let runEnd = -1
+      let autoIdx = 0
+      function commit() {
+        if (runStart < 0)
+          return
+        const padded = Math.max(startOffset, runStart - AUTO_PAD_BEFORE)
+        regions.push({
+          id: `data-auto-${autoIdx++}`,
+          base: DATA_SEG_START + padded,
+          size: runEnd - padded,
+          label: `.data+${(DATA_SEG_START + padded - DATA_SEG_START).toString(16)}`,
+          auto: true,
+        })
+        runStart = runEnd = -1
+      }
+      for (let off = startOffset; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+        const wOff = off / 4
+        let nz = false
+        for (let i = 0; i < wPerChunk; i++) {
+          if (data[wOff + i] !== 0) {
+            nz = true
+            break
+          }
+        }
+        if (nz) {
+          if (runStart < 0)
+            runStart = off
+          runEnd = off + CHUNK_SIZE
+        }
+        else if (runStart >= 0 && off - runEnd > AUTO_GAP_MERGE) {
+          commit()
+        }
+      }
+      commit()
+
+      // Stack: window from current $sp (aligned down to 16) up to the
+      // top of stack. Region size shifts each step as the program pushes
+      // / pops; UI can re-anchor scroll to base on each render.
+      const sp = m.getGeneralRegVals()[29]
+      if (sp && sp < STACK_TOP) {
+        const base = sp & ~0xF
+        regions.push({
+          id: 'stack',
+          base,
+          size: STACK_TOP - base,
+          label: 'stack',
+        })
+      }
+
+      return regions
+    },
+    get registerNames() { return GENERAL_REG_NAMES as unknown as readonly string[] },
   }
 
   /**
@@ -479,9 +585,3 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     dispose,
   }
 }
-
-/**
- * Public metadata used by the host UI to render the JsSpim panel without
- *  reimporting the adapter implementation.
- */
-export const JSSPIM_REGISTER_NAMES = GENERAL_REG_NAMES

@@ -11,7 +11,6 @@ import { Language, Parser } from 'web-tree-sitter'
 import DataStructureView from '~/components/DataStructureView.vue'
 import FieldTable from '~/components/FieldTable.vue'
 import InfoModal from '~/components/InfoModal.vue'
-import JsSpimPanel from '~/components/JsSpimPanel.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
 import Terminal from '~/components/Terminal.vue'
@@ -174,6 +173,24 @@ function activeIsActive(): boolean {
     return !jsspimAdapter.state.halted
   return active().isActive.value
 }
+
+/** Header PC for the byte-view register column. mips-subset stores PC as an
+ *  instruction index in `ctx.pc`; mips-spim exposes it as a real $pc
+ *  register. cpp has no PC concept. */
+const headerPc = computed<number | undefined>(() => {
+  void activeAdapter.value.version.value
+  if (language.value === 'mips')
+    return mips.context.pc
+  if (language.value === 'mips-spim') {
+    try {
+      return jsspimAdapter.query.readRegister('$pc') >>> 0
+    }
+    catch {
+      return undefined
+    }
+  }
+  return undefined
+})
 
 /** Reset execution state. Routed through the adapter for mips-spim where
  *  there's no underlying composable to call. */
@@ -763,22 +780,19 @@ onMounted(() => nextTick(reparentMonaco))
       <!-- Right: Visualization -->
       <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
         <Splitpanes horizontal class="h-full">
-          <!-- Memory map (cpp + mips-subset) — JsSpim has a 4GB address space
-               that doesn't fit our 16KB ByteMap, so it gets a standalone
-               panel showing registers / stdout / PC instead. -->
+          <!-- Memory map: byte view's region columns come from the
+               adapter's state.memoryRegions, so the same component works
+               for cpp / mips-subset / mips-spim. -->
           <Pane :size="50" :min-size="15">
             <div class="h-full overflow-hidden panel-border">
-              <JsSpimPanel v-if="language === 'mips-spim'" />
               <MemoryMap
-                v-else
-                :mem="language === 'mips' ? mips.memory : context.memory"
                 :changed-addresses="changedAddresses"
                 :selected-address="selectedAddress"
                 :selected-byte-address="selectedByteAddress"
                 :statement-lhs-addresses="lhsAddresses"
                 :statement-rhs-addresses="rhsAddresses"
-                :pc="language === 'mips' ? mips.context.pc : undefined"
-                :force-byte-view="language === 'mips'"
+                :pc="headerPc"
+                :force-byte-view="isMipsLike"
                 @select-cell="onMemoryMapSelectCell($event)"
                 @select-byte-cell="onMemoryMapSelectByteCell($event)"
                 @hover-variable="highlightVariable($event, context.currentNode)"
@@ -885,17 +899,16 @@ onMounted(() => nextTick(reparentMonaco))
 
       <!-- Viz tab -->
       <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
-        <!-- Memory map (cpp + mips-subset) or JsSpim panel (mips-spim). -->
+        <!-- Memory map: shared across cpp / mips-subset / mips-spim via the
+             adapter contract. -->
         <div class="h-1/2 overflow-hidden panel-border">
-          <JsSpimPanel v-if="language === 'mips-spim'" />
           <MemoryMap
-            v-else
-            :mem="language === 'mips' ? mips.memory : context.memory"
             :changed-addresses="changedAddresses"
             :selected-address="selectedAddress"
             :statement-lhs-addresses="lhsAddresses"
             :statement-rhs-addresses="rhsAddresses"
-            :pc="language === 'mips' ? mips.context.pc : undefined"
+            :pc="headerPc"
+            :force-byte-view="isMipsLike"
             @select-cell="onMemoryMapSelectCell($event)"
             @select-byte-cell="onMemoryMapSelectByteCell($event)"
             @hover-variable="highlightVariable($event, context.currentNode)"

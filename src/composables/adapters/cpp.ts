@@ -5,10 +5,23 @@ import type {
   AdapterHandle,
   AdapterState,
   HaltEvent,
+  MemoryRegionView,
   StepEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { MEMORY_SIZE } from '../interpreter/types'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
+
+/**
+ * Stack + heap regions: cpp's runtime convention is stack growing up from
+ *  byte 0 and heap growing down from MEMORY_SIZE; we surface the split so
+ *  the byte view can present them as parallel columns (matching the
+ *  pre-region UI).
+ */
+const CPP_REGIONS: readonly MemoryRegionView[] = Object.freeze([
+  { id: 'stack', base: 0, size: MEMORY_SIZE / 2, label: 'stack' },
+  { id: 'heap', base: MEMORY_SIZE / 2, size: MEMORY_SIZE / 2, label: 'heap' },
+])
 
 /**
  * CppAdapter — exposes the AdapterHandle contract over an existing
@@ -74,6 +87,8 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       ctx.memoryVersion
       return ctx.memory.space.allocations
     },
+    get memoryRegions() { return CPP_REGIONS },
+    get registerNames() { return [] },
   }
 
   function init(): void {

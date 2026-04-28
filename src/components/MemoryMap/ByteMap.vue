@@ -1,18 +1,13 @@
 <script setup lang="ts">
-import type { MemoryManager } from '~/composables/interpreter/memory'
-import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { Pane, Splitpanes } from 'splitpanes'
-import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
-import { MEMORY_SIZE } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
-import ByteMapOverlay from './ByteMapOverlay.vue'
-import MemoryMapByteRow from './MemoryMapByteRow.vue'
+import ByteColumn from './ByteColumn.vue'
 
 const props = defineProps<{
-  mem: MemoryManager
   changedBytes?: Set<number>
   statementLhsAddresses?: ReadonlySet<number>
   statementRhsAddresses?: ReadonlySet<number>
@@ -37,35 +32,65 @@ const adapter = useActiveAdapter()
 const currentLine = computed(() => adapter.value.state.currentLocation?.line)
 const halted = computed(() => adapter.value.state.halted)
 
+/** Memory regions drive the byte view layout: one column per region. The
+ *  hardcoded stack/heap split is gone — adapters now declare their own
+ *  shape. cpp + mips-subset declare two regions to preserve the
+ *  pre-region UI; JsSpim declares data + stack windows.
+ *
+ *  Pre-declared regions become sticky columns. Auto-allocated regions are
+ *  surfaced via the jump dropdown — picking one promotes it to a sticky
+ *  column for the session. Without the dropdown, SPIM's scattered argv /
+ *  environment data would fragment the layout into many columns. */
+const declaredSticky = computed(() =>
+  adapter.value.state.memoryRegions.filter(r => !r.auto),
+)
+const autoRegions = computed(() =>
+  adapter.value.state.memoryRegions.filter(r => r.auto),
+)
+const pinnedAutoIds = shallowRef(new Set<string>())
+const stickyRegions = computed(() => [
+  ...declaredSticky.value,
+  ...autoRegions.value.filter(r => pinnedAutoIds.value.has(r.id)),
+])
+
+const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
+
+function onJumpAutoRegion(e: Event) {
+  const select = e.target as HTMLSelectElement
+  const id = select.value
+  if (!id)
+    return
+  pinnedAutoIds.value = new Set([...pinnedAutoIds.value, id])
+  select.value = ''
+  // Scroll the new column to its base after it mounts.
+  const region = autoRegions.value.find(r => r.id === id)
+  if (!region)
+    return
+  setTimeout(() => {
+    const idx = stickyRegions.value.findIndex(r => r.id === id)
+    if (idx >= 0)
+      columnRefs.value?.[idx]?.scrollToAddress(region.base)
+  }, 50)
+}
+
 /** Resolve a byte address to its owning allocation's base, or the byte itself
  *  if unallocated. Padding bytes inside a struct resolve to the struct's base
  *  so the DS view lights up the enclosing node rather than a stray byte. */
 function resolveForHover(addr: number): number {
-  const alloc = props.mem.findAllocation(addr)
+  const alloc = adapter.value.query.findAllocation(addr)
   return alloc ? alloc.base : addr
 }
 
-/** If the hovered byte lies inside a pointer scalar, publish an arrow from
- *  that scalar to its current target. Otherwise clear any previous arrow. */
 function syncPointerArrow(addr: number): void {
   hover.setPointerArrow(resolvePointerArrow(adapter.value.query, addr))
 }
 
-function onHoverStack(addr: number | null) {
+function onColumnHover(regionId: string, addr: number | null) {
   if (addr === null) {
     hover.setHover(null, null)
     return
   }
-  hover.setHover(resolveForHover(addr), 'byte-stack')
-  syncPointerArrow(addr)
-}
-
-function onHoverHeap(addr: number | null) {
-  if (addr === null) {
-    hover.setHover(null, null)
-    return
-  }
-  hover.setHover(resolveForHover(addr), 'byte-heap')
+  hover.setHover(resolveForHover(addr), `byte-${regionId}`)
   syncPointerArrow(addr)
 }
 
@@ -78,27 +103,32 @@ const lhsSet = computed<ReadonlySet<number>>(() => props.statementLhsAddresses ?
 const rhsSet = computed<ReadonlySet<number>>(() => props.statementRhsAddresses ?? new Set<number>())
 const selected = computed<number | null>(() => props.selectedAddress ?? null)
 
-/** Whether the active language has a register file (currently MIPS only). */
-const hasRegisters = computed(() => {
-  void adapter.value.version.value
-  return !!props.mem.space.registerNames?.length
-})
+// ---- Drag tracking (shared across all columns) ----
+const isDragging = shallowRef(false)
+function onSplitStart() {
+  isDragging.value = true
+}
+function onSplitEnd() {
+  isDragging.value = false
+}
+
+// ---- Register column ----
+/** Whether the active language has a register file (declared via the
+ *  adapter contract — non-empty registerNames). */
+const hasRegisters = computed(() => adapter.value.state.registerNames.length > 0)
 
 /** Reads/writes touched by the most recent instruction — sourced from the
- *  adapter's event stream. Lights up rows in the register panel so it's
- *  visible at a glance which registers each instruction touched. */
+ *  adapter's event stream. */
 const { lastStepRegisters } = useStepHighlights()
 
-/** Per-register row data: name + hex + dec + per-step access flags. Reads
- *  values through props.mem so we follow the language-aware shared context. */
 const registerRows = computed(() => {
   void adapter.value.version.value
-  const names = props.mem.space.registerNames
-  if (!names)
+  const names = adapter.value.state.registerNames
+  if (!names.length)
     return []
   const { reads, writes } = lastStepRegisters.value
   return names.map((name) => {
-    const v = props.mem.readRegister(name)
+    const v = adapter.value.query.readRegister(name)
     return {
       name,
       hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`,
@@ -109,360 +139,72 @@ const registerRows = computed(() => {
   })
 })
 
-// ---- Responsive bytes-per-row ----
-
-const stackColRef = useTemplateRef<HTMLElement>('stack-col-sizer')
-const heapColRef = useTemplateRef<HTMLElement>('heap-col-sizer')
-const { width: stackWidthRaw } = useElementSize(stackColRef)
-const { width: heapWidthRaw } = useElementSize(heapColRef)
-// Throttled fallback for non-drag resizes (e.g. window resize) so
-// rapid ResizeObserver events don't cascade into per-frame re-renders.
-const stackWidthThrottled = refThrottled(stackWidthRaw, 60)
-const heapWidthThrottled = refThrottled(heapWidthRaw, 60)
-// Committed widths drive bytesPerRow. While the splitpane divider is
-// actively being dragged we FREEZE these values, so the byte grid keeps
-// its current bpr mid-drag (columns still resize visually because they're
-// driven by splitpanes CSS). On drag end we snap to the final widths and
-// recompute once. Trade-off: mid-drag the cell grid doesn't reflow.
-const isDragging = shallowRef(false)
-const stackWidth = shallowRef(0)
-const heapWidth = shallowRef(0)
-watch(stackWidthThrottled, (w) => {
-  if (!isDragging.value)
-    stackWidth.value = w
-}, { immediate: true })
-watch(heapWidthThrottled, (w) => {
-  if (!isDragging.value)
-    heapWidth.value = w
-}, { immediate: true })
-
-function onSplitStart() {
-  isDragging.value = true
-}
-function onSplitEnd() {
-  isDragging.value = false
-  // Snap to latest observed widths (not the throttled ones, which may be
-  // a few ms stale).
-  stackWidth.value = stackWidthRaw.value
-  heapWidth.value = heapWidthRaw.value
-}
-
-// Address label: w-14 (56px) — padding is inside the span's box.
-// Each byte cell: w-8 (32px) in MemoryMapByteCell.
-const ADDRESS_LABEL_WIDTH = 56
-const BYTE_CELL_WIDTH = 32
-const ROW_HEIGHT = 28 // h-7 = 28px
-
-function bytesPerRowFor(width: number): number {
-  const available = Math.max(0, width - ADDRESS_LABEL_WIDTH - 16 /* column padding */)
-  return Math.max(4, Math.floor(available / BYTE_CELL_WIDTH))
-}
-
-const stackBytesPerRow = computed(() => bytesPerRowFor(stackWidth.value))
-const heapBytesPerRow = computed(() => bytesPerRowFor(heapWidth.value))
-
-// Wrapper is `flex items-center`, so a narrower row sits centered inside a
-// wider column. The overlay absolute-positions against the column itself,
-// not the row wrapper, so it needs the same left gutter to line up with
-// the byte cells. Row intrinsic width is `labelWidth + bpr * cellWidth`.
-function xOffsetFor(width: number, bpr: number): number {
-  const rowWidth = ADDRESS_LABEL_WIDTH + bpr * BYTE_CELL_WIDTH
-  return Math.max(0, (width - rowWidth) / 2)
-}
-const stackXOffset = computed(() => xOffsetFor(stackWidth.value, stackBytesPerRow.value))
-const heapXOffset = computed(() => xOffsetFor(heapWidth.value, heapBytesPerRow.value))
-
-// ---- Full-buffer row address arrays ----
-
-/** Stack column: addresses 0 to MEMORY_SIZE/2 - 1, low addr at top */
-const stackRows = computed<number[]>(() => {
-  void adapter.value.version.value
-  const end = MEMORY_SIZE / 2
-  const bpr = stackBytesPerRow.value
-  const rows: number[] = []
-  for (let a = 0; a < end; a += bpr) rows.push(a)
-  return rows
-})
-
-/** Heap column: addresses MEMORY_SIZE/2 to MEMORY_SIZE - 1, low addr at top */
-const heapRows = computed<number[]>(() => {
-  void adapter.value.version.value
-  const start = MEMORY_SIZE / 2
-  const bpr = heapBytesPerRow.value
-  const rows: number[] = []
-  for (let a = start; a < MEMORY_SIZE; a += bpr) rows.push(a)
-  return rows
-})
-
-const bufferLength = computed(() => props.mem.space.buffer.length)
-
-// Full virtual-content height for each column (row count × row height). The
-// overlay SVG spans this height so its coordinate system matches the scroll
-// container's internal content frame — scrolling the container moves both the
-// virtual-list wrapper and the absolutely-positioned overlay together.
-const stackTotalHeight = computed(() => stackRows.value.length * ROW_HEIGHT)
-const heapTotalHeight = computed(() => heapRows.value.length * ROW_HEIGHT)
-
-const stackBytesUsed = computed(() => {
-  void adapter.value.version.value
-  return props.mem.space.stackTop - 1
-})
-
-const heapBytesUsed = computed(() => {
-  void adapter.value.version.value
-  return MEMORY_SIZE - props.mem.space.heapBottom
-})
-
-// ---- Virtual lists ----
-
-const {
-  list: stackList,
-  scrollTo: stackScrollToIdx,
-  containerProps: stackContainerProps,
-  wrapperProps: stackWrapperProps,
-} = useVirtualList(stackRows, { itemHeight: ROW_HEIGHT })
-
-const {
-  list: heapList,
-  scrollTo: heapScrollToIdx,
-  containerProps: heapContainerProps,
-  wrapperProps: heapWrapperProps,
-} = useVirtualList(heapRows, { itemHeight: ROW_HEIGHT })
-
-// ---- Heap scroll: snap to bottom on every width/bpr change ----
-// Fires on initial measurement AND whenever the splitpane drag changes bpr.
-// Without this, a mid-session drag would leave scrollTop pointing beyond the
-// new total content height and the heap would render empty.
-
-watch(heapBytesPerRow, (bpr) => {
-  if (bpr <= 0)
-    return
-  nextTick().then(() => {
-    heapScrollToIdx(heapRows.value.length - 1)
-  })
-})
-
-// KeepAlive preserves the scroll position across view toggles, which sounds
-// right but doesn't suit the heap column — the "interesting" content is
-// pinned at the bottom addresses. Snap back to the latest row whenever the
-// Bytes view is reactivated so the user never sees a blank top.
-onActivated(() => {
-  if (heapBytesPerRow.value <= 0)
-    return
-  nextTick().then(() => {
-    heapScrollToIdx(heapRows.value.length - 1)
-  })
-})
-
-// ---- MIPS initial scroll: bring address 100 into view ----
-// Templates currently use byte 100 as the conceptual base of program data
-// (no $sp setup yet). Scrolling there once on first MIPS measurement avoids
-// the user landing on rows of zeroes and missing the action below the fold.
-//
-// Setting scrollTop on the container directly (queried by data-attr) is
-// more reliable than useVirtualList.scrollTo at this lifecycle point — the
-// virtual-list internals can race with our setup-time scrollTo and reset
-// scrollTop on the next paint. Polling a few rAF frames covers the case
-// where the container isn't sized until after first measurement.
-let mipsInitialScrolled = false
-const ROWS_OFFSCREEN = 1 // place addr 100 a row below the top so context above is visible
-function tryMipsInitialScroll(remainingFrames: number) {
-  if (mipsInitialScrolled)
-    return
-  if (!hasRegisters.value || stackBytesPerRow.value <= 0) {
-    if (remainingFrames > 0)
-      requestAnimationFrame(() => tryMipsInitialScroll(remainingFrames - 1))
-    return
-  }
-  const host = document.querySelector<HTMLElement>('[data-stack-scroll-host]')
-  if (!host || host.scrollHeight <= host.clientHeight) {
-    if (remainingFrames > 0)
-      requestAnimationFrame(() => tryMipsInitialScroll(remainingFrames - 1))
-    return
-  }
-  const bpr = stackBytesPerRow.value
-  const targetRow = Math.max(0, Math.floor(100 / bpr) - ROWS_OFFSCREEN)
-  host.scrollTop = targetRow * ROW_HEIGHT
-  mipsInitialScrolled = true
-}
-onMounted(() => tryMipsInitialScroll(60))
-
-// ---- Scroll to pointer target ----
-// When the user hovers a pointer, its target might be rendered outside the
-// current viewport of the owning column (the heap especially, since the
-// interesting allocations sit near the bottom). Mirrors the AllocationMap
-// behaviour: bring the target row into view so the arrow has something to
-// point at without the user manually scrolling.
-//
-// Skip scrolling if the target lives in the same column the user is already
-// hovering — the cursor is anchored to a specific row there, and yanking
-// that column away loses the hover context and the arrow alike.
+// ---- Scroll-to-pointer-target ----
+// When the user hovers a pointer, scroll the column whose region contains
+// the target into view at that row. Skip if the user is hovering THAT
+// column already (cursor anchor; don't yank context).
 watch(() => hover.pointerArrow.value?.target, (target) => {
   if (target == null || target <= 0)
     return
-  const half = MEMORY_SIZE / 2
   const src = hover.source.value
-  if (target < half) {
-    if (src === 'byte-stack')
+  for (let i = 0; i < stickyRegions.value.length; i++) {
+    const region = stickyRegions.value[i]
+    if (target < region.base || target >= region.base + region.size)
+      continue
+    if (src === `byte-${region.id}`)
       return
-    const bpr = stackBytesPerRow.value
-    if (bpr > 0)
-      stackScrollToIdx(Math.floor(target / bpr))
-  }
-  else {
-    if (src === 'byte-heap')
-      return
-    const bpr = heapBytesPerRow.value
-    if (bpr > 0)
-      heapScrollToIdx(Math.floor((target - half) / bpr))
+    columnRefs.value?.[i]?.scrollToAddress(target)
+    return
   }
 })
 </script>
 
 <template>
   <div class="h-full flex flex-col overflow-hidden p-2">
-    <!-- Splitpane-wrapped stack / heap columns so the user can drag the divider
-         to change bytes-per-row ratio. -->
+    <!-- Splitpane-wrapped region columns. The user can drag dividers to
+         change bytes-per-row ratios independently per column. -->
+    <!-- Auto-allocated regions appear as a "jump to" dropdown above the
+         columns. SPIM's startup data scatters non-zero bytes (argv strings,
+         environment) at far-flung addresses; surfacing them as columns
+         would fragment the layout, so the user opts in via this menu. -->
+    <div v-if="autoRegions.length > 0" class="mb-2 flex items-center gap-1.5 text-[10px]">
+      <span class="text-gray-500 dark:text-gray-400">jump to</span>
+      <select
+        class="border border-gray-300 rounded bg-transparent px-1.5 py-0.5 font-mono dark:border-gray-700"
+        @change="onJumpAutoRegion"
+      >
+        <option value="">
+          —
+        </option>
+        <option v-for="r in autoRegions" :key="r.id" :value="r.id">
+          {{ r.label }} (0x{{ r.base.toString(16) }} +{{ r.size }})
+        </option>
+      </select>
+    </div>
+
     <Splitpanes class="min-h-0 flex-1" @resize="onSplitStart" @resized="onSplitEnd">
-      <!-- ── Stack column (+ globals) ── -->
-      <Pane :size="50" :min-size="15" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
-        <!-- Sticky header -->
-        <div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
-          <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
-            Stack
-          </span>
-          <span class="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
-            {{ stackBytesUsed }} {{ stackBytesUsed === 1 ? 'byte' : 'bytes' }} used
-          </span>
-        </div>
-
-        <!-- Width sizer element (not scrollable) -->
-        <div ref="stack-col-sizer" class="w-full" />
-
-        <!-- Virtual-list scrollable container. Rows are hidden until the
-             column has been measured — otherwise the initial render uses the
-             fallback 4 bytes-per-row and snaps to the responsive width a
-             frame later, which looks like a layout flash when switching from
-             Allocation view. -->
-        <div
-          v-bind="stackContainerProps"
-          data-overlay-clip-region
-          data-stack-scroll-host
-          class="scrollbar-hidden relative min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-none"
-        >
-          <div v-show="stackWidth > 0" v-bind="stackWrapperProps" class="flex flex-col items-center">
-            <!-- Key by virtual-list index, NOT item.data (row-start address).
-                 When bytesPerRow changes (splitpane drag), row addresses shift
-                 so keying by address would unmount/re-mount every visible row.
-                 Keying by index reuses the same components and just updates
-                 their props. -->
-            <MemoryMapByteRow
-              v-for="item in stackList"
-              :key="item.index"
-              :row-start="item.data"
-              :bytes-per-row="stackBytesPerRow"
-              :buffer-length="bufferLength"
-              :mem="mem"
-              @hover="onHoverStack"
-              @click="onClick"
-            />
-          </div>
-          <!-- Overlay: absolute within the scroll container, spans the full
-               virtual-content height so its coordinate frame matches rows in
-               the wrapper. Scrolls with content; pointer-events disabled. -->
-          <div
-            v-show="stackWidth > 0"
-            class="pointer-events-none absolute left-0 top-0 w-full"
-            :style="{ height: `${stackTotalHeight}px` }"
-          >
-            <ByteMapOverlay
-              :mem="mem"
-              region="stack"
-              :region-start="0"
-              :region-end="MEMORY_SIZE / 2"
-              :bytes-per-row="stackBytesPerRow"
-              :cell-width="BYTE_CELL_WIDTH"
-              :row-height="ROW_HEIGHT"
-              :label-width="ADDRESS_LABEL_WIDTH"
-              :x-offset="stackXOffset"
-              :lhs="lhsSet"
-              :rhs="rhsSet"
-              :changed="changed"
-              :selected-address="selected"
-            />
-          </div>
-        </div>
+      <Pane
+        v-for="region in stickyRegions"
+        :key="region.id"
+        :min-size="15"
+        class="min-h-0 flex flex-col"
+      >
+        <ByteColumn
+          ref="column-refs"
+          :region="region"
+          :selected="selected"
+          :changed="changed"
+          :lhs="lhsSet"
+          :rhs="rhsSet"
+          :is-dragging="isDragging"
+          @hover="addr => onColumnHover(region.id, addr)"
+          @click="onClick"
+        />
       </Pane>
 
-      <!-- ── Heap column ── -->
-      <!-- Hidden for languages without a heap allocation primitive — MIPS
-           doesn't implement sbrk (syscall 9) yet, so the heap is unused
-           noise. If we add sbrk later, drop the v-if. -->
-      <Pane v-if="!hasRegisters" :size="50" :min-size="15" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
-        <!-- Sticky header -->
-        <div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
-          <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
-            Heap
-          </span>
-          <span class="rounded bg-green-100 px-1.5 py-0.5 text-[10px] text-green-700 dark:bg-green-900/60 dark:text-green-300">
-            {{ heapBytesUsed }} {{ heapBytesUsed === 1 ? 'byte' : 'bytes' }} used
-          </span>
-        </div>
-
-        <!-- Width sizer element (not scrollable) -->
-        <div ref="heap-col-sizer" class="w-full" />
-
-        <!-- Virtual-list scrollable container (see stack column for why we
-             gate the wrapper on a non-zero measured width). -->
-        <div
-          v-bind="heapContainerProps"
-          data-overlay-clip-region
-          class="scrollbar-hidden relative min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-none"
-        >
-          <div v-show="heapWidth > 0" v-bind="heapWrapperProps" class="flex flex-col items-center">
-            <!-- Key by virtual-list index, NOT item.data (row-start address).
-                 When bytesPerRow changes (splitpane drag), row addresses shift
-                 so keying by address would unmount/re-mount every visible row.
-                 Keying by index reuses the same components and just updates
-                 their props. -->
-            <MemoryMapByteRow
-              v-for="item in heapList"
-              :key="item.index"
-              :row-start="item.data"
-              :bytes-per-row="heapBytesPerRow"
-              :buffer-length="bufferLength"
-              :mem="mem"
-              @hover="onHoverHeap"
-              @click="onClick"
-            />
-          </div>
-          <div
-            v-show="heapWidth > 0"
-            class="pointer-events-none absolute left-0 top-0 w-full"
-            :style="{ height: `${heapTotalHeight}px` }"
-          >
-            <ByteMapOverlay
-              :mem="mem"
-              region="heap"
-              :region-start="MEMORY_SIZE / 2"
-              :region-end="MEMORY_SIZE"
-              :bytes-per-row="heapBytesPerRow"
-              :cell-width="BYTE_CELL_WIDTH"
-              :row-height="ROW_HEIGHT"
-              :label-width="ADDRESS_LABEL_WIDTH"
-              :x-offset="heapXOffset"
-              :lhs="lhsSet"
-              :rhs="rhsSet"
-              :changed="changed"
-              :selected-address="selected"
-            />
-          </div>
-        </div>
-      </Pane>
-
-      <!-- ── Registers column (only when the language declares a register
-           file — currently MIPS only). Sits next to memory because
-           registers commonly hold pointers into it. ── -->
+      <!-- Registers column — only when the active language declares a
+           register file (currently MIPS only). Sits next to memory because
+           registers commonly hold pointers into it. -->
       <Pane
         v-if="hasRegisters"
         :size="30"
@@ -470,7 +212,6 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
         data-testid="register-panel"
         class="register-panel min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800"
       >
-        <!-- Sticky header: title + compact PC / line / halted indicators -->
         <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
           <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
             Registers
@@ -481,9 +222,6 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
           </div>
         </div>
 
-        <!-- stdout moved to the integrated terminal pane below the editor. -->
-
-        <!-- Scrollable register table. -->
         <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
           <table class="w-full text-[11px] font-mono">
             <thead>

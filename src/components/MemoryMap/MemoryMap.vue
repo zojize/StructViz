@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { MemoryManager } from '~/composables/interpreter/memory'
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
@@ -12,7 +11,6 @@ import ArrowOverlay from './ArrowOverlay.vue'
 import ByteMap from './ByteMap.vue'
 
 const props = defineProps<{
-  mem: MemoryManager
   changedAddresses?: ReadonlySet<number>
   changedBytes?: Set<number>
   statementLhsAddresses?: ReadonlySet<number>
@@ -97,7 +95,7 @@ function toggleEndianness() {
  *  the "show all pointer arrows" toggle. */
 function enumerateAllPointers(): PointerArrow[] {
   const out: PointerArrow[] = []
-  for (const alloc of props.mem.space.allocations.values()) {
+  for (const alloc of adapter.value.state.allocations.values()) {
     if (alloc.dead)
       continue
     // Walk the layout, emitting one arrow per pointer-typed scalar.
@@ -105,7 +103,7 @@ function enumerateAllPointers(): PointerArrow[] {
       if (node.kind === 'scalar') {
         if (typeof node.type === 'object' && node.type.type === 'pointer') {
           try {
-            const target = props.mem.readScalar(nodeBase, node.type) as number
+            const target = adapter.value.query.readScalar(nodeBase, node.type) as number
             out.push({ source: nodeBase, sourceSize: node.size, target })
           }
           catch {}
@@ -226,7 +224,6 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         />
         <ByteMap
           v-else
-          :mem="props.mem"
           :changed-bytes="changedBytes ?? (changedAddresses as Set<number> | undefined) ?? new Set()"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"

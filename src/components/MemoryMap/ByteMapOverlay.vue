@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { HighlightKind } from './highlightColors'
 import type { OverlayGeometry } from './overlayGeometry'
-import type { MemoryManager } from '~/composables/interpreter/memory'
 import { computed } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
@@ -9,8 +8,10 @@ import { BOOST_STROKE, BOOST_WIDTH, SVG_STYLES } from './highlightColors'
 import { allocationPath } from './overlayGeometry'
 
 const props = defineProps<{
-  mem: MemoryManager
-  region: 'stack' | 'heap'
+  /** Region identifier (formerly 'stack' | 'heap'; now arbitrary so region-
+   *  driven byte columns can pass their adapter-declared id through). Used
+   *  by overlay code only as a hint for region-specific styling. */
+  region: string
   regionStart: number
   /** exclusive */
   regionEnd: number
@@ -95,7 +96,7 @@ const shapes = computed<OverlayShape[]>(() => {
 
   const out: OverlayShape[] = []
   const g = geometry.value
-  for (const alloc of props.mem.space.allocations.values()) {
+  for (const alloc of adapter.value.state.allocations.values()) {
     if (alloc.dead)
       continue
     if (alloc.base < props.regionStart || alloc.base >= props.regionEnd)

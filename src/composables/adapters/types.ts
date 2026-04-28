@@ -35,6 +35,35 @@ export interface AdapterFeatures {
   sourceLocations: boolean
 }
 
+/**
+ * A contiguous span of memory the adapter wants surfaced in the byte view.
+ * Adapters declare these to drive the byte-level UI without committing to
+ * a single flat buffer — JsSpim's 4GB MIPS layout is exposed as two
+ * regions (data + stack) instead of a 4GB array.
+ */
+export interface MemoryRegionView {
+  /**
+   * Stable identifier across re-renders. Used as Vue keys for per-region
+   *  UI (column headers, dropdown entries, etc).
+   */
+  id: string
+  /** Inclusive base address. */
+  base: number
+  /** Region size in bytes. */
+  size: number
+  /**
+   * Human-readable label shown in headers / dropdowns (e.g. "memory",
+   *  ".data", "stack").
+   */
+  label: string
+  /**
+   * True when the region was discovered via a write to an address outside
+   *  any pre-declared region (auto-allocated). UIs may surface these
+   *  separately — e.g. via a "jump to" menu rather than a sticky column.
+   */
+  auto?: boolean
+}
+
 export interface AdapterState {
   halted: boolean
   currentLocation: SourceLocation | null
@@ -42,6 +71,18 @@ export interface AdapterState {
   error: AdapterError | null
   frames: readonly Frame[]
   allocations: ReadonlyMap<number, Allocation>
+  /**
+   * Active memory regions (pre-declared static regions plus any
+   *  auto-allocated ones). Ordering is significant: pre-declared regions
+   *  come first, in adapter-defined order.
+   */
+  memoryRegions: readonly MemoryRegionView[]
+  /**
+   * Register names declared by the adapter. Empty for languages without
+   *  a register file (cpp); MIPS variants list `$zero..$ra`. The UI uses
+   *  `length > 0` to gate the register column.
+   */
+  registerNames: readonly string[]
 }
 
 export interface StepResult {
