@@ -56,10 +56,18 @@ watch(() => props.isDragging, (dragging) => {
 
 const bytesPerRow = computed(() => computeBytesPerRow(committedWidth.value, ADDRESS_LABEL_WIDTH, BYTE_CELL_WIDTH))
 
-/** Centered-row gutter offset so the absolute overlay aligns with cells. */
+/** Centered-row gutter offset so the absolute overlay aligns with cells.
+ *  Rows are CSS-centered (`items-center` on the wrapper) against the LIVE
+ *  pane width, even while `bytesPerRow` (and thus `rowWidth` here) stays
+ *  frozen mid-drag via `committedWidth`. If this offset also read
+ *  `committedWidth`, it would freeze too, while the CSS centering keeps
+ *  moving the actual rows — the overlay drifts away from the cells during
+ *  a splitpane drag and only resyncs on release. Reading `throttledWidth`
+ *  (live-ish, updates during drag) instead keeps the gutter tracking the
+ *  same width source the browser uses to center the rows. */
 const xOffset = computed(() => {
   const rowWidth = ADDRESS_LABEL_WIDTH + bytesPerRow.value * BYTE_CELL_WIDTH
-  return Math.max(0, (committedWidth.value - rowWidth) / 2)
+  return Math.max(0, (throttledWidth.value - rowWidth) / 2)
 })
 
 // ---- Row addresses ----
