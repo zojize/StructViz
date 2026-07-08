@@ -5,11 +5,21 @@ import { useEventListener } from '@vueuse/core'
 import { constrainedEditor } from 'constrained-editor-plugin'
 import * as monaco from 'monaco-editor'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { registerMipsLanguage } from './monacoMips'
+
+registerMipsLanguage()
 
 interface UseMonacoEditorOptions {
   container: Ref<HTMLElement | null>
   prefixCode?: Ref<string>
   code: Ref<string>
+  /**
+   * Source language for syntax highlighting. Defaults to 'cpp'. Switching
+   *  this (e.g. cpp ⇄ mips on the LanguageSwitcher) re-tokenizes the
+   *  existing model in place via `setModelLanguage` rather than recreating
+   *  the editor.
+   */
+  language?: Ref<'cpp' | 'mips'>
 }
 
 /**
@@ -38,7 +48,7 @@ export function findEnclosingFunction(node: SyntaxNode): SyntaxNode {
 }
 
 export function useMonacoEditor(options: UseMonacoEditorOptions) {
-  const { container, prefixCode = ref(''), code } = options
+  const { container, prefixCode = ref(''), code, language = ref<'cpp' | 'mips'>('cpp') } = options
 
   const editor = shallowRef<monaco.editor.IStandaloneCodeEditor>()
   const decorations = shallowRef<monaco.editor.IEditorDecorationsCollection>()
@@ -50,7 +60,7 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     const editorInstance = monaco.editor.create(container.value!, {
       value: completeCode.value,
       automaticLayout: true,
-      language: 'cpp',
+      language: language.value,
       minimap: { enabled: false },
       fontSize: 13,
       lineHeight: 20,
@@ -81,6 +91,16 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
       decorations.value?.clear()
       code.value = constrainedModel.getValueInEditableRanges().code
     })
+  })
+
+  // Re-tokenize the existing model when the caller's language changes (e.g.
+  // the LanguageSwitcher toggling cpp ⇄ mips) instead of recreating the
+  // editor. `immediate: false` — the editor's initial `create()` call above
+  // already used `language.value`'s value at mount time.
+  watch(language, (lang) => {
+    const model = editor.value?.getModel()
+    if (model)
+      monaco.editor.setModelLanguage(model, lang)
   })
 
   // Update constrained ranges when prefix changes (singly ↔ doubly)

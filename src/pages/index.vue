@@ -890,7 +890,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
          set), the editor renders here instead of becoming a stray
          flex-child of the page. -->
     <div class="hidden">
-      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" />
+      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" :lang="isMipsLike ? 'mips' : 'cpp'" />
     </div>
   </div>
 

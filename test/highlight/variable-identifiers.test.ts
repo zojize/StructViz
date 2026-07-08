@@ -5,7 +5,19 @@ import { collectVariableIdentifiers, findEnclosingFunction } from '../../src/com
 
 // monaco-editor is a browser-only bundle that crashes in the Vitest/jsdom
 // environment. Mock it before importing useMonacoEditor so the module can load.
-vi.mock('monaco-editor', () => ({ default: {}, editor: {}, languages: {} }))
+// `languages` needs the Monarch-registration surface too — useMonacoEditor
+// imports monacoMips.ts, which self-registers the 'mips' language at module
+// scope as soon as it's imported (see monacoMips.ts's own module-scope call).
+vi.mock('monaco-editor', () => ({
+  default: {},
+  editor: {},
+  languages: {
+    getLanguages: () => [],
+    register: () => {},
+    setMonarchTokensProvider: () => {},
+    setLanguageConfiguration: () => {},
+  },
+}))
 vi.mock('constrained-editor-plugin', () => ({ constrainedEditor: () => ({}) }))
 
 let parser: Parser
