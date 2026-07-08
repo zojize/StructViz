@@ -20,7 +20,7 @@ export interface PointerArrow {
   target: number
 }
 
-interface HoverHighlight {
+export interface HoverHighlight {
   address: Readonly<Ref<number | null>>
   fieldAddress: Readonly<Ref<number | null>>
   source: Readonly<Ref<HoverSource | null>>

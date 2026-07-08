@@ -22,7 +22,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectNode: [address: number]
-  hoverVariable: [name: string | null]
 }>()
 
 /** Hysteresis threshold for pointer-card relocation: only move a placed
@@ -574,8 +573,6 @@ function onArrowHoverField(fieldAddress: number | null) {
 
 function onItemEnter(item: DataItem) {
   hover.setHover(item.address, 'ds')
-  if (item.varName)
-    emit('hoverVariable', item.varName)
   // Hovering a primitive pointer card mirrors the effect of hovering its
   // byte in ByteMap — MemoryMap draws the primary arrow.
   if (item.kind === 'pointer')
@@ -584,7 +581,6 @@ function onItemEnter(item: DataItem) {
 
 function onItemLeave() {
   hover.setHover(null, null)
-  emit('hoverVariable', null)
 }
 
 /** True when a CanvasArrow hover is pointing at the pointer this card holds

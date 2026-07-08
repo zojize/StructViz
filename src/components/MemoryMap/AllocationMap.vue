@@ -25,7 +25,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectCell: [address: number]
-  hoverVariable: [name: string | null]
 }>()
 
 // AllocationMap retains the legacy useInterpreterContext for cpp-specific
@@ -400,8 +399,8 @@ watch(hover.fieldAddress, (addr) => {
                 'opacity-40': !entry.inScope,
               }"
               @click="emit('selectCell', entry.address)"
-              @pointerenter="entry.inScope && emit('hoverVariable', entry.name)"
-              @pointerleave="emit('hoverVariable', null)"
+              @pointerenter="hover.setHover(entry.address, 'stack')"
+              @pointerleave="hover.setHover(null, null)"
             >
               <!-- Address bar: address left, var name + type right -->
               <div class="flex items-center justify-between border-b border-gray-200 rounded-t-md bg-gray-100 px-2 py-0.5 text-[10px] dark:border-gray-700 dark:bg-gray-800/80">

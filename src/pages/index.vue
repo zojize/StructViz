@@ -23,6 +23,7 @@ import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
 import { layoutToType } from '~/composables/interpreter/layout'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
+import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { provideInterpreterContext } from '~/composables/useInterpreterContext'
 import { snapshotSpace, useMemoryDiff } from '~/composables/useMemoryDiff'
@@ -270,7 +271,12 @@ const selectedType = computed(() => selectedAlloc.value ? layoutToType(selectedA
 // Provide the shared hover-highlight store. Descendants (MemoryMap,
 // DataStructureView, FieldTable) inject via useHoverHighlight() instead of
 // round-tripping hover state through props/emits.
-provideHoverHighlight()
+const hover = provideHoverHighlight()
+
+// Editor variable-highlighting derives from the hover store: any view that
+// sets hover.address lights up the owning in-scope variable in the code.
+// Replaces the old per-view name-string emit chain.
+useEditorHighlightBridge({ hover, context, adapter: activeAdapter, editorRef })
 
 const executionError = shallowRef<{ message: string, line?: number } | null>(null)
 
@@ -807,7 +813,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"
-          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
         />
       </template>
       <template #data-structure-view>
@@ -818,7 +823,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
           @select-node="selectedAddress = $event"
-          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
         />
       </template>
       <template #detail-panel>
@@ -857,7 +861,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"
-          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
         />
       </template>
       <template #data-structure-view>
@@ -868,7 +871,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
           @select-node="selectedAddress = $event"
-          @hover-variable="editorRef?.highlightVariable($event, context.currentNode)"
         />
       </template>
       <template #detail-panel>

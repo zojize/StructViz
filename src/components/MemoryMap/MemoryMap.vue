@@ -30,7 +30,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectCell: [address: number]
   selectByteCell: [address: number]
-  hoverVariable: [name: string | null]
 }>()
 
 // Persist view preference across sessions. When `forceByteView` is set the
@@ -237,7 +236,6 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
           :statement-rhs-addresses="statementRhsAddresses"
           :selected-address="selectedAddress"
           @select-cell="emit('selectCell', $event)"
-          @hover-variable="emit('hoverVariable', $event)"
         />
         <!-- Byte view rings the precise clicked byte when one exists (SPIM
              bytes have no owning allocation; the overlay draws a loose
