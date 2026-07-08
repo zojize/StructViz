@@ -27,11 +27,15 @@ const cells = computed(() => {
   const q = adapter.value.query
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
     const addr = props.rowStart + i
+    // Word-aligned cell that isn't the row's own start — draws a subtle
+    // inset divider so 4-byte words visually group within the row. The
+    // row's first cell never gets one; the row boundary already delimits it.
+    const wordStart = addr % 4 === 0 && addr !== props.rowStart
     if (addr >= props.bufferLength) {
-      return { addr, inBuffer: false, isNull: false, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined }
+      return { addr, inBuffer: false, isNull: false, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined, wordStart }
     }
     if (addr === 0) {
-      return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined }
+      return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined, wordStart }
     }
     const alloc = q.findAllocation(addr)
     const desc = q.describeByte(addr)
@@ -46,6 +50,7 @@ const cells = computed(() => {
       isBoundary: alloc?.base === addr,
       isLive: q.isByteWritten(addr),
       leafType: desc?.leafType,
+      wordStart,
     }
   })
 })
@@ -97,6 +102,7 @@ const addrLabel = computed(() => {
         :is-boundary="cell.isBoundary"
         :is-live="cell.isLive"
         :leaf-type="cell.leafType"
+        :word-start="cell.wordStart"
         class="w-8 shrink-0"
         @hover="$emit('hover', $event)"
         @click="$emit('click', $event)"

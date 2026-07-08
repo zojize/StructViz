@@ -234,11 +234,27 @@ const selectedRawByte = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
   activeAdapter.value.version.value
   const q = activeAdapter.value.query
-  return {
-    address: addr,
-    byte: q.readByte(addr) ?? 0,
-    isWritten: q.isByteWritten(addr),
+  // Word value: register machines only (MIPS) — the cpp arena has its own
+  // typed FieldTable path for multi-byte values. Little-endian assembly from
+  // 4 individual byte reads; null if any byte in the word is unreadable
+  // (out of the mapped address space).
+  let word: { base: number, hex: string, int: number } | null = null
+  if (activeAdapter.value.state.registerNames.length > 0) {
+    const base = addr & ~3
+    let v = 0
+    let ok = true
+    for (let i = 0; i < 4; i++) {
+      const b = q.readByte(base + i)
+      if (b === null) {
+        ok = false
+        break
+      }
+      v |= b << (i * 8)
+    }
+    if (ok)
+      word = { base, hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`, int: v | 0 }
   }
+  return { address: addr, byte: q.readByte(addr) ?? 0, isWritten: q.isByteWritten(addr), word }
 })
 /** Resolved type for the selected address, derived from its allocation layout. */
 const selectedAlloc = computed(() => {

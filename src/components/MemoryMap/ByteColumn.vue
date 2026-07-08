@@ -4,6 +4,7 @@ import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import ByteMapOverlay from './ByteMapOverlay.vue'
+import { computeBytesPerRow } from './layoutMath'
 import MemoryMapByteRow from './MemoryMapByteRow.vue'
 
 const props = defineProps<{
@@ -53,10 +54,7 @@ watch(() => props.isDragging, (dragging) => {
     committedWidth.value = rawWidth.value
 })
 
-const bytesPerRow = computed(() => {
-  const available = Math.max(0, committedWidth.value - ADDRESS_LABEL_WIDTH - 16)
-  return Math.max(4, Math.floor(available / BYTE_CELL_WIDTH))
-})
+const bytesPerRow = computed(() => computeBytesPerRow(committedWidth.value, ADDRESS_LABEL_WIDTH, BYTE_CELL_WIDTH))
 
 /** Centered-row gutter offset so the absolute overlay aligns with cells. */
 const xOffset = computed(() => {

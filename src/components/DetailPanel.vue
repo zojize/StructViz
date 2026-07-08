@@ -21,7 +21,14 @@ defineProps<{
   } | null
   /** Raw byte info — used when no live allocation backs the address (MIPS
    *  sw target without a typed allocation, dead bytes, etc.). */
-  selectedRawByte: { address: number, byte: number, isWritten: boolean } | null
+  selectedRawByte: {
+    address: number
+    byte: number
+    isWritten: boolean
+    /** Containing 4-byte word (register machines only); null when any byte
+     *  in the word is unreadable or the active adapter has no registers. */
+    word: { base: number, hex: string, int: number } | null
+  } | null
   changedAddresses: ReadonlySet<number>
 }>()
 
@@ -79,6 +86,15 @@ const emit = defineEmits<{
         <dd class="text-gray-700 dark:text-gray-300">
           {{ selectedRawByte.byte.toString(2).padStart(8, '0') }}
         </dd>
+        <template v-if="selectedRawByte.word">
+          <dt class="text-gray-500 dark:text-gray-400">
+            word @0x{{ selectedRawByte.word.base.toString(16) }}
+          </dt>
+          <dd class="text-gray-700 dark:text-gray-300">
+            {{ selectedRawByte.word.hex }}
+            <span class="ml-1 text-gray-400 dark:text-gray-500">({{ selectedRawByte.word.int }})</span>
+          </dd>
+        </template>
         <dt class="text-gray-500 dark:text-gray-400">
           status
         </dt>

@@ -20,6 +20,14 @@ const props = defineProps<{
   isLive?: boolean
   /** Leaf type of this byte per describeByte(); drives colour-coding */
   leafType?: CppType
+  /**
+   * True when this cell begins a 4-byte word and isn't the row's first
+   * cell. Draws a subtle inset left-edge divider (box-shadow, not a
+   * border) so words visually group WITHOUT changing the cell's box
+   * geometry — ByteMapOverlay computes highlight rects from
+   * `bytesPerRow × cellWidth` on a uniform grid and must stay aligned.
+   */
+  wordStart?: boolean
 }>()
 
 defineEmits<{
@@ -137,7 +145,7 @@ const hexClasses = computed(() => {
   <div
     :data-address="address"
     class="h-7 flex cursor-pointer items-center gap-1.5 px-1.5 transition-colors hover:brightness-95 dark:hover:brightness-110"
-    :class="rowClasses"
+    :class="[rowClasses, { 'word-boundary': wordStart }]"
     @mouseenter="$emit('hover', address)"
     @mouseleave="$emit('hover', null)"
     @click="$emit('click', address)"
@@ -153,5 +161,13 @@ const hexClasses = computed(() => {
     transparent 0 2px,
     color-mix(in srgb, currentColor 8%, transparent) 2px 4px
   );
+}
+
+/* Word-boundary divider — an INSET shadow, not a border, so it never
+   changes the cell's box geometry (ByteMapOverlay's highlight rects are
+   computed from bytesPerRow × cellWidth on a uniform grid and must stay
+   pixel-aligned with these cells). Same subtle gray-500/25 in both themes. */
+.word-boundary {
+  box-shadow: inset 1px 0 0 rgba(107, 114, 128, 0.25);
 }
 </style>
