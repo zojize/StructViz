@@ -240,7 +240,7 @@ const selectedRawByte = computed(() => {
   // (out of the mapped address space).
   let word: { base: number, hex: string, int: number } | null = null
   if (activeAdapter.value.state.registerNames.length > 0) {
-    const base = addr & ~3
+    const base = (addr & ~3) >>> 0
     let v = 0
     let ok = true
     for (let i = 0; i < 4; i++) {
