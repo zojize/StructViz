@@ -605,6 +605,20 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     seenLines.clear()
     adapterError.value = null
     pc.value = null
+    // Re-assemble against a freshly-init'd SPIM so registers, memory, $sp,
+    // and the PC are wiped. Without this, reset() left the module in its
+    // last-stepped state and the user-visible viz panes stayed populated.
+    const m = moduleRef.value
+    if (m) {
+      try {
+        writeSourceAndAssemble(m)
+        halted.value = false
+      }
+      catch (e) {
+        const message = e instanceof Error ? e.message : String(e)
+        adapterError.value = { kind: 'parse', message, at: null }
+      }
+    }
     version.value++
   }
 

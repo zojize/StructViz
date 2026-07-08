@@ -297,7 +297,11 @@ watch(() => mips.context.currentLine, (line) => {
 // annotations in the disassembly. For user-typed lines it's a valid input.s
 // line; for SPIM's bundled trap handler it points past input.s's end; for
 // kernel handler addresses there's no annotation at all so it's null.
-let lastUserLine = 1
+//
+// 0 means "no user line entered yet" — Monaco view zones treat
+// afterLineNumber: 0 as "before line 1", which is the right anchor for
+// the startup trap handler (runs before any user instruction).
+let lastUserLine = 0
 watch(
   () => language.value === 'mips-spim'
     ? [activeAdapter.value.state.currentLocation?.line, activeAdapter.value.version.value] as const
@@ -482,6 +486,13 @@ watch(selectedMipsTemplate, (name) => {
 
 watch(language, (lang) => {
   pause()
+  // Cross-language state that doesn't auto-reset: foreign-code zone (only
+  // SPIM uses it), highlights, selection, and the trap-handler anchor.
+  editorRef.value?.clearHighlight()
+  editorRef.value?.hideForeignCodeZone()
+  clearSelection()
+  executionError.value = null
+  lastUserLine = 0
   const tmpl = templateSourceFor(lang, selectedTemplateName.value)
   if (tmpl)
     editorRef.value?.setTemplateCode(tmpl)
@@ -571,6 +582,7 @@ function handleReset() {
   executionError.value = null
   previousSnapshot.value = null
   terminalVisible.value = false
+  lastUserLine = 0
 }
 
 function handleRun() {

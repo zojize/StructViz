@@ -50,27 +50,43 @@ const emit = defineEmits<{
       :byte-detail="selectedByteDetail"
       @navigate="emit('navigate', $event)"
     />
-    <dl v-else-if="selectedRawByte" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-gray-700 font-mono dark:text-gray-300">
-      <dt class="text-gray-500 dark:text-gray-400">
-        Address
-      </dt>
-      <dd>0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}</dd>
-      <dt class="text-gray-500 dark:text-gray-400">
-        Hex
-      </dt>
-      <dd>0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}</dd>
-      <dt class="text-gray-500 dark:text-gray-400">
-        Dec
-      </dt>
-      <dd>{{ selectedRawByte.byte }}</dd>
-      <dt class="text-gray-500 dark:text-gray-400">
-        Bin
-      </dt>
-      <dd>{{ selectedRawByte.byte.toString(2).padStart(8, '0') }}</dd>
-      <dt class="text-gray-500 dark:text-gray-400">
-        Status
-      </dt>
-      <dd>{{ selectedRawByte.isWritten ? 'written' : 'uninitialized' }}</dd>
-    </dl>
+    <!-- Raw-byte view: byte sits outside any live allocation. Mirrors the
+         "Byte detail" banner inside FieldTable so clicking allocated vs
+         uninitialized bytes doesn't visually whiplash. -->
+    <div v-else-if="selectedRawByte" class="rounded bg-gray-100 p-2 text-xs font-mono dark:bg-gray-800">
+      <div class="mb-1 text-[10px] text-gray-500 tracking-wide uppercase dark:text-gray-400">
+        Byte detail
+      </div>
+      <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        <dt class="text-gray-500 dark:text-gray-400">
+          address
+        </dt>
+        <dd class="text-orange-600 font-semibold dark:text-orange-300">
+          0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}
+        </dd>
+        <dt class="text-gray-500 dark:text-gray-400">
+          raw byte
+        </dt>
+        <dd>
+          <span class="text-orange-600 font-semibold dark:text-orange-300">
+            0x{{ selectedRawByte.byte.toString(16).padStart(2, '0') }}
+          </span>
+          <span class="ml-1 text-gray-400 dark:text-gray-500">({{ selectedRawByte.byte }})</span>
+        </dd>
+        <dt class="text-gray-500 dark:text-gray-400">
+          binary
+        </dt>
+        <dd class="text-gray-700 dark:text-gray-300">
+          {{ selectedRawByte.byte.toString(2).padStart(8, '0') }}
+        </dd>
+        <dt class="text-gray-500 dark:text-gray-400">
+          status
+        </dt>
+        <dd class="text-gray-700 dark:text-gray-300">
+          <span v-if="selectedRawByte.isWritten">written</span>
+          <span v-else class="text-gray-400 italic dark:text-gray-500">uninitialized</span>
+        </dd>
+      </dl>
+    </div>
   </div>
 </template>

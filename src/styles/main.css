@@ -141,7 +141,7 @@ input[type='range']::-moz-range-thumb {
   background: #f0f3f1;
   color: #1a1a2e;
   padding: 0.5rem 0.75rem;
-  margin: 0.25rem 0.5rem 0.25rem 4rem;
+  margin: 0.25rem 0.5rem 0.25rem 0;
   border-radius: 6px;
   overflow: hidden;
 }
