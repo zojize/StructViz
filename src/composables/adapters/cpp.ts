@@ -89,6 +89,8 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     },
     get memoryRegions() { return CPP_REGIONS },
     get registerNames() { return [] },
+    get pc() { return null },
+    get registerInfo() { return [] as const },
   }
 
   function init(): void {

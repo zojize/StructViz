@@ -19,9 +19,6 @@ const props = defineProps<{
   /** Precise byte clicked in Bytes view — lets a struct field pointer pin
    *  its arrow even though the owning selection is the whole struct. */
   selectedByteAddress?: number | null
-  /** MIPS-only PC (instruction index) passed through to the registers column
-   *  inside ByteMap. Source line / halted / stdout come from the adapter. */
-  pc?: number
   /** When true, hide the Allocations tab and lock to byte mode. The register
    *  column lives inside byte view, and languages without C-style allocations
    *  (e.g. MIPS) have nothing to show in allocation mode — byte view is the
@@ -232,7 +229,6 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
           :selected-address="selectedByteAddress ?? selectedAddress"
-          :pc="pc"
           @select-cell="emit('selectByteCell', $event)"
         />
       </KeepAlive>

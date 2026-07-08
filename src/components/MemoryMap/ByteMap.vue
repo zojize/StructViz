@@ -12,11 +12,6 @@ const props = defineProps<{
   statementLhsAddresses?: ReadonlySet<number>
   statementRhsAddresses?: ReadonlySet<number>
   selectedAddress?: number | null
-  /** MIPS-only: program counter (instruction index). Shown in the registers
-   *  column header when the register file is initialized. The contract's
-   *  `state.currentLocation` carries source-line info but no PC concept,
-   *  so this stays as a host-supplied prop. */
-  pc?: number
 }>()
 
 const emit = defineEmits<{
@@ -31,6 +26,15 @@ const adapter = useActiveAdapter()
  *  lives in the integrated Terminal pane. */
 const currentLine = computed(() => adapter.value.state.currentLocation?.line)
 const halted = computed(() => adapter.value.state.halted)
+
+/** PC chip shown in the registers column header — hex-formatted, null when
+ *  the active language has no PC concept (cpp) or execution hasn't started. */
+const pcHex = computed(() => {
+  // eslint-disable-next-line ts/no-unused-expressions
+  adapter.value.version.value
+  const p = adapter.value.state.pc
+  return p === null ? null : `0x${(p >>> 0).toString(16).padStart(8, '0')}`
+})
 
 /** Memory regions drive the byte view layout: one column per region. The
  *  hardcoded stack/heap split is gone — adapters now declare their own
@@ -259,8 +263,8 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
           <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
             Registers
           </span>
-          <div v-if="pc !== undefined" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
-            <span>PC={{ pc }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
+          <div v-if="pcHex !== null" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
+            <span>PC={{ pcHex }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
             <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
           </div>
         </div>

@@ -61,6 +61,12 @@ const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 if ((language.value as string) === 'mips-spim')
   language.value = 'mips'
 
+// Legacy migration: the 'array-sum-spim' template was renamed 'array-sum' in
+// the engine consolidation; stale stored selections would otherwise resolve
+// to an empty template.
+if (selectedMipsTemplate.value === 'array-sum-spim')
+  selectedMipsTemplate.value = 'array-sum'
+
 const isMipsLike = computed(() => language.value === 'mips')
 const visibleTemplateNames = computed(() => isMipsLike.value ? mipsTemplateNames : cppTemplateNames)
 const selectedTemplateName = computed({
@@ -150,21 +156,6 @@ provideAdapterRegistry(activeAdapter)
 function activeIsActive(): boolean {
   return language.value === 'mips' ? !jsspimAdapter.state.halted : cppInterp.isActive.value
 }
-
-/** Header PC for the byte-view register column. SPIM exposes it as a real
- *  $pc register; cpp has no PC concept. (Task 5 deletes headerPc entirely.) */
-const headerPc = computed<number | undefined>(() => {
-  void activeAdapter.value.version.value
-  if (language.value === 'mips') {
-    try {
-      return jsspimAdapter.query.readRegister('$pc') >>> 0
-    }
-    catch {
-      return undefined
-    }
-  }
-  return undefined
-})
 
 /** Reset execution state through the active adapter. cppAdapter.reset()
  *  resets the underlying interpreter (calls cpp.reset()) and jsspimAdapter
@@ -761,7 +752,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :selected-byte-address="selectedByteAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          :pc="headerPc"
           :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"
@@ -810,7 +800,6 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :selected-byte-address="selectedByteAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          :pc="headerPc"
           :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"

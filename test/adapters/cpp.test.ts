@@ -104,4 +104,12 @@ describe('cppAdapter', () => {
     expect(adapter.state.halted).toBe(true)
     expect(adapter.recentEvents.value.length).toBe(0)
   })
+
+  it('exposes pc=null and empty registerInfo (no register file)', () => {
+    const tree = treeOf('')
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
+    expect(adapter.state.pc).toBeNull()
+    expect(adapter.state.registerInfo).toEqual([])
+  })
 })

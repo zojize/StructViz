@@ -28,6 +28,8 @@ function makeStubAdapter(id: string): AdapterHandle {
       allocations: new Map(),
       memoryRegions: [],
       registerNames: [],
+      pc: null,
+      registerInfo: [],
     },
     version: ref(0) as Readonly<Ref<number>>,
     recentEvents: ref([]) as Readonly<Ref<readonly AdapterEvent[]>>,

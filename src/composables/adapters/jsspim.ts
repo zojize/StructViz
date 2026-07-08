@@ -9,11 +9,12 @@ import type {
   HaltEvent,
   MemoryRegionView,
   RefEvent,
+  RegisterInfo,
   StdoutEvent,
   StepEvent,
   WriteEvent,
 } from './types'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterOperands } from './jsspim-helpers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
@@ -146,6 +147,37 @@ const GENERAL_REG_NAMES = [
   '$fp',
   '$ra',
 ] as const
+
+/**
+ * Display grouping + tooltip metadata for each general register, in
+ *  GENERAL_REG_NAMES order. `$at` must be checked before the `$a`-prefix
+ *  test (it isn't an argument register); `$sp` is excluded from the `$s`
+ *  saved-register test (it's a `$s`-prefixed name but a special register).
+ */
+const MIPS_REGISTER_INFO: readonly RegisterInfo[] = GENERAL_REG_NAMES.map((name, number) => {
+  const info = (group: RegisterInfo['group'], purpose: string): RegisterInfo => ({ name, number, group, purpose })
+  if (name === '$zero')
+    return info('special', 'constant 0 (writes ignored)')
+  if (name === '$at')
+    return info('special', 'assembler temporary')
+  if (name === '$v0' || name === '$v1')
+    return info('result', 'return value / syscall code')
+  if (name.startsWith('$a'))
+    return info('args', `argument ${name[2]}`)
+  if (name.startsWith('$t'))
+    return info('temps', 'temporary (caller-saved)')
+  if (name.startsWith('$s') && name !== '$sp')
+    return info('saved', 'saved (callee-saved)')
+  if (name === '$k0' || name === '$k1')
+    return info('special', 'reserved for kernel')
+  if (name === '$gp')
+    return info('special', 'global pointer')
+  if (name === '$sp')
+    return info('special', 'stack pointer')
+  if (name === '$fp')
+    return info('special', 'frame pointer')
+  return info('special', 'return address') // $ra
+})
 
 let modulePromise: Promise<JsSpimModule> | null = null
 let activeSinks: JsSpimSinks = {
@@ -428,6 +460,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       return regions
     },
     get registerNames() { return GENERAL_REG_NAMES as unknown as readonly string[] },
+    get pc() {
+      void version.value
+      return pc.value
+    },
+    get registerInfo() { return MIPS_REGISTER_INFO },
   }
 
   /**
@@ -690,13 +727,6 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
   function dispose(): void {
     reset()
   }
-
-  // Expose PC for the host UI (mirrors how the subset adapter passes
-  // ctx.pc through). Computed off the version tap so it re-renders.
-  void computed(() => {
-    void version.value
-    return pc.value
-  })
 
   // If the source code changes while the adapter is initialized, the user
   // needs to re-init to assemble fresh. We don't auto-reinit here — the host

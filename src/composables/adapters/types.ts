@@ -71,6 +71,21 @@ export interface MemoryRegionView {
   firstContentAddress?: number
 }
 
+/**
+ * Display grouping + tooltip metadata for one register, index-aligned
+ *  with `AdapterState.registerNames`.
+ */
+export interface RegisterInfo {
+  /** Canonical display name, e.g. '$t0'. Matches registerNames order. */
+  name: string
+  /** Hardware register number (0-31) when applicable. */
+  number?: number
+  /** Display grouping; first-appearance order defines section order. */
+  group: 'result' | 'args' | 'temps' | 'saved' | 'special'
+  /** One-line purpose shown as a tooltip, e.g. 'temporary (caller-saved)'. */
+  purpose: string
+}
+
 export interface AdapterState {
   halted: boolean
   currentLocation: SourceLocation | null
@@ -90,6 +105,16 @@ export interface AdapterState {
    *  `length > 0` to gate the register column.
    */
   registerNames: readonly string[]
+  /**
+   * Program counter as an address, or null when the language has no PC
+   *  concept (cpp) or execution hasn't started.
+   */
+  pc: number | null
+  /**
+   * Register metadata for grouped display, index-aligned with
+   *  registerNames. Empty for languages without a register file.
+   */
+  registerInfo: readonly RegisterInfo[]
 }
 
 export interface StepResult {
