@@ -10,6 +10,7 @@ import { Language, Parser } from 'web-tree-sitter'
 import DataStructureView from '~/components/DataStructureView.vue'
 import DesktopLayout from '~/components/DesktopLayout.vue'
 import DetailPanel from '~/components/DetailPanel.vue'
+import DisassemblyView from '~/components/DisassemblyView.vue'
 import ErrorToast from '~/components/ErrorToast.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
@@ -775,7 +776,9 @@ const editorTarget = computed<HTMLElement | null>(() => {
         />
       </template>
       <template #data-structure-view>
+        <DisassemblyView v-if="isMipsLike" />
         <DataStructureView
+          v-else
           :selected-address="selectedAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
@@ -823,7 +826,9 @@ const editorTarget = computed<HTMLElement | null>(() => {
         />
       </template>
       <template #data-structure-view>
+        <DisassemblyView v-if="isMipsLike" />
         <DataStructureView
+          v-else
           :selected-address="selectedAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
