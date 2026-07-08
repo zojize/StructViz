@@ -8,11 +8,13 @@ import type {
   ErrorEvent,
   HaltEvent,
   MemoryRegionView,
+  RefEvent,
   StdoutEvent,
   StepEvent,
+  WriteEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { filterSpimOutput } from './jsspim-helpers'
+import { diffRegisterWrites, filterSpimOutput, parseRegisterOperands } from './jsspim-helpers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
@@ -540,6 +542,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     const m = moduleRef.value
     if (!m || halted.value)
       return { done: true, hitBreakpoint: false }
+    const prevPc = pc.value
+    const prevRegs = m.getGeneralRegVals().slice()
     let result: -1 | 0 | 1
     try {
       result = m.step(1, true)
@@ -559,6 +563,20 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       return { done: true, hitBreakpoint: false }
     }
     pc.value = m.getSpecialRegVals()[0]
+    // Per-step register events. Writes come from diffing the register file;
+    // reads from the disassembled operands of the instruction we just ran
+    // (registers that changed count as writes, not reads — matches how the
+    // UI tints, where write wins over read anyway).
+    const writes = diffRegisterWrites(prevRegs, m.getGeneralRegVals(), GENERAL_REG_NAMES)
+    const disasm = prevPc !== null ? pcToDisasm.get(prevPc >>> 0) : undefined
+    if (disasm) {
+      for (const name of parseRegisterOperands(disasm, GENERAL_REG_NAMES)) {
+        if (!writes.includes(name))
+          emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, toAllocId: null } satisfies RefEvent)
+      }
+    }
+    for (const name of writes)
+      emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } } satisfies WriteEvent)
     version.value++
     emit({
       seq: nextSeq++,
