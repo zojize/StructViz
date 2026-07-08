@@ -12,9 +12,9 @@ import { expect, test } from '@playwright/test'
 //   bun run test:e2e -- --update-snapshots
 //
 // The snapshot captures "what the visualization should show" — for C++ that's
-// allocations + their byte contents + the pointer graph; for MIPS that's the
-// final register file + memory bytes + halted/PC/stdout. Both shapes are
-// language-specific but stable across font/zoom/animation drift.
+// allocations + their byte contents + the pointer graph; for MIPS (JsSpim)
+// that's the final register file + non-zero .data bytes + halted/PC/stdout.
+// Both shapes are language-specific but stable across font/zoom/animation drift.
 
 const thisDir = dirname(fileURLToPath(import.meta.url))
 const cppTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'general')
@@ -30,10 +30,6 @@ const cppTemplates = readdirSync(cppTemplatesDir)
 const mipsTemplates = readdirSync(mipsTemplatesDir)
   .filter(f => f.endsWith('.s'))
   .map(f => f.replace(/\.s$/, ''))
-  // *-spim templates use real MIPS conventions (.data, la, etc.) that the
-  // subset parser doesn't handle. They're for the JsSpim runner only and
-  // would need a separate spim/ test loop with adapter-specific snapshots.
-  .filter(name => !name.endsWith('-spim'))
   .sort()
 
 interface CppSnapshot {
@@ -46,11 +42,11 @@ interface CppSnapshot {
 
 interface MipsSnapshot {
   halted: boolean
-  pc: number
+  pc: string
   pausedAtLine: number | null
   stdout: string
   registers: Record<string, string>
-  memory: string
+  data: Record<string, string>
 }
 
 /**

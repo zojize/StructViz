@@ -122,7 +122,7 @@ export interface AdapterQuery {
   readScalar: (address: number, type: ScalarType) => number | boolean
   /**
    * Disassembly text for the instruction at `address`, or null when the
-   *  adapter doesn't expose disassembly at all (cpp, mips-subset). Used
+   *  adapter doesn't expose disassembly at all (cpp). Used
    *  by the foreign-code zone widget to show what the kernel exception
    *  handler / startup trap is doing when execution leaves user code.
    */

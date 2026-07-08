@@ -21,7 +21,7 @@ const adapter = useActiveAdapter()
 
 /** Per-cell info for each of the bytesPerRow slots in the row. All reads
  *  go through the adapter contract so this works for any backend (cpp,
- *  mips-subset, JsSpim, future). */
+ *  JsSpim, future). */
 const cells = computed(() => {
   void adapter.value.version.value
   const q = adapter.value.query
@@ -51,7 +51,7 @@ const cells = computed(() => {
 })
 
 /** Address label width auto-adjusts: 4 hex digits for 16-bit address spaces
- *  (cpp/mips-subset), 8 digits for 32-bit (SPIM). */
+ *  (cpp), 8 digits for 32-bit (SPIM). */
 const addrLabel = computed(() => {
   const padded = props.rowStart > 0xFFFF ? 8 : 4
   return `0x${props.rowStart.toString(16).padStart(padded, '0')}`

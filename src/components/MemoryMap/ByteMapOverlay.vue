@@ -91,7 +91,7 @@ function kindFor(base: number, size: number): { kind: HighlightKind, boost: bool
 /**
  * True when `addr` is not covered by a live (non-dead) allocation. Adapters
  * without an allocation model (SPIM: `state.allocations` is permanently
- * empty) report every address as loose; cpp/mips-subset report it only for
+ * empty) report every address as loose; cpp reports it only for
  * addresses outside any current allocation (e.g. an uninitialized byte).
  */
 function isLooseByte(addr: number): boolean {
@@ -132,7 +132,7 @@ const shapes = computed<OverlayShape[]>(() => {
   // allocation model at all (SPIM) never draw a changed/selected highlight
   // even though `props.changed` / `props.selectedAddress` are populated
   // correctly from the adapter's event stream. The same gap shows up for
-  // cpp/mips-subset bytes that sit outside any live allocation (e.g. an
+  // cpp bytes that sit outside any live allocation (e.g. an
   // uninitialized byte). Cover both by synthesizing per-byte shapes for
   // in-region addresses `isLooseByte` reports as uncovered. Only 'changed'
   // and 'selected' apply here — lhs/rhs/hover/pointer-* are allocation-

@@ -32,7 +32,7 @@ const adapter = useActiveAdapter()
 
 // ---- Layout constants ----
 // Address label is w-18 (72px) — sized to fit 0x12345678 for 32-bit
-// address spaces (SPIM); 16-bit cpp/mips-subset addresses leave extra
+// address spaces (SPIM); 16-bit cpp addresses leave extra
 // padding on the left.
 const ADDRESS_LABEL_WIDTH = 72
 const BYTE_CELL_WIDTH = 32
@@ -151,7 +151,7 @@ watch(
 onMounted(() => {
   if (props.region.id !== 'stack' || props.region.base !== 0)
     return
-  // Only the "stack region rooted at 0" case (cpp + mips-subset) wants this
+  // Only the "stack region rooted at 0" case (cpp) wants this
   // hack; SPIM's stack has a meaningful base anchored to $sp already.
   const tryScroll = (frames: number) => {
     if (initialScrolled)

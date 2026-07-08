@@ -8,7 +8,7 @@ defineEmits<{
 
 const adapter = useActiveAdapter()
 
-/** Stdout from the active adapter. cpp/mips-subset return '' so the
+/** Stdout from the active adapter. cpp returns '' so the
  *  terminal stays empty for them; the user can still see the panel
  *  exists. */
 const stdout = computed(() => adapter.value.state.stdout)

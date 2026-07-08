@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-export type Language = 'cpp' | 'mips' | 'mips-spim'
+export type Language = 'cpp' | 'mips'
 
 const props = defineProps<{ modelValue: Language }>()
 const emit = defineEmits<{ 'update:modelValue': [value: Language] }>()
@@ -20,9 +20,6 @@ const value = computed({
     </option>
     <option value="mips">
       MIPS
-    </option>
-    <option value="mips-spim">
-      MIPS (SPIM)
     </option>
   </select>
 </template>

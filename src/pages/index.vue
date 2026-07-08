@@ -19,10 +19,8 @@ import MonacoEditor from '~/components/MonacoEditor.vue'
 import Terminal from '~/components/Terminal.vue'
 import { useCppAdapter } from '~/composables/adapters/cpp'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
-import { useMipsSubsetAdapter } from '~/composables/adapters/mips-subset'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
 import { layoutToType } from '~/composables/interpreter/layout'
-import { useMipsInterpreter } from '~/composables/mips'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { provideInterpreterContext } from '~/composables/useInterpreterContext'
@@ -58,8 +56,12 @@ const selectedMipsTemplate = useLocalStorage('selected-mips-template', 'sum-1-to
 
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
-/** Both MIPS variants share the same `.s` template pool. */
-const isMipsLike = computed(() => language.value === 'mips' || language.value === 'mips-spim')
+// Legacy migration: 'mips-spim' merged into 'mips' when the hand-written
+// subset engine was removed (SPIM is now the only MIPS engine).
+if ((language.value as string) === 'mips-spim')
+  language.value = 'mips'
+
+const isMipsLike = computed(() => language.value === 'mips')
 const visibleTemplateNames = computed(() => isMipsLike.value ? mipsTemplateNames : cppTemplateNames)
 const selectedTemplateName = computed({
   get: () => isMipsLike.value ? selectedMipsTemplate.value : selectedCppTemplate.value,
@@ -71,7 +73,7 @@ const selectedTemplateName = computed({
 })
 
 function templateSourceFor(lang: AppLanguage, name: string): string {
-  if (lang === 'mips' || lang === 'mips-spim')
+  if (lang === 'mips')
     return mipsTemplates[name] ?? ''
   return templates[name] ?? ''
 }
@@ -101,7 +103,9 @@ Parser.init().then(() => Language.load('tree-sitter-cpp.wasm')).then((language) 
 })
 
 const tree = computed(() => {
-  if (!parser.value)
+  // Tree-sitter is a cpp-only concern; MIPS has no syntax tree (SPIM drives
+  // line highlighting from disassembly annotations instead).
+  if (language.value !== 'cpp' || !parser.value)
     return undefined
   const result = parser.value.parse(code.value)
   return result ? markRaw(result) : undefined
@@ -112,18 +116,10 @@ const tree = computed(() => {
 const cppInterp = useCppInterpreter(tree)
 const { setEndianness: cppSetEndianness, context, isActive } = cppInterp
 
-const mips = useMipsInterpreter(code)
-
-function active() {
-  return language.value === 'mips' ? mips : cppInterp
-}
-
 function setEndianness(e: 'le' | 'be') {
-  if (language.value === 'mips')
-    mips.memory.setEndianness(e)
-  else if (language.value === 'cpp')
+  // SPIM is fixed little-endian; only cpp exposes an endianness toggle.
+  if (language.value === 'cpp')
     cppSetEndianness(e)
-  // mips-spim: SPIM is fixed little-endian; no-op.
 }
 
 provideInterpreterContext(context, setEndianness)
@@ -138,14 +134,9 @@ provideInterpreterContext(context, setEndianness)
 // Pass the existing interpreter instances so the adapter wraps the same
 // state the step button advances (not a separate copy).
 const cppAdapter = useCppAdapter(cppInterp)
-const mipsAdapter = useMipsSubsetAdapter(mips)
 const jsspimAdapter = useJsSpimAdapter(code)
 function pickAdapter(lang: AppLanguage): AdapterHandle {
-  if (lang === 'mips')
-    return mipsAdapter
-  if (lang === 'mips-spim')
-    return jsspimAdapter
-  return cppAdapter
+  return lang === 'mips' ? jsspimAdapter : cppAdapter
 }
 const activeAdapter = shallowRef<AdapterHandle>(pickAdapter(language.value))
 watch(language, (lang) => {
@@ -154,23 +145,17 @@ watch(language, (lang) => {
 provideAdapterRegistry(activeAdapter)
 
 /** True when the active language has live execution (not halted / pre-init).
- *  For cpp/mips-subset this falls through to the underlying composable's
- *  isActive ref; for mips-spim there's no composable, so we read adapter
- *  state directly. */
+ *  SPIM has no underlying composable, so we read adapter state directly; cpp
+ *  falls through to the interpreter's isActive ref. */
 function activeIsActive(): boolean {
-  if (language.value === 'mips-spim')
-    return !jsspimAdapter.state.halted
-  return active().isActive.value
+  return language.value === 'mips' ? !jsspimAdapter.state.halted : cppInterp.isActive.value
 }
 
-/** Header PC for the byte-view register column. mips-subset stores PC as an
- *  instruction index in `ctx.pc`; mips-spim exposes it as a real $pc
- *  register. cpp has no PC concept. */
+/** Header PC for the byte-view register column. SPIM exposes it as a real
+ *  $pc register; cpp has no PC concept. (Task 5 deletes headerPc entirely.) */
 const headerPc = computed<number | undefined>(() => {
   void activeAdapter.value.version.value
-  if (language.value === 'mips')
-    return mips.context.pc
-  if (language.value === 'mips-spim') {
+  if (language.value === 'mips') {
     try {
       return jsspimAdapter.query.readRegister('$pc') >>> 0
     }
@@ -181,13 +166,11 @@ const headerPc = computed<number | undefined>(() => {
   return undefined
 })
 
-/** Reset execution state. Routed through the adapter for mips-spim where
- *  there's no underlying composable to call. */
+/** Reset execution state through the active adapter. cppAdapter.reset()
+ *  resets the underlying interpreter (calls cpp.reset()) and jsspimAdapter
+ *  re-assembles, so a single adapter-level call covers both engines. */
 function activeReset(): void {
-  if (language.value === 'mips-spim')
-    jsspimAdapter.reset()
-  else
-    active().reset()
+  activeAdapter.value.reset()
 }
 
 /** Terminal pane visibility. Hidden by default; auto-opens on first
@@ -205,13 +188,13 @@ watch(
 
 const previousSnapshot = shallowRef<MemorySnapshot | null>(null)
 const memoryDiff = useMemoryDiff(
-  () => (language.value === 'mips' ? mips.memory : context.memory).space,
+  () => context.memory.space,
   previousSnapshot,
 ) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
   // SPIM writes come from the adapter's event stream; the snapshot-diff
-  // machinery below only tracks the cpp/mips-subset arena.
-  if (language.value === 'mips-spim') {
+  // machinery below only tracks the cpp arena.
+  if (language.value === 'mips') {
     // eslint-disable-next-line ts/no-unused-expressions
     activeAdapter.value.version.value
     return lastStepWrittenBytes(activeAdapter.value.recentEvents.value)
@@ -291,13 +274,6 @@ watch(() => context.currentNode, (node) => {
   editorRef.value?.highlightCurrentNode(node)
 })
 
-// MIPS line highlight (no tree-sitter — just the raw source line from the executor).
-watch(() => mips.context.currentLine, (line) => {
-  if (language.value !== 'mips' || !line || !mips.isActive.value)
-    return
-  editorRef.value?.highlightCurrentLine(line)
-})
-
 // JsSpim line highlight — and foreign-code zone widget when execution
 // leaves user code (kernel exception handler, startup trap handler).
 //
@@ -311,11 +287,11 @@ watch(() => mips.context.currentLine, (line) => {
 // the startup trap handler (runs before any user instruction).
 let lastUserLine = 0
 watch(
-  () => language.value === 'mips-spim'
+  () => language.value === 'mips'
     ? [activeAdapter.value.state.currentLocation?.line, activeAdapter.value.version.value] as const
     : undefined,
   (val) => {
-    if (!val || language.value !== 'mips-spim')
+    if (!val || language.value !== 'mips')
       return
     const [line] = val
     const userLineCount = code.value.split('\n').length
@@ -435,37 +411,29 @@ if (import.meta.env.DEV) {
   ;(window as unknown as { __mipsViz: unknown }).__mipsViz = {
     templates: mipsTemplateNames,
     isRunning: () => running.value,
-    isActive: () => mips.isActive.value,
+    isActive: () => !jsspimAdapter.state.halted,
     snapshot() {
       // eslint-disable-next-line ts/no-unused-expressions
-      mips.context.memoryVersion // read for reactive stability
-      const names = mips.memory.space.registerNames ?? []
+      jsspimAdapter.version.value
+      const hex = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}`
       const registers: Record<string, string> = {}
-      for (const name of names) {
-        const v = mips.memory.readRegister(name)
-        registers[name] = `0x${(v >>> 0).toString(16).padStart(8, '0')}`
+      for (const name of jsspimAdapter.state.registerNames)
+        registers[name] = hex(jsspimAdapter.query.readRegister(name))
+      // Non-zero bytes in the pre-declared .data window (0x10010000 +4KB):
+      // captures every user-visible store while ignoring argv/env scatter.
+      const data: Record<string, string> = {}
+      for (let a = 0x10010000; a < 0x10010000 + 4096; a++) {
+        const b = jsspimAdapter.query.readByte(a)
+        if (b)
+          data[`0x${a.toString(16)}`] = b.toString(16).padStart(2, '0')
       }
-      // Hex dump of bytes 0..highest_nonzero, space-separated. Captures
-      // every sw destination so memory-touching templates leave a visible
-      // diff, while templates that never store stay an empty string.
-      const buf = mips.memory.space.buffer
-      let highest = -1
-      for (let i = buf.length - 1; i >= 0; i--) {
-        if (buf[i] !== 0) {
-          highest = i
-          break
-        }
-      }
-      const memoryBytes: string[] = []
-      for (let i = 0; i <= highest; i++)
-        memoryBytes.push(buf[i].toString(16).padStart(2, '0'))
       return {
-        halted: mips.context.halted,
-        pc: mips.context.pc,
-        pausedAtLine: mips.context.currentLine ?? null,
-        stdout: mips.context.stdout,
+        halted: jsspimAdapter.state.halted,
+        pc: hex(jsspimAdapter.query.readRegister('$pc')),
+        pausedAtLine: jsspimAdapter.state.currentLocation?.line ?? null,
+        stdout: jsspimAdapter.state.stdout,
         registers,
-        memory: memoryBytes.join(' '),
+        data,
       }
     },
   }
@@ -483,7 +451,6 @@ watch(selectedCppTemplate, (name) => {
 })
 
 watch(selectedMipsTemplate, (name) => {
-  // Both MIPS variants (subset + spim) share this template list.
   if (!isMipsLike.value)
     return
   pause()
@@ -609,7 +576,10 @@ function handlePause() {
 
 function runStep() {
   try {
-    previousSnapshot.value = snapshotSpace((language.value === 'mips' ? mips.memory : context.memory).space)
+    // Only the cpp arena is snapshot-diffed; MIPS change tracking rides the
+    // adapter's write-event stream (see changedAddresses).
+    if (language.value === 'cpp')
+      previousSnapshot.value = snapshotSpace(context.memory.space)
     // Drive execution through the adapter so its event log (recentEvents) is
     // populated for downstream consumers (e.g. useStepHighlights). The
     // adapter wraps the underlying composable's step, so legacy state stays
@@ -788,6 +758,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
         <MemoryMap
           :changed-addresses="changedAddresses"
           :selected-address="selectedAddress"
+          :selected-byte-address="selectedByteAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
           :pc="headerPc"

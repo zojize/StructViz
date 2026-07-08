@@ -34,7 +34,7 @@ const halted = computed(() => adapter.value.state.halted)
 
 /** Memory regions drive the byte view layout: one column per region. The
  *  hardcoded stack/heap split is gone — adapters now declare their own
- *  shape. cpp + mips-subset declare two regions to preserve the
+ *  shape. cpp declares two regions to preserve the
  *  pre-region UI; JsSpim declares data + stack windows plus auto-detected
  *  non-zero clusters.
  *

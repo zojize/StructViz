@@ -38,9 +38,6 @@ export interface MemoryManager {
    *  stay semantically consistent; subsequent reads/writes use the new order.
    */
   setEndianness: (e: 'le' | 'be') => void
-  initRegisters: (names: readonly string[]) => void
-  readRegister: (name: string) => number
-  writeRegister: (name: string, value: number) => void
   /**
    * Mark a byte range as written. Used for the byte view's "alive but
    * untyped" styling — distinct from allocation membership. Languages that
@@ -543,39 +540,6 @@ export function createAddressSpace(): MemoryManager {
     }
   }
 
-  let registerNameIndex: Map<string, number> | undefined
-
-  function initRegisters(names: readonly string[]) {
-    const buf = new Uint8Array(names.length * 4)
-    const v = new DataView(buf.buffer)
-    space.registerBuffer = buf
-    space.registerView = v
-    space.registerNames = names
-    registerNameIndex = new Map(names.map((n, i) => [n, i]))
-    bumpVersion()
-  }
-
-  function readRegister(name: string): number {
-    if (!space.registerView || !registerNameIndex)
-      throw new Error('Registers not initialized')
-    const idx = registerNameIndex.get(name)
-    if (idx === undefined)
-      throw new Error(`Unknown register: ${name}`)
-    return space.registerView.getInt32(idx * 4, littleEndian)
-  }
-
-  function writeRegister(name: string, value: number) {
-    if (!space.registerView || !registerNameIndex)
-      throw new Error('Registers not initialized')
-    if (name === '$zero')
-      return // hardware-wired zero — writes silently ignored
-    const idx = registerNameIndex.get(name)
-    if (idx === undefined)
-      throw new Error(`Unknown register: ${name}`)
-    space.registerView.setInt32(idx * 4, value | 0, littleEndian)
-    bumpVersion()
-  }
-
   function reset() {
     buffer.fill(0)
     bytesWritten.fill(0)
@@ -610,9 +574,6 @@ export function createAddressSpace(): MemoryManager {
     describeByte,
     getEndianness,
     setEndianness,
-    initRegisters,
-    readRegister,
-    writeRegister,
     markBytesWritten,
     reset,
   }

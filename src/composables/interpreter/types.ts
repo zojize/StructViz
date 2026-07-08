@@ -60,14 +60,6 @@ export interface AddressSpace {
    * in the byte view. Cleared by reset().
    */
   bytesWritten: Uint8Array
-  /**
-   * Optional register sub-state. Initialized only by languages that declare
-   * register ops (e.g. MIPS). C/C++ leaves this undefined.
-   */
-  registerBuffer?: Uint8Array
-  registerView?: DataView
-  /** Ordered list of register names; index = byte offset / 4 */
-  registerNames?: readonly string[]
 }
 
 export interface EnvEntry {
