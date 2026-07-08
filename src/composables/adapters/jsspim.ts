@@ -14,7 +14,7 @@ import type {
   WriteEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { diffRegisterWrites, filterSpimOutput, parseRegisterOperands } from './jsspim-helpers'
+import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterOperands } from './jsspim-helpers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
@@ -238,6 +238,25 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
    */
   let initialSp = 0
   /**
+   * Copies of the wasm memory views, refreshed once per init/step — all
+   *  reads (readByte, isByteWritten, region scan) hit these instead of
+   *  crossing the wasm boundary per byte.
+   */
+  let cachedData = new Int32Array(0)
+  let cachedStack = new Int32Array(0)
+  /**
+   * Exact per-byte runtime write tracking. Seeded at assemble time with
+   *  the program's non-zero .data bytes (initialized data counts as
+   *  written; untouched zeros show as uninitialized).
+   */
+  let writtenBytes = new Set<number>()
+  /**
+   * Memoized memoryRegions scan — the auto-detect walk is O(data size);
+   *  cache it per version so repeated renders within a step don't rescan.
+   */
+  let cachedRegions: MemoryRegionView[] | null = null
+  let cachedRegionsVersion = -1
+  /**
    * True from init() until the wasm module finishes loading and assembling.
    *  step() must NOT report done:true while loading — that would pause the
    *  host's Run loop on the very first tick, before any code has run.
@@ -309,6 +328,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     get memoryRegions() {
       // eslint-disable-next-line ts/no-unused-expressions
       version.value
+      if (cachedRegionsVersion === version.value && cachedRegions)
+        return cachedRegions
       const m = moduleRef.value
       if (!m)
         return []
@@ -332,7 +353,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       // single region; pad each region's start by AUTO_PAD_BEFORE bytes
       // for context. Skip the pre-declared range so it isn't reported
       // twice.
-      const data = m.getUserData()
+      const data = cachedData
       const wPerChunk = CHUNK_SIZE / 4
       // First non-zero offset of the current run — preserves the original
       // origin label even after the run extends to absorb later clusters.
@@ -402,6 +423,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         })
       }
 
+      cachedRegions = regions
+      cachedRegionsVersion = version.value
       return regions
     },
     get registerNames() { return GENERAL_REG_NAMES as unknown as readonly string[] },
@@ -466,6 +489,29 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     return { map, list }
   }
 
+  /**
+   * Refresh cached memory copies. When diffing (every step after the
+   *  first), differing byte runs become byte WriteEvents + writtenBytes
+   *  entries. Must run BEFORE the step event is emitted.
+   */
+  function refreshMemoryCache(m: JsSpimModule, emitWrites: boolean): void {
+    const nextData = m.getUserData().slice()
+    const nextStack = m.getStack().slice()
+    if (emitWrites) {
+      const runs = [
+        ...diffWindowBytes(cachedData, DATA_SEG_START, nextData, DATA_SEG_START),
+        ...diffWindowBytes(cachedStack, STACK_TOP - cachedStack.length * 4, nextStack, STACK_TOP - nextStack.length * 4),
+      ]
+      for (const run of runs) {
+        for (let a = run.address; a < run.address + run.length; a++)
+          writtenBytes.add(a)
+        emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address: run.address, length: run.length } } satisfies WriteEvent)
+      }
+    }
+    cachedData = nextData
+    cachedStack = nextStack
+  }
+
   function writeSourceAndAssemble(m: JsSpimModule): void {
     const fs = window.FS
     if (!fs)
@@ -481,6 +527,22 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     pcToDisasm = idx.map
     disasmList = idx.list
     initialSp = m.getGeneralRegVals()[29]
+    // Seed the memory cache and per-byte write tracking from the freshly
+    // assembled image. refreshMemoryCache(m, false) populates cachedData /
+    // cachedStack without emitting writes; then the program's non-zero
+    // .data bytes seed writtenBytes so initialized data reads as "written"
+    // while untouched zeros stay uninitialized. Runs on both init and reset.
+    refreshMemoryCache(m, false)
+    writtenBytes = new Set<number>()
+    for (let i = 0; i < cachedData.length; i++) {
+      const word = cachedData[i]
+      if (word === 0)
+        continue
+      for (let b = 0; b < 4; b++) {
+        if ((word >>> (b * 8)) & 0xFF)
+          writtenBytes.add(DATA_SEG_START + i * 4 + b)
+      }
+    }
   }
 
   function init(): void {
@@ -577,6 +639,10 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     }
     for (const name of writes)
       emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } } satisfies WriteEvent)
+    // Memory: diff the cached data/stack views against this step's snapshot,
+    // emitting byte WriteEvents + updating writtenBytes. Must run before the
+    // version bump / step event so all per-step events precede the step.
+    refreshMemoryCache(m, true)
     version.value++
     emit({
       seq: nextSeq++,
@@ -657,47 +723,26 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     query: {
       readByte(addr) {
         // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
-        // from 0x80000000. Read the int32 array returned by Module's getters
-        // and pick the right byte (little-endian, which SPIM is by default).
-        const m = moduleRef.value
-        if (!m)
+        // from 0x80000000. Read from the cached int32 views (refreshed once
+        // per step) and pick the right byte (little-endian, SPIM's default).
+        if (!moduleRef.value)
           return null
-        if (addr >= DATA_SEG_START) {
-          const data = m.getUserData()
+        if (addr >= DATA_SEG_START && addr < DATA_SEG_START + cachedData.length * 4) {
           const wordIdx = (addr - DATA_SEG_START) >> 2
-          if (wordIdx < 0 || wordIdx >= data.length)
-            return null
-          return (data[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+          return (cachedData[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
         }
-        const stack = m.getStack()
-        const stackBaseAddr = STACK_TOP - stack.length * 4
-        if (addr >= stackBaseAddr && addr < STACK_TOP) {
-          const wordIdx = stack.length - ((STACK_TOP - (addr & ~3)) >> 2)
-          if (wordIdx < 0 || wordIdx >= stack.length)
-            return null
-          return (stack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+        const stackBase = STACK_TOP - cachedStack.length * 4
+        if (addr >= stackBase && addr < STACK_TOP) {
+          const wordIdx = (addr - stackBase) >> 2
+          return (cachedStack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
         }
         return null
       },
       isByteWritten(addr) {
-        // SPIM doesn't track per-byte write status. Treat any address whose
-        // backing word is non-zero as "written" — close enough for a hex
-        // dump's "this row has content" highlighting.
-        const m = moduleRef.value
-        if (!m)
-          return false
-        if (addr >= DATA_SEG_START) {
-          const data = m.getUserData()
-          const wordIdx = (addr - DATA_SEG_START) >> 2
-          return wordIdx >= 0 && wordIdx < data.length && data[wordIdx] !== 0
-        }
-        const stack = m.getStack()
-        const stackBaseAddr = STACK_TOP - stack.length * 4
-        if (addr >= stackBaseAddr && addr < STACK_TOP) {
-          const wordIdx = stack.length - ((STACK_TOP - (addr & ~3)) >> 2)
-          return wordIdx >= 0 && wordIdx < stack.length && stack[wordIdx] !== 0
-        }
-        return false
+        // Exact per-byte write status: writtenBytes is seeded from the
+        // assembled .data image and grown by the per-step diff in
+        // refreshMemoryCache, so a stored zero still reads as "written".
+        return writtenBytes.has(addr)
       },
       findAllocation() { return null },
       describeByte() { return null },

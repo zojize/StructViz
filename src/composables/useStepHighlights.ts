@@ -1,3 +1,4 @@
+import type { AdapterEvent } from '~/composables/adapters/types'
 import { computed } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 
@@ -40,4 +41,26 @@ export function useStepHighlights() {
   })
 
   return { lastStepRegisters }
+}
+
+/**
+ * Byte addresses written during the most recent completed step. Pure —
+ * index.vue calls this directly on the active adapter's event log (it
+ * can't inject the registry it provides itself); useStepHighlights-style
+ * consumers may wrap it in a computed.
+ */
+export function lastStepWrittenBytes(events: readonly AdapterEvent[]): Set<number> {
+  const bytes = new Set<number>()
+  let i = events.length - 1
+  while (i >= 0 && events[i].kind !== 'step') i--
+  for (let j = i - 1; j >= 0; j--) {
+    const e = events[j]
+    if (e.kind === 'step')
+      break
+    if (e.kind === 'write' && e.target.kind === 'byte') {
+      for (let a = e.target.address; a < e.target.address + e.target.length; a++)
+        bytes.add(a)
+    }
+  }
+  return bytes
 }

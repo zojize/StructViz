@@ -1,6 +1,6 @@
 // test/adapters/jsspim-helpers.test.ts
 import { describe, expect, it } from 'vitest'
-import { diffRegisterWrites, filterSpimOutput, parseRegisterOperands } from '~/composables/adapters/jsspim-helpers'
+import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterOperands } from '~/composables/adapters/jsspim-helpers'
 
 describe('filterSpimOutput', () => {
   it('passes repeated ordinary program output through every time', () => {
@@ -75,5 +75,40 @@ describe('parseRegisterOperands', () => {
   it('dedupes repeated operands', () => {
     const line = '[0x00400030] 0x012a4020  add $8, $8, $8 ; 9: add $t0, $t0, $t0'
     expect(parseRegisterOperands(line, NAMES)).toEqual(['$t0'])
+  })
+})
+
+describe('diffWindowBytes', () => {
+  const BASE = 0x10010000
+  it('reports the changed byte of a stored word', () => {
+    const prev = new Int32Array([0, 0])
+    const next = new Int32Array([0, 0x0000000A])
+    expect(diffWindowBytes(prev, BASE, next, BASE)).toEqual([{ address: BASE + 4, length: 1 }])
+  })
+  it('reports only the changed bytes within a word', () => {
+    const prev = new Int32Array([0x00FF0000])
+    const next = new Int32Array([0x00AA0000])
+    expect(diffWindowBytes(prev, BASE, next, BASE)).toEqual([{ address: BASE + 2, length: 1 }])
+  })
+  it('coalesces adjacent changed bytes across word boundaries', () => {
+    const prev = new Int32Array([0, 0])
+    const next = new Int32Array([0xFF000000 | 0, 0x000000FF])
+    expect(diffWindowBytes(prev, BASE, next, BASE)).toEqual([{ address: BASE + 3, length: 2 }])
+  })
+  it('splits non-adjacent changes into separate runs', () => {
+    const prev = new Int32Array([0, 0, 0])
+    const next = new Int32Array([0x000000FF, 0, 0x000000FF])
+    expect(diffWindowBytes(prev, BASE, next, BASE)).toEqual([
+      { address: BASE, length: 1 },
+      { address: BASE + 8, length: 1 },
+    ])
+  })
+  it('treats words newly visible in a grown stack window as diffed against 0', () => {
+    // stack windows end at the same top; next is one word deeper
+    const top = 0x80000000
+    const prev = new Int32Array([0x11111111])
+    const next = new Int32Array([0x000000AA, 0x11111111])
+    const runs = diffWindowBytes(prev, top - 4, next, top - 8)
+    expect(runs).toEqual([{ address: top - 8, length: 1 }])
   })
 })

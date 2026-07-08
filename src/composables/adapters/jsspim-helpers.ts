@@ -76,3 +76,47 @@ export function parseRegisterOperands(disasmLine: string, names: readonly string
   }
   return out
 }
+
+interface ByteRun { address: number, length: number }
+
+/**
+ * Byte-granular diff between two little-endian int32 windows that may
+ * start at different base addresses (SPIM's stack window grows downward
+ * as $sp moves). Bytes with no counterpart in `prev` compare against 0.
+ * Returns contiguous runs of differing bytes, ascending by address.
+ */
+export function diffWindowBytes(
+  prev: Int32Array,
+  prevBase: number,
+  next: Int32Array,
+  nextBase: number,
+): ByteRun[] {
+  const runs: ByteRun[] = []
+  let runStart = -1
+  let runEnd = -1
+  const flush = () => {
+    if (runStart >= 0)
+      runs.push({ address: runStart, length: runEnd - runStart })
+    runStart = runEnd = -1
+  }
+  for (let i = 0; i < next.length; i++) {
+    const wordAddr = nextBase + i * 4
+    const pIdx = (wordAddr - prevBase) >> 2
+    const prevWord = pIdx >= 0 && pIdx < prev.length ? prev[pIdx] : 0
+    const nextWord = next[i]
+    if (prevWord === nextWord)
+      continue
+    for (let b = 0; b < 4; b++) {
+      if (((prevWord >>> (b * 8) ^ nextWord >>> (b * 8)) & 0xFF) === 0)
+        continue
+      const addr = wordAddr + b
+      if (runStart >= 0 && addr !== runEnd)
+        flush()
+      if (runStart < 0)
+        runStart = addr
+      runEnd = addr + 1
+    }
+  }
+  flush()
+  return runs
+}

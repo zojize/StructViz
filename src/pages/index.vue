@@ -29,6 +29,7 @@ import { provideInterpreterContext } from '~/composables/useInterpreterContext'
 import { snapshotSpace, useMemoryDiff } from '~/composables/useMemoryDiff'
 import { usePointerGraph } from '~/composables/usePointerGraph'
 import { useStatementAddresses } from '~/composables/useStatementAddresses'
+import { lastStepWrittenBytes } from '~/composables/useStepHighlights'
 import 'splitpanes/dist/splitpanes.css'
 
 useHead({
@@ -208,6 +209,13 @@ const memoryDiff = useMemoryDiff(
   previousSnapshot,
 ) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
+  // SPIM writes come from the adapter's event stream; the snapshot-diff
+  // machinery below only tracks the cpp/mips-subset arena.
+  if (language.value === 'mips-spim') {
+    // eslint-disable-next-line ts/no-unused-expressions
+    activeAdapter.value.version.value
+    return lastStepWrittenBytes(activeAdapter.value.recentEvents.value)
+  }
   const set = new Set<number>()
   for (const { start, end } of memoryDiff.value.changedRanges) {
     for (let i = start; i < end; i++)
