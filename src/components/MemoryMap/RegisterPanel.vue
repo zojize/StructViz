@@ -1,11 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
 
 const emit = defineEmits<{ jumpTo: [address: number] }>()
 const adapter = useActiveAdapter()
+const hover = useHoverHighlight()
 const { lastStepRegisters } = useStepHighlights()
+
+/** Hovering a jumpable row draws an arrow from its hex value to the byte
+ *  cell it addresses. `source === target` — the register file isn't part
+ *  of the address space, so the register's value is both the arrow's
+ *  identity and its destination; the overlay resolves the tail via this
+ *  row's `data-pointer-source` stamp before falling back to the byte cell.
+ *  No setHover here: the arrow is the affordance, cross-view cell
+ *  highlighting stays out of it. */
+function onRowEnter(r: Row) {
+  if (r.jumpTarget !== null)
+    hover.setPointerArrow({ source: r.jumpTarget, sourceSize: 4, target: r.jumpTarget })
+}
+function onRowLeave(r: Row) {
+  if (r.jumpTarget !== null)
+    hover.setPointerArrow(null)
+}
 
 interface Row {
   name: string
@@ -117,11 +135,20 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
               r.jumpTarget !== null ? 'cursor-pointer' : '',
             ]"
             @click="r.jumpTarget !== null && emit('jumpTo', r.jumpTarget)"
+            @pointerenter="onRowEnter(r)"
+            @pointerleave="onRowLeave(r)"
           >
             <td class="py-0.5 pr-3" :title="r.purpose">
               {{ r.name }}
             </td>
-            <td class="py-0.5 pr-3">
+            <!-- Jumpable rows stamp their hex value as the arrow's tail
+                 anchor; left edge, so the arrow leaves toward the memory
+                 columns sitting left of the register pane. -->
+            <td
+              class="py-0.5 pr-3"
+              :data-pointer-source="r.jumpTarget"
+              :data-anchor-edge="r.jumpTarget !== null ? 'left' : undefined"
+            >
               <span
                 v-if="r.jumpTarget !== null"
                 class="underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
