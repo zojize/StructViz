@@ -10,11 +10,11 @@
  * stderr and repeats them per instruction). Only lines matching this are
  * deduplicated; ordinary program output must never be swallowed.
  */
-export const SPIM_NOISE_RE = /exception occurred|bad address|unaligned address|address out of range|ignored/i
+export const SPIM_NOISE_RE = /^\s*(?:exception occurred at pc=0x|bad address in (?:data|stack|text)|unaligned address|memory address out of (?:bounds|range)|exception \d+\s*\[)/i
 
 /**
  * Filter one print/printErr payload into displayable lines.
- * - Drops HTML link noise and "Execution finished" banners.
+ * - Drops HTML link noise, "Execution finished" banners, and blank lines.
  * - Dedupes noise lines (matching SPIM_NOISE_RE) via `seenNoise`, mutated
  *   in place — the caller owns the set's lifetime (cleared on init/reset).
  * - Everything else passes through, preserving original indentation.

@@ -22,6 +22,19 @@ describe('filterSpimOutput', () => {
     expect(filterSpimOutput('Bad address in data/stack read: 0x00000064', seen)).toHaveLength(0)
   })
 
+  it('passes repeated user output containing "ignored" mid-sentence through every time', () => {
+    const seen = new Set<string>()
+    expect(filterSpimOutput('request ignored', seen)).toEqual(['request ignored'])
+    expect(filterSpimOutput('request ignored', seen)).toEqual(['request ignored'])
+  })
+
+  it('dedupes the "Exception N [...] occurred and ignored" noise shape', () => {
+    const seen = new Set<string>()
+    const noise = 'Exception 7  [Bad data address]  occurred and ignored'
+    expect(filterSpimOutput(noise, seen)).toEqual([noise])
+    expect(filterSpimOutput(noise, seen)).toEqual([])
+  })
+
   it('drops html links, "Execution finished" banners, and blank lines', () => {
     const seen = new Set<string>()
     expect(filterSpimOutput('<a href="x">docs</a>\nExecution finished\n\n  \n', seen)).toEqual([])
