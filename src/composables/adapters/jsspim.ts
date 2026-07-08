@@ -12,6 +12,7 @@ import type {
   StepEvent,
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { filterSpimOutput } from './jsspim-helpers'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
@@ -245,44 +246,24 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
   const pc = ref<number | null>(null)
 
   /**
-   * Lines we've already shown this session, keyed by trimmed text. SPIM
-   *  splits exception messages across stdout and stderr (e.g.
-   *  "Bad address" via stderr, "Exception 7 ... ignored" via stdout) and
-   *  fires both on every offending instruction in a loop, flooding the
-   *  terminal with thousands of identical lines. We collapse repeats
-   *  across both channels — exception-style noise is the same regardless
-   *  of which file descriptor SPIM chose.
+   * Noise lines we've already shown this session, keyed by trimmed text —
+   *  only lines matching SPIM_NOISE_RE are ever added here (see
+   *  filterSpimOutput in jsspim-helpers.ts). SPIM splits exception messages
+   *  across stdout and stderr (e.g. "Bad address" via stderr, "Exception 7
+   *  ... ignored" via stdout) and fires both on every offending instruction
+   *  in a loop, flooding the terminal with thousands of identical lines. We
+   *  collapse repeats across both channels — exception-style noise is the
+   *  same regardless of which file descriptor SPIM chose. Ordinary program
+   *  output is never added here, so a loop that legitimately prints the
+   *  same value twice still shows it every time.
    */
-  const seenLines = new Set<string>()
-
-  /**
-   * Filter SPIM noise + dedupe lines across stdout/stderr. Returns the
-   *  un-trimmed lines that should still be appended (preserves SPIM's
-   *  original indentation in the visible output).
-   */
-  function filterLines(text: string): string[] {
-    const out: string[] = []
-    for (const line of text.split('\n')) {
-      if (/<a\s+href/i.test(line))
-        continue
-      if (/^\s*Execution finished\s*$/i.test(line))
-        continue
-      const trimmed = line.trim()
-      if (!trimmed)
-        continue
-      if (seenLines.has(trimmed))
-        continue
-      seenLines.add(trimmed)
-      out.push(line)
-    }
-    return out
-  }
+  const seenNoise = new Set<string>()
 
   // Wire global sinks to this instance's reactive state. With a single page
   // load we only ever have one JsSpim adapter live at a time.
   activeSinks = {
     print: (text: string) => {
-      const filtered = filterLines(text)
+      const filtered = filterSpimOutput(text, seenNoise)
       if (filtered.length === 0)
         return
       const joined = `${filtered.join('\n')}\n`
@@ -296,7 +277,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       version.value++
     },
     printErr: (text: string) => {
-      const filtered = filterLines(text)
+      const filtered = filterSpimOutput(text, seenNoise)
       if (filtered.length === 0)
         return
       stdout.value += `${filtered.join('\n')}\n`
@@ -504,7 +485,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     eventLog.value = []
     nextSeq = 0
     stdout.value = ''
-    seenLines.clear()
+    seenNoise.clear()
     adapterError.value = null
     halted.value = true
     loading.value = true
@@ -602,7 +583,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     eventLog.value = []
     nextSeq = 0
     stdout.value = ''
-    seenLines.clear()
+    seenNoise.clear()
     adapterError.value = null
     pc.value = null
     // Re-assemble against a freshly-init'd SPIM so registers, memory, $sp,

@@ -1,6 +1,17 @@
+import path from 'node:path'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  // Mirror vite.config.ts's aliases so tests can import source the same way
+  // the app does (`~/composables/...`). vitest.config.ts is a separate file
+  // from vite.config.ts and is NOT merged with it, so this must be kept in
+  // sync by hand.
+  resolve: {
+    alias: {
+      '~/': `${path.resolve(__dirname, 'src')}/`,
+      '@/': `${path.resolve(__dirname)}/`,
+    },
+  },
   test: {
     environment: 'jsdom',
     exclude: ['test/basic.test.ts', 'test/e2e/**', 'node_modules/**'],

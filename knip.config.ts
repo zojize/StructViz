@@ -13,6 +13,7 @@ const config: KnipConfig = {
     'src/composables/interpreter/index.ts', // public API for interpreter
     'src/composables/interpreter/declarations.ts', // used by evaluate.ts
     'src/composables/interpreter/types.ts', // exports used by interpreter modules
+    'src/composables/adapters/jsspim-helpers.ts', // helpers surface grown across tasks; not all exports consumed yet
   ],
   ignoreDependencies: [
     // UnoCSS icon sets used via presetIcons
