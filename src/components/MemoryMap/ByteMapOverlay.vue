@@ -88,6 +88,17 @@ function kindFor(base: number, size: number): { kind: HighlightKind, boost: bool
   return null
 }
 
+/**
+ * True when `addr` is not covered by a live (non-dead) allocation. Adapters
+ * without an allocation model (SPIM: `state.allocations` is permanently
+ * empty) report every address as loose; cpp/mips-subset report it only for
+ * addresses outside any current allocation (e.g. an uninitialized byte).
+ */
+function isLooseByte(addr: number): boolean {
+  const alloc = adapter.value.query.findAllocation(addr)
+  return !alloc || alloc.dead
+}
+
 const shapes = computed<OverlayShape[]>(() => {
   // Reactive dep — mem is markRaw so space.version wouldn't track; use the
   // interpreter's memoryVersion which the whole codebase uses for this.
@@ -115,6 +126,66 @@ const shapes = computed<OverlayShape[]>(() => {
       d: allocationPath(alloc.base, alloc.size, g, inset),
     })
   }
+
+  // ---- Loose byte shapes ----
+  // The allocation loop above is the only shape source, so adapters with no
+  // allocation model at all (SPIM) never draw a changed/selected highlight
+  // even though `props.changed` / `props.selectedAddress` are populated
+  // correctly from the adapter's event stream. The same gap shows up for
+  // cpp/mips-subset bytes that sit outside any live allocation (e.g. an
+  // uninitialized byte). Cover both by synthesizing per-byte shapes for
+  // in-region addresses `isLooseByte` reports as uncovered. Only 'changed'
+  // and 'selected' apply here — lhs/rhs/hover/pointer-* are allocation-
+  // backed C++ statement concepts with no loose-byte equivalent, so we
+  // deliberately don't synthesize shapes for them.
+  const looseChanged: number[] = []
+  for (const addr of props.changed) {
+    if (addr >= props.regionStart && addr < props.regionEnd && isLooseByte(addr))
+      looseChanged.push(addr)
+  }
+  looseChanged.sort((a, b) => a - b)
+
+  const changedInset = SVG_STYLES.changed.strokeWidth / 2
+  let runBase = -1
+  let runLength = 0
+  const flushChangedRun = () => {
+    if (runLength === 0)
+      return
+    out.push({
+      key: `loose-${runBase}-changed`,
+      kind: 'changed',
+      boost: false,
+      d: allocationPath(runBase, runLength, g, changedInset),
+    })
+  }
+  for (const addr of looseChanged) {
+    if (runLength > 0 && addr === runBase + runLength) {
+      runLength++
+      continue
+    }
+    flushChangedRun()
+    runBase = addr
+    runLength = 1
+  }
+  flushChangedRun()
+
+  // Selected wins over changed by drawing a second shape on top when the
+  // selected byte falls inside a changed run, rather than carving it out of
+  // the run — simpler code, and both rendering is acceptable per the spec.
+  if (
+    props.selectedAddress !== null
+    && props.selectedAddress >= props.regionStart
+    && props.selectedAddress < props.regionEnd
+    && isLooseByte(props.selectedAddress)
+  ) {
+    out.push({
+      key: `loose-${props.selectedAddress}-selected`,
+      kind: 'selected',
+      boost: false,
+      d: allocationPath(props.selectedAddress, 1, g, SVG_STYLES.selected.strokeWidth / 2),
+    })
+  }
+
   return out
 })
 </script>
