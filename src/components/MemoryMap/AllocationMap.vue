@@ -380,6 +380,11 @@ watch(hover.fieldAddress, (addr) => {
         <!-- Scrollable body -->
         <div data-overlay-clip-region class="scrollbar-hidden relative min-h-0 flex flex-1 flex-col gap-1.5 overflow-y-auto overscroll-none p-1.5">
           <TransitionGroup name="stack-cell">
+            <!-- pointerenter's setHover is deliberately NOT gated on entry.inScope:
+                 cross-view address highlighting is truthful for any live row (the
+                 address exists regardless of lexical scope), while the EDITOR
+                 variable highlight stays in-scope-only via the bridge's
+                 envStack-derived map. -->
             <div
               v-for="entry in stackEntries"
               :key="entry.address"

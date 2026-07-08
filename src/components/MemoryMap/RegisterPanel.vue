@@ -20,9 +20,11 @@ function onRowEnter(r: Row) {
   if (r.jumpTarget !== null)
     hover.setPointerArrow({ source: r.jumpTarget, sourceSize: 4, target: r.jumpTarget })
 }
-function onRowLeave(r: Row) {
-  if (r.jumpTarget !== null)
-    hover.setPointerArrow(null)
+function onRowLeave() {
+  // Leave must clear unconditionally (unlike enter): jumpTarget may have
+  // changed since pointerenter, so re-reading it here could skip the
+  // clear and leave a stale arrow drawn; a no-op clear is harmless.
+  hover.setPointerArrow(null)
 }
 
 interface Row {
@@ -136,7 +138,7 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
             ]"
             @click="r.jumpTarget !== null && emit('jumpTo', r.jumpTarget)"
             @pointerenter="onRowEnter(r)"
-            @pointerleave="onRowLeave(r)"
+            @pointerleave="onRowLeave()"
           >
             <td class="py-0.5 pr-3" :title="r.purpose">
               {{ r.name }}
