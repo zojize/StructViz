@@ -117,6 +117,10 @@ for (const template of mipsTemplates) {
 
     const snapshot = await runAndSnapshot<MipsSnapshot>(page, '__mipsViz')
     const canonical = `${JSON.stringify(snapshot, null, 2)}\n`
-    expect(canonical).toMatchSnapshot(`${template}.json`)
+    // Prefixed (unlike the cpp loop below) because cpp and MIPS template
+    // names can collide — the array-sum twin is deliberately named the same
+    // in both directories — and the snapshot path template keys purely off
+    // this string, with no language/test-title component to disambiguate.
+    expect(canonical).toMatchSnapshot(`mips-${template}.json`)
   })
 }

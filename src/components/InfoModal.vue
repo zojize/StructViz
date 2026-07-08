@@ -129,6 +129,11 @@ defineEmits<{
                   shows a raw hex dump grouped by region.
                 </li>
                 <li>
+                  The stack view shows the C++ abstract machine (every variable has an
+                  address, as at -O0); real compilers may promote locals to registers —
+                  the MIPS templates show that level directly.
+                </li>
+                <li>
                   Left-border color on allocation cards marks the current statement:
                   <b class="text-blue-500">blue</b> = write target,
                   <b class="text-green-500">green</b> = read source,

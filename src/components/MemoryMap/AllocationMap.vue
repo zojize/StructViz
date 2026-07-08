@@ -370,7 +370,10 @@ watch(hover.fieldAddress, (addr) => {
       <Pane :size="50" :min-size="15" data-testid="stack-column" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
         <!-- Sticky header -->
         <div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
-          <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">Stack</span>
+          <span
+            class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400"
+            title="Abstract-machine view: every local has an address, like -O0 or a debugger. Optimizing compilers may keep these values in registers — open a MIPS template to see that level."
+          >Stack</span>
           <span class="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
             {{ stackAllocCount }} {{ stackAllocCount === 1 ? 'allocation' : 'allocations' }}
           </span>

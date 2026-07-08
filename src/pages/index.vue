@@ -495,6 +495,29 @@ function selectTemplate(name: string) {
   templatePickerOpen.value = false
 }
 
+// ---- Template twin (cross-level jump) ----
+
+/** Templates existing at two abstraction levels. Key: `${lang}:${name}`. */
+const TEMPLATE_TWINS: Record<string, { lang: AppLanguage, name: string }> = {
+  'cpp:array-sum': { lang: 'mips', name: 'array-sum' },
+  'mips:array-sum': { lang: 'cpp', name: 'array-sum' },
+}
+const templateTwin = computed(() => TEMPLATE_TWINS[`${language.value}:${selectedTemplateName.value}`])
+
+/** Jump to the same algorithm at the other abstraction level. Set the
+ *  target language's template selection FIRST so the language watcher
+ *  loads the twin's source when it fires. */
+function gotoTwin() {
+  const twin = templateTwin.value
+  if (!twin)
+    return
+  if (twin.lang === 'mips')
+    selectedMipsTemplate.value = twin.name
+  else
+    selectedCppTemplate.value = twin.name
+  language.value = twin.lang
+}
+
 // ---- Info modal ----
 
 const infoOpen = shallowRef(false)
@@ -703,6 +726,18 @@ const editorTarget = computed<HTMLElement | null>(() => {
           <div class="i-carbon-information h-3.5 w-3.5" />
         </button>
         <LanguageSwitcher v-model="language" />
+        <button
+          v-if="templateTwin"
+          data-testid="btn-template-twin"
+          class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-xs text-gray-600 font-medium transition-colors dark:bg-white/5 dark:text-gray-400 hover:text-vitesse"
+          :title="templateTwin.lang === 'mips'
+            ? 'Same algorithm at the register level (MIPS)'
+            : 'Same algorithm at the abstract-machine level (C++)'"
+          @click="gotoTwin()"
+        >
+          <div class="i-carbon-arrows-horizontal h-3 w-3" />
+          {{ templateTwin.lang === 'mips' ? 'registers' : 'C++' }}
+        </button>
       </div>
 
       <!-- Right: playback controls -->
