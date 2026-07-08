@@ -222,12 +222,16 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
           @select-cell="emit('selectCell', $event)"
           @hover-variable="emit('hoverVariable', $event)"
         />
+        <!-- Byte view rings the precise clicked byte when one exists (SPIM
+             bytes have no owning allocation; the overlay draws a loose
+             1-byte ring), falling back to the allocation-level selection
+             for Allocations-view clicks. -->
         <ByteMap
           v-else
           :changed-bytes="changedBytes ?? (changedAddresses as Set<number> | undefined) ?? new Set()"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
-          :selected-address="selectedAddress"
+          :selected-address="selectedByteAddress ?? selectedAddress"
           :pc="pc"
           @select-cell="emit('selectByteCell', $event)"
         />
