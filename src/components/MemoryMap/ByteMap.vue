@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { Pane, Splitpanes } from 'splitpanes'
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useStepHighlights } from '~/composables/useStepHighlights'
 import ByteColumn from './ByteColumn.vue'
+import RegisterPanel from './RegisterPanel.vue'
 
 const props = defineProps<{
   changedBytes?: Set<number>
@@ -20,21 +20,6 @@ const emit = defineEmits<{
 
 const hover = useHoverHighlight()
 const adapter = useActiveAdapter()
-
-/** Source line / halted come from the adapter contract directly so the
- *  host doesn't have to language-branch and pass them as props. Stdout
- *  lives in the integrated Terminal pane. */
-const currentLine = computed(() => adapter.value.state.currentLocation?.line)
-const halted = computed(() => adapter.value.state.halted)
-
-/** PC chip shown in the registers column header — hex-formatted, null when
- *  the active language has no PC concept (cpp) or execution hasn't started. */
-const pcHex = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
-  const p = adapter.value.state.pc
-  return p === null ? null : `0x${(p >>> 0).toString(16).padStart(8, '0')}`
-})
 
 /** Memory regions drive the byte view layout: one column per region. The
  *  hardcoded stack/heap split is gone — adapters now declare their own
@@ -164,27 +149,21 @@ function onSplitEnd() {
  *  adapter contract — non-empty registerNames). */
 const hasRegisters = computed(() => adapter.value.state.registerNames.length > 0)
 
-/** Reads/writes touched by the most recent instruction — sourced from the
- *  adapter's event stream. */
-const { lastStepRegisters } = useStepHighlights()
-
-const registerRows = computed(() => {
-  void adapter.value.version.value
-  const names = adapter.value.state.registerNames
-  if (!names.length)
-    return []
-  const { reads, writes } = lastStepRegisters.value
-  return names.map((name) => {
-    const v = adapter.value.query.readRegister(name)
-    return {
-      name,
-      hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`,
-      dec: v.toString(10),
-      read: reads.has(name),
-      written: writes.has(name),
-    }
+/** Open (if hidden) and scroll the column whose region contains `addr`.
+ *  Wired to RegisterPanel's `jumpTo` — clicking a register that holds a
+ *  pointer into memory reveals the pointee. Inert when no region contains
+ *  the address (e.g. `$sp` before the stack region exists). */
+function jumpToAddress(addr: number) {
+  const region = allRegions.value.find(r => addr >= r.base && addr < r.base + r.size)
+  if (!region)
+    return
+  if (hiddenIds.value.has(region.id))
+    openRegion(region.id)
+  nextTick(() => {
+    const idx = visibleRegions.value.findIndex(r => r.id === region.id)
+    columnRefs.value?.[idx]?.scrollToAddress(addr)
   })
-})
+}
 
 // ---- Scroll-to-pointer-target ----
 // When the user hovers a pointer, scroll the column whose region contains
@@ -259,56 +238,7 @@ watch(() => hover.pointerArrow.value?.target, (target) => {
         data-testid="register-panel"
         class="register-panel min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800"
       >
-        <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
-          <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
-            Registers
-          </span>
-          <div v-if="pcHex !== null" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
-            <span>PC={{ pcHex }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
-            <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
-          </div>
-        </div>
-
-        <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
-          <table class="w-full text-[11px] font-mono">
-            <thead>
-              <tr class="text-left text-gray-500 dark:text-gray-400">
-                <th class="py-0.5">
-                  Name
-                </th>
-                <th class="py-0.5">
-                  Hex
-                </th>
-                <th class="py-0.5 text-right">
-                  Dec
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="r in registerRows"
-                :key="r.name"
-                :data-testid="`register-row-${r.name}`"
-                :data-access="r.written ? 'write' : (r.read ? 'read' : '')"
-                class="border-t border-gray-200/50 text-gray-700 transition-colors dark:border-gray-800/50 dark:text-gray-300"
-                :class="[
-                  r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
-                  !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
-                ]"
-              >
-                <td class="py-0.5">
-                  {{ r.name }}
-                </td>
-                <td class="py-0.5">
-                  {{ r.hex }}
-                </td>
-                <td class="py-0.5 text-right">
-                  {{ r.dec }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <RegisterPanel @jump-to="jumpToAddress" />
       </Pane>
     </Splitpanes>
   </div>

@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useActiveAdapter } from '~/composables/adapters/registry'
+import { useStepHighlights } from '~/composables/useStepHighlights'
+
+const emit = defineEmits<{ jumpTo: [address: number] }>()
+const adapter = useActiveAdapter()
+const { lastStepRegisters } = useStepHighlights()
+
+interface Row {
+  name: string
+  purpose: string
+  hex: string
+  dec: string
+  zero: boolean
+  read: boolean
+  written: boolean
+  jumpTarget: number | null
+}
+interface Section { key: string, rows: Row[] }
+
+/**
+ * Registers grouped into sections in first-appearance order of
+ * `registerInfo.group` (result → args → temps → saved → special for MIPS).
+ * Falls back to a single flat section when the adapter declares register
+ * names but no grouping metadata. The leading `version.value` read is the
+ * reactive tap that re-runs this after every step so values re-read.
+ */
+const sections = computed<Section[]>(() => {
+  // eslint-disable-next-line ts/no-unused-expressions
+  adapter.value.version.value
+  const { registerNames, registerInfo, memoryRegions } = adapter.value.state
+  if (!registerNames.length)
+    return []
+  const { reads, writes } = lastStepRegisters.value
+  const inRegion = (v: number) =>
+    memoryRegions.some(r => v >= r.base && v < r.base + r.size)
+  const makeRow = (name: string, purpose: string): Row => {
+    const v = adapter.value.query.readRegister(name)
+    const u = v >>> 0
+    return {
+      name,
+      purpose,
+      hex: `0x${u.toString(16).padStart(8, '0')}`,
+      dec: String(v | 0),
+      zero: v === 0,
+      read: reads.has(name),
+      written: writes.has(name),
+      jumpTarget: v !== 0 && inRegion(u) ? u : null,
+    }
+  }
+  if (!registerInfo.length)
+    return [{ key: '', rows: registerNames.map(n => makeRow(n, '')) }]
+  const out: Section[] = []
+  for (const info of registerInfo) {
+    let section = out.find(s => s.key === info.group)
+    if (!section) {
+      section = { key: info.group, rows: [] }
+      out.push(section)
+    }
+    section.rows.push(makeRow(info.name, info.purpose))
+  }
+  return out
+})
+
+/** PC chip shown in the pane header — hex-formatted, null when the active
+ *  language has no PC concept (cpp) or execution hasn't started. */
+const pcHex = computed(() => {
+  // eslint-disable-next-line ts/no-unused-expressions
+  adapter.value.version.value
+  const p = adapter.value.state.pc
+  return p === null ? null : `0x${(p >>> 0).toString(16).padStart(8, '0')}`
+})
+const halted = computed(() => adapter.value.state.halted)
+const currentLine = computed(() => adapter.value.state.currentLocation?.line)
+</script>
+
+<template>
+  <div class="min-h-0 flex flex-1 flex-col">
+    <!-- Pane header: Registers label + PC chip + halted badge. Kept
+         visually identical to the pre-extraction ByteMap header. -->
+    <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
+      <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
+        Registers
+      </span>
+      <div v-if="pcHex !== null" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
+        <span>PC={{ pcHex }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
+        <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
+      </div>
+    </div>
+
+    <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
+      <!-- One table (not one per section) so column x-positions stay
+           consistent across every section — the five groups read as a
+           single register file rather than five disconnected tables. -->
+      <table class="w-full text-[11px] font-mono">
+        <tbody v-for="(section, si) in sections" :key="section.key || '_flat'">
+          <tr v-if="section.key">
+            <td
+              colspan="3"
+              class="text-[10px] text-gray-500 tracking-wide font-sans uppercase dark:text-gray-400"
+              :class="si === 0 ? 'pt-1 pb-0.5' : 'pt-2.5 pb-0.5'"
+            >
+              {{ section.key }}
+            </td>
+          </tr>
+          <tr
+            v-for="r in section.rows"
+            :key="r.name"
+            :data-testid="`register-row-${r.name}`"
+            :data-access="r.written ? 'write' : (r.read ? 'read' : '')"
+            class="border-t border-gray-200/50 text-gray-700 transition-colors dark:border-gray-800/50 dark:text-gray-300"
+            :class="[
+              r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
+              !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
+              r.zero ? 'opacity-45' : '',
+              r.jumpTarget !== null ? 'cursor-pointer' : '',
+            ]"
+            @click="r.jumpTarget !== null && emit('jumpTo', r.jumpTarget)"
+          >
+            <td class="py-0.5 pr-3" :title="r.purpose">
+              {{ r.name }}
+            </td>
+            <td class="py-0.5 pr-3">
+              <span
+                v-if="r.jumpTarget !== null"
+                class="underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
+                :title="`Jump to ${r.hex} in memory`"
+              >{{ r.hex }}</span>
+              <span v-else>{{ r.hex }}</span>
+            </td>
+            <td class="py-0.5 text-right text-gray-400 dark:text-gray-500">
+              {{ r.dec }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>
