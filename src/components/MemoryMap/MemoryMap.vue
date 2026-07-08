@@ -182,9 +182,12 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
       </button>
       <!-- Padding to push the toggle buttons to the right -->
       <div class="flex-1" />
-      <!-- Endianness toggle — only shown in Bytes mode -->
+      <!-- Endianness toggle — only shown in Bytes mode. A real LE/BE toggle
+           only makes sense for the cpp arena (setEndianness is routed
+           cpp-only in index.vue); SPIM memory is fixed little-endian, so a
+           byte-swap is impossible there. -->
       <button
-        v-if="mode === 'byte'"
+        v-if="mode === 'byte' && !forceByteView"
         type="button"
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono hover:bg-gray-500/12"
         :title="`Switch to ${context.endianness === 'le' ? 'big' : 'little'}-endian (live byte-swaps every scalar)`"
@@ -192,9 +195,26 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
       >
         {{ context.endianness === 'le' ? 'LE' : 'BE' }}
       </button>
+      <!-- MIPS (forceByteView): non-interactive chip with the same visual
+           footprint as the real toggle above, so the toolbar doesn't jump
+           between languages. -->
+      <span
+        v-else-if="forceByteView"
+        class="cursor-default border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono"
+        title="SPIM memory is little-endian (fixed)"
+      >
+        LE
+      </span>
       <!-- Toggle: draw every live pointer's arrow permanently. Independent of
-           hover/selection; "primary" arrows still render on top in blue. -->
+           hover/selection; "primary" arrows still render on top in blue.
+           Pointer enumeration (enumerateAllPointers) walks adapter
+           allocations, which is an allocation-based concept — SPIM never
+           populates state.allocations, so the toggle would always be a
+           no-op in MIPS mode. Hidden there; MIPS register→memory arrows are
+           a designed follow-up (hover arrows from the register panel), at
+           which point this toggle returns for MIPS. -->
       <button
+        v-if="!forceByteView"
         type="button"
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono transition-colors hover:bg-gray-500/12"
         :class="showAllArrows ? 'bg-blue-500/10 text-blue-600 dark:text-blue-300' : ''"
