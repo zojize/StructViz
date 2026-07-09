@@ -56,19 +56,13 @@ watch(() => props.isDragging, (dragging) => {
 
 const bytesPerRow = computed(() => computeBytesPerRow(committedWidth.value, ADDRESS_LABEL_WIDTH, BYTE_CELL_WIDTH))
 
-/** Centered-row gutter offset so the absolute overlay aligns with cells.
- *  Rows are CSS-centered (`items-center` on the wrapper) against the LIVE
- *  pane width, even while `bytesPerRow` (and thus `rowWidth` here) stays
- *  frozen mid-drag via `committedWidth`. If this offset also read
- *  `committedWidth`, it would freeze too, while the CSS centering keeps
- *  moving the actual rows — the overlay drifts away from the cells during
- *  a splitpane drag and only resyncs on release. Reading `throttledWidth`
- *  (live-ish, updates during drag) instead keeps the gutter tracking the
- *  same width source the browser uses to center the rows. */
-const xOffset = computed(() => {
-  const rowWidth = ADDRESS_LABEL_WIDTH + bytesPerRow.value * BYTE_CELL_WIDTH
-  return Math.max(0, (throttledWidth.value - rowWidth) / 2)
-})
+/** Pixel width of a single byte row (address label + N byte cells). The
+ *  shared virtual-space box is exactly this wide and CSS-centered via auto
+ *  margins, so the overlay — nested inside that box — stays aligned with the
+ *  byte cells by construction, with no measured horizontal offset and no
+ *  per-frame JS. Frozen during a drag alongside `bytesPerRow`, so the box
+ *  width always matches the (also frozen) rows. */
+const rowWidth = computed(() => ADDRESS_LABEL_WIDTH + bytesPerRow.value * BYTE_CELL_WIDTH)
 
 // ---- Row addresses ----
 
@@ -210,36 +204,45 @@ onMounted(() => {
       data-overlay-clip-region
       class="scrollbar-hidden relative min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-none"
     >
-      <div v-show="committedWidth > 0" v-bind="wrapperProps" class="flex flex-col items-center">
-        <MemoryMapByteRow
-          v-for="item in list"
-          :key="item.index"
-          :row-start="item.data"
-          :bytes-per-row="bytesPerRow"
-          :buffer-length="bufferLength"
-          @hover="addr => emit('hover', addr)"
-          @click="addr => emit('click', addr)"
-        />
-      </div>
+      <!-- Shared virtual-space box: exactly one row wide, centered by auto
+           margins (which clamp at 0 — a pane thinner than the row pins the
+           box left and scrolls, instead of flex-centering's clipped
+           overflow). Rows AND the overlay live inside, so the overlay tracks
+           any horizontal movement natively — no measured offset, no throttle.
+           `flow-root` establishes a block formatting context so useVirtualList's
+           wrapper `margin-top` (its vertical virtual offset) is contained here
+           instead of collapsing through and inflating the scroll height. -->
       <div
         v-show="committedWidth > 0"
-        class="pointer-events-none absolute left-0 top-0 w-full"
-        :style="{ height: `${totalHeight}px` }"
+        class="relative mx-auto flow-root"
+        :style="{ width: `${rowWidth}px`, height: `${totalHeight}px` }"
       >
-        <ByteMapOverlay
-          :region="region.id"
-          :region-start="region.base"
-          :region-end="region.base + region.size"
-          :bytes-per-row="bytesPerRow"
-          :cell-width="BYTE_CELL_WIDTH"
-          :row-height="ROW_HEIGHT"
-          :label-width="ADDRESS_LABEL_WIDTH"
-          :x-offset="xOffset"
-          :lhs="lhs ?? new Set()"
-          :rhs="rhs ?? new Set()"
-          :changed="changed ?? new Set()"
-          :selected-address="selected ?? null"
-        />
+        <div v-bind="wrapperProps" class="flex flex-col">
+          <MemoryMapByteRow
+            v-for="item in list"
+            :key="item.index"
+            :row-start="item.data"
+            :bytes-per-row="bytesPerRow"
+            :buffer-length="bufferLength"
+            @hover="addr => emit('hover', addr)"
+            @click="addr => emit('click', addr)"
+          />
+        </div>
+        <div class="pointer-events-none absolute inset-0">
+          <ByteMapOverlay
+            :region="region.id"
+            :region-start="region.base"
+            :region-end="region.base + region.size"
+            :bytes-per-row="bytesPerRow"
+            :cell-width="BYTE_CELL_WIDTH"
+            :row-height="ROW_HEIGHT"
+            :label-width="ADDRESS_LABEL_WIDTH"
+            :lhs="lhs ?? new Set()"
+            :rhs="rhs ?? new Set()"
+            :changed="changed ?? new Set()"
+            :selected-address="selected ?? null"
+          />
+        </div>
       </div>
     </div>
   </div>
