@@ -70,7 +70,6 @@ if (selectedMipsTemplate.value === 'array-sum-spim')
   selectedMipsTemplate.value = 'array-sum'
 
 const isMipsLike = computed(() => language.value === 'mips')
-const visibleTemplateNames = computed(() => isMipsLike.value ? mipsTemplateNames : cppTemplateNames)
 const selectedTemplateName = computed({
   get: () => isMipsLike.value ? selectedMipsTemplate.value : selectedCppTemplate.value,
   set: (v) => {
@@ -501,6 +500,37 @@ function selectTemplate(name: string) {
   templatePickerOpen.value = false
 }
 
+/** Display grouping for the cpp template picker. Names not listed fall
+ *  into 'Other'. MIPS templates stay a flat list (only a handful). */
+const CPP_TEMPLATE_CATEGORIES: ReadonlyArray<{ title: string, match: (name: string) => boolean }> = [
+  { title: 'Linked lists', match: n => n.startsWith('singly-') || n.startsWith('doubly-') },
+  { title: 'Trees', match: n => n.startsWith('bst-') || n.startsWith('tree-') || n === 'avl-rotations' || n === 'btree' },
+  { title: 'Arrays & sorting', match: n => n === 'array-sum' || n === 'bubble-sort' },
+]
+
+/** Sections rendered in the template picker dropdown. cpp gets one section
+ *  per category (declared order, names sorted alphabetically within), plus
+ *  a trailing 'Other' for anything unmatched. MIPS renders as a single
+ *  headerless section since it's only a handful of templates. */
+const templateSections = computed<Array<{ title: string | null, names: string[] }>>(() => {
+  if (isMipsLike.value)
+    return [{ title: null, names: mipsTemplateNames }]
+
+  const remaining = new Set(cppTemplateNames)
+  const sections: Array<{ title: string | null, names: string[] }> = []
+  for (const { title, match } of CPP_TEMPLATE_CATEGORIES) {
+    const names = cppTemplateNames.filter(name => match(name)).sort()
+    for (const name of names)
+      remaining.delete(name)
+    if (names.length > 0)
+      sections.push({ title, names })
+  }
+  const other = [...remaining].sort()
+  if (other.length > 0)
+    sections.push({ title: 'Other', names: other })
+  return sections
+})
+
 // ---- Template twin (cross-level jump) ----
 
 /** Templates existing at two abstraction levels. Key: `${lang}:${name}`. */
@@ -705,22 +735,30 @@ const editorTarget = computed<HTMLElement | null>(() => {
               v-if="templatePickerOpen"
               class="absolute left-0 top-full z-20 mt-1 max-h-80 min-w-40 overflow-y-auto border border-gray-200 rounded-lg bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
             >
-              <button
-                v-for="name in visibleTemplateNames"
-                :key="name"
-                :data-testid="`template-${name}`"
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
-                :class="selectedTemplateName === name
-                  ? 'text-vitesse bg-vitesse/5'
-                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
-                @click="selectTemplate(name)"
-              >
+              <template v-for="section in templateSections" :key="section.title ?? '__flat__'">
                 <div
-                  class="h-1.5 w-1.5 rounded-full"
-                  :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
-                />
-                {{ name }}
-              </button>
+                  v-if="section.title"
+                  class="px-3 pt-2 text-[10px] text-gray-500 tracking-wide uppercase dark:text-gray-400"
+                >
+                  {{ section.title }}
+                </div>
+                <button
+                  v-for="name in section.names"
+                  :key="name"
+                  :data-testid="`template-${name}`"
+                  class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
+                  :class="selectedTemplateName === name
+                    ? 'text-vitesse bg-vitesse/5'
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
+                  @click="selectTemplate(name)"
+                >
+                  <div
+                    class="h-1.5 w-1.5 rounded-full"
+                    :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
+                  />
+                  {{ name }}
+                </button>
+              </template>
             </div>
           </Transition>
         </div>
