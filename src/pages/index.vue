@@ -213,6 +213,8 @@ const selectedByteDetail = computed(() => {
     path: leaf.path,
     typeLabel: leaf.typeLabel,
     isPadding: leaf.kind === 'padding',
+    // symbols self-taps the adapter version — no separate tap needed here.
+    symbol: activeAdapter.value.symbols?.nameAt(addr) ?? null,
   }
 })
 /**

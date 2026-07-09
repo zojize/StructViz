@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr } from '~/composables/interpreter/helpers'
+import { formatAddr, formatSymbol } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 
 const props = defineProps<{
@@ -19,6 +19,9 @@ const props = defineProps<{
     path: readonly (string | number)[]
     typeLabel: string
     isPadding: boolean
+    /** Nearest in-scope symbol owning this address (cpp only, from the
+     *  symbols lens); null when none — MIPS or a heap byte (anonymous root). */
+    symbol: { name: string, offset: number } | null
   } | null
 }>()
 
@@ -113,6 +116,14 @@ const referencedBy = computed((): RefEntry[] =>
         <dd class="text-orange-600 font-semibold dark:text-orange-300">
           0x{{ byteDetail.address.toString(16).padStart(4, '0') }}
         </dd>
+        <template v-if="byteDetail.symbol">
+          <dt class="text-gray-500 dark:text-gray-400">
+            symbol
+          </dt>
+          <dd class="text-gray-700 dark:text-gray-300">
+            {{ formatSymbol(byteDetail.symbol) }}
+          </dd>
+        </template>
         <dt class="text-gray-500 dark:text-gray-400">
           offset
         </dt>

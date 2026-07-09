@@ -59,6 +59,15 @@ export function formatAddr(addr: number): string {
 }
 
 /**
+ * "arr" at offset 0, "arr+4" otherwise — shared by DetailPanel's raw-byte
+ *  dl and FieldTable's typed byte-detail banner (both render a symbols-lens
+ *  hit the same way).
+ */
+export function formatSymbol(symbol: { name: string, offset: number }): string {
+  return symbol.offset === 0 ? symbol.name : `${symbol.name}+${symbol.offset}`
+}
+
+/**
  * Resolve the byte at `address` to the pointer arrow it represents, or null
  *  when the byte isn't part of a live pointer scalar (padding, dead/absent
  *  allocation, non-pointer leaf, or an addressless object producer). A thin

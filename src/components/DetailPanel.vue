@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ValueNode } from '~/composables/adapters/values'
 import FieldTable from '~/components/FieldTable.vue'
+import { formatSymbol } from '~/composables/interpreter/helpers'
 
 defineProps<{
   selectedAddress: number | null
@@ -17,6 +18,9 @@ defineProps<{
     path: readonly (string | number)[]
     typeLabel: string
     isPadding: boolean
+    /** Nearest in-scope symbol owning this address (cpp only, from the
+     *  symbols lens); null when none — MIPS or a heap byte (anonymous root). */
+    symbol: { name: string, offset: number } | null
   } | null
   /** Raw byte info — used when no live allocation backs the address (MIPS
    *  sw target without a typed allocation, dead bytes, etc.). */
@@ -39,11 +43,6 @@ const emit = defineEmits<{
   navigate: [address: number]
   close: []
 }>()
-
-/** "arr" at offset 0, "arr+4" otherwise. */
-function formatSymbol(symbol: { name: string, offset: number }): string {
-  return symbol.offset === 0 ? symbol.name : `${symbol.name}+${symbol.offset}`
-}
 </script>
 
 <template>
