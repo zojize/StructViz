@@ -1,5 +1,5 @@
-/** Same algorithm as the MIPS "array-sum" template — use the ↔ button to
- *  compare the abstract-machine view with the register-level view. */
+/** Fill an array and sum it. The same algorithm exists as a MIPS
+ *  template for the register-level view. */
 int main() {
   int arr[5];
   for (int i = 0; i < 5; i++) {
