@@ -10,6 +10,17 @@ const props = defineProps<{
   /** True when a live value node owns this byte (drives typed colouring). */
   hasAllocation: boolean
   isPadding: boolean
+  /**
+   * True when this byte belongs to freed/dead storage the producer still
+   * tracks (cpp `free`/`delete`/scope-exit). Sourced from
+   * `memory.isByteDead()` — the values lens excludes dead storage (it only
+   * answers "what LIVE value is here"), so this is a separate signal rather
+   * than something derivable from `hasAllocation`. Takes precedence over
+   * both the typed (`hasAllocation`) and alive-but-untyped (`isLive`)
+   * styling: a freed byte renders struck-through/dimmed even though it's
+   * still `isLive` (was written before being freed).
+   */
+  isDead: boolean
   /** When true, show a border-left allocation-boundary indicator */
   isBoundary?: boolean
   /**
@@ -81,17 +92,22 @@ const kind = computed<Kind | null>(() => {
 const rowClasses = computed(() => {
   const cs: string[] = []
 
-  if (props.hasAllocation) {
+  if (props.isDead) {
+    // Freed/dead storage — wins over both typed and alive-but-untyped
+    // styling below (a freed byte is still `isLive`, having been written
+    // before it was freed).
+    cs.push('opacity-40', 'bg-gray-100', 'dark:bg-gray-800/40')
+  }
+  else if (props.hasAllocation) {
     if (props.isPadding)
       cs.push('byte-cell-padding', 'bg-gray-100', 'dark:bg-gray-800/40')
     else if (kind.value)
       cs.push(...KIND_BG[kind.value])
   }
   else if (props.isLive) {
-    // Alive but untyped (e.g. MIPS sw target, or a freed cpp byte the lens no
-    // longer types). Neutral but clearly visible — distinct from kind-coloured
-    // allocations (saturated tints at /10–/15) and dim-transparent
-    // uninitialized cells.
+    // Alive but untyped (e.g. MIPS sw target). Neutral but clearly visible —
+    // distinct from kind-coloured allocations (which use saturated tints at
+    // /10–/15) and from dim-transparent (uninitialized).
     cs.push('bg-gray-300/25', 'dark:bg-gray-600/25')
   }
   else {
@@ -99,7 +115,7 @@ const rowClasses = computed(() => {
   }
 
   // Allocation boundary: stronger left border in the kind colour
-  if (props.isBoundary && props.hasAllocation && kind.value)
+  if (props.isBoundary && props.hasAllocation && !props.isDead && kind.value)
     cs.push('border-l-2', ...KIND_BORDER[kind.value])
 
   return cs
@@ -107,7 +123,10 @@ const rowClasses = computed(() => {
 
 const hexClasses = computed(() => {
   const cs: string[] = ['font-mono', 'font-bold', 'text-sm']
-  if (props.hasAllocation) {
+  if (props.isDead) {
+    cs.push('line-through', 'text-gray-400', 'dark:text-gray-600')
+  }
+  else if (props.hasAllocation) {
     if (props.isPadding)
       cs.push('text-gray-400', 'dark:text-gray-500')
     else if (kind.value)

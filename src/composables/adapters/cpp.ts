@@ -81,6 +81,29 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       return false
     return written[addr] === 1
   }
+  /**
+   * Containment check against DEAD allocations, for the byte view's "dead"
+   *  styling (cppValues.ts's `at()` excludes dead storage by design, so
+   *  death is answered here instead). Plain linear scan over
+   *  ctx.memory.space.allocations — not a sorted-base index like
+   *  cppValues.ts's `liveAllocs()`/`findAllocContaining()`. Two reasons:
+   *  (1) it mirrors `memory.ts`'s own `findAllocation`, the interpreter's
+   *  ground-truth containment check, which is itself an unindexed linear
+   *  scan over the same map; (2) allocation counts are bounded by
+   *  MEMORY_SIZE (16KB) and, in practice, by the handful of allocations a
+   *  teaching program creates — nowhere near the scale that would justify
+   *  the binary-search index's bookkeeping (cppValues.ts pays for that
+   *  index because `at()` is on the hot path for many derived views —
+   *  roots, pointer resolution, referrers — this is a single byte-view
+   *  predicate).
+   */
+  function isByteDeadImpl(addr: number): boolean {
+    for (const alloc of ctx.memory.space.allocations.values()) {
+      if (alloc.dead && addr >= alloc.base && addr < alloc.base + alloc.size)
+        return true
+    }
+    return false
+  }
 
   const state: AdapterState = {
     get halted() { return !cpp.isActive.value },
@@ -184,6 +207,10 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       isByteWritten(addr) {
         void version.value
         return isByteWrittenImpl(addr)
+      },
+      isByteDead(addr) {
+        void version.value
+        return isByteDeadImpl(addr)
       },
       endianness: 'switchable',
       setEndianness(e) {

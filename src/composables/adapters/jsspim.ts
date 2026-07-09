@@ -786,6 +786,9 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         void version.value
         return isByteWrittenImpl(addr)
       },
+      // SPIM has no allocation/free concept — nothing is ever "dead", only
+      // written or not.
+      isByteDead: () => false,
       // SPIM memory is fixed little-endian; no byte-swap toggle.
       endianness: 'le',
       currentEndianness: 'le',

@@ -116,4 +116,49 @@ describe('cppAdapter', () => {
     expect(adapter.state.pc).toBeNull()
     expect(adapter.registers).toBeNull()
   })
+
+  it('memory.isByteDead tracks freed allocations: freed byte true, live byte false, never-allocated false, cleared on reset', () => {
+    const tree = treeOf(`
+      int main() {
+        int *a = new int;
+        int *b = new int;
+        *a = 1;
+        *b = 2;
+        delete a;
+        breakpoint();
+        return 0;
+      }
+    `)
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
+    adapter.init()
+    expect(adapter.memory).not.toBeNull()
+
+    let n = 0
+    while (!adapter.state.halted && n < 200) {
+      const r = adapter.step()
+      n++
+      if (r.hitBreakpoint || r.done)
+        break
+    }
+
+    // `a`/`b` are still in scope (breakpoint() is reached before main
+    // returns) — their raw pointee addresses come off the values lens,
+    // which is unaffected by (and independent of) isByteDead.
+    const a = adapter.values!.roots().find(r => r.varName === 'a')
+    const b = adapter.values!.roots().find(r => r.varName === 'b')
+    const freedAddr = a?.pointer?.raw
+    const liveAddr = b?.pointer?.raw
+    expect(freedAddr).toEqual(expect.any(Number))
+    expect(liveAddr).toEqual(expect.any(Number))
+
+    expect(adapter.memory!.isByteDead(freedAddr!)).toBe(true)
+    expect(adapter.memory!.isByteDead(liveAddr!)).toBe(false)
+    // Far from both tiny allocations this program makes (one stack pointer
+    // slot each for a/b, one heap int each) — never touched by anything.
+    expect(adapter.memory!.isByteDead(8000)).toBe(false)
+
+    adapter.reset()
+    expect(adapter.memory!.isByteDead(freedAddr!)).toBe(false)
+  })
 })

@@ -102,6 +102,14 @@ export interface MemoryLens {
   readonly regions: readonly MemoryRegionView[]
   readByte: (address: number) => number | null
   isByteWritten: (address: number) => boolean
+  /**
+   * True when the byte belongs to freed/dead storage the producer still
+   *  tracks (cpp freed allocations). Drives the byte view's "dead" styling —
+   *  values.at() correctly excludes dead storage (it answers "what LIVE value
+   *  is here"), so byte-level death is a memory concern. Producers without
+   *  the concept return false.
+   */
+  isByteDead: (address: number) => boolean
   /** 'switchable' shows the LE/BE toggle; fixed values show a static chip. */
   readonly endianness: 'le' | 'be' | 'switchable'
   setEndianness?: (e: 'le' | 'be') => void // present iff 'switchable'
