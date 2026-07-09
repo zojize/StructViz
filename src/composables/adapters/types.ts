@@ -2,6 +2,7 @@
 import type { Ref } from 'vue'
 import type { LayoutNode } from '../interpreter/layout'
 import type { Allocation, CppPrimitiveType, CppType, MemoryRegion } from '../interpreter/types'
+import type { ValuesLens } from './values'
 
 /** A scalar type the adapter can decode in one shot — primitives + pointer types. */
 export type ScalarType = CppPrimitiveType | { type: 'pointer', to: CppType }
@@ -236,8 +237,8 @@ export interface AdapterHandle {
   readonly registers: RegisterLens | null
   readonly disassembly: DisassemblyLens | null
   readonly symbols: SymbolsLens | null
-  // `values: ValuesLens | null` is added in Task 3 (its interface lives in
-  // the new adapters/values.ts module).
+  /** DS view, FieldTable, pointer arrows. null = capability absent (jsspim). */
+  readonly values: ValuesLens | null
 
   // ---- transitional (dissolved into the values lens in Task 4) ----
   readonly query: AdapterQuery

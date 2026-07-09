@@ -10,6 +10,7 @@ import type {
 } from './types'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { MEMORY_SIZE } from '../interpreter/types'
+import { cppValuesLens } from './cppValues'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from './types'
 
 /**
@@ -201,6 +202,7 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     registers: null,
     disassembly: null,
     symbols: null,
+    values: cppValuesLens(cpp, version),
     query: {
       readByte: readByteImpl,
       isByteWritten: isByteWrittenImpl,

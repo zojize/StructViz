@@ -1,0 +1,491 @@
+import type { AdapterHandle } from '../../src/composables/adapters/types'
+// test/adapters/values-cpp.test.ts
+//
+// Contract tests for the cpp values lens (design §3). Drives the REAL cpp
+// interpreter through the adapter (like cpp.test.ts) with small programs, then
+// asserts the lens's roots/at/pointers/referrers behavior, total-function
+// guarantee, and per-version memoization.
+import type { ValueNode, ValuesLens } from '../../src/composables/adapters/values'
+import type { useCppInterpreter as UseCppInterpreter } from '../../src/composables/useCppInterpreter'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { computed, markRaw } from 'vue'
+import { Language, Parser } from 'web-tree-sitter'
+import { useCppAdapter } from '../../src/composables/adapters/cpp'
+import { arrowOf } from '../../src/composables/adapters/values'
+import { useCppInterpreter } from '../../src/composables/useCppInterpreter'
+
+let parser: Parser
+
+beforeAll(async () => {
+  await Parser.init()
+  const lang = await Language.load('public/tree-sitter-cpp.wasm')
+  parser = new Parser()
+  parser.setLanguage(lang)
+})
+
+function treeOf(source: string) {
+  const t = parser.parse(source)!
+  return computed(() => markRaw(t))
+}
+
+interface Harness {
+  cpp: ReturnType<typeof UseCppInterpreter>
+  adapter: AdapterHandle
+  lens: ValuesLens
+}
+
+function makeHarness(source: string): Harness {
+  const cpp = useCppInterpreter(treeOf(source))
+  const adapter = useCppAdapter(cpp)
+  adapter.init()
+  expect(adapter.values).not.toBeNull()
+  return { cpp, adapter, lens: adapter.values! }
+}
+
+/** Step the adapter until the program hits `breakpoint()`, halts, or maxes out. */
+function stepToBreakpoint(adapter: AdapterHandle, max = 2000): void {
+  for (let i = 0; i < max; i++) {
+    if (adapter.state.halted)
+      return
+    const r = adapter.step()
+    if (r.hitBreakpoint || r.done)
+      return
+  }
+}
+
+function rootByName(lens: ValuesLens, name: string): ValueNode | undefined {
+  return lens.roots().find(r => r.varName === name)
+}
+
+// ── Programs ──────────────────────────────────────────────────────
+
+const PROG_SCALARS = `
+struct Mixed {
+  char c;
+  int n;
+  char tag;
+};
+
+int main() {
+  int x = 42;
+  char ch = 66;
+  int grid[2][2];
+  Mixed m;
+  m.c = 65;
+  m.n = 7;
+  m.tag = 90;
+  grid[1][0] = 5;
+  breakpoint();
+  return 0;
+}
+`
+
+const PROG_POINTERS = `
+struct Node {
+  int val;
+  /** @arrow-position right @arrow-color #4ade80 @arrow-style horizontal */
+  Node *next;
+};
+
+int build() {
+  Node *a = new Node;
+  a->val = 7;
+  a->next = nullptr;
+  Node *b = new Node;
+  b->val = 9;
+  b->next = a;
+  Node *nullp = nullptr;
+  Node *dead = new Node;
+  delete dead;
+  breakpoint();
+  return 0;
+}
+
+int main() {
+  int m = 5;
+  build();
+  return 0;
+}
+`
+
+const PROG_MEMO = `
+int main() {
+  int x = 42;
+  breakpoint();
+  x = 43;
+  return 0;
+}
+`
+
+// ── roots() ───────────────────────────────────────────────────────
+
+describe('cppValuesLens · roots', () => {
+  it('orders innermost locals first, in declaration order, all local scope', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const roots = lens.roots()
+    expect(roots.map(r => r.varName)).toEqual(['x', 'ch', 'grid', 'm'])
+    expect(roots.every(r => r.scope === 'local')).toBe(true)
+    expect(roots.map(r => r.kind)).toEqual(['int', 'char', 'array', 'struct'])
+  })
+
+  it('lists locals then dimmed caller frames then heap by ascending base', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const roots = lens.roots()
+
+    const locals = roots.filter(r => r.scope === 'local')
+    const callers = roots.filter(r => r.scope === 'caller')
+    const heap = roots.filter(r => r.scope === 'heap')
+
+    // build()'s locals (the callee) come first.
+    expect(locals.map(r => r.varName).sort()).toEqual(['a', 'b', 'dead', 'nullp'])
+    // main is the caller frame (dimmed).
+    expect(callers.map(r => r.varName)).toEqual(['m'])
+    // Two live heap Node structs (dead's was freed) labelled by their type.
+    expect(heap).toHaveLength(2)
+    expect(heap.every(r => r.label === 'Node' && r.varName === null)).toBe(true)
+    // Heap ascending base.
+    expect(heap[0].loc.address!).toBeLessThan(heap[1].loc.address!)
+
+    // Ordering across the forest: every local precedes every caller precedes
+    // every heap root.
+    const kindOrder = roots.map(r => r.scope)
+    const firstCaller = kindOrder.indexOf('caller')
+    const firstHeap = kindOrder.indexOf('heap')
+    expect(kindOrder.lastIndexOf('local')).toBeLessThan(firstCaller)
+    expect(firstCaller).toBeLessThan(firstHeap)
+  })
+
+  it('excludes sub-allocations (struct fields / array elements) from the forest', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const m = rootByName(lens, 'm')!
+    // m's fields live at m.base+offset but are never their own root.
+    const rootAddrs = new Set(lens.roots().map(r => r.loc.address))
+    for (let i = 1; i < m.size; i++)
+      expect(rootAddrs.has(m.loc.address! + i)).toBe(false)
+  })
+
+  it('roots are anonymous heap structs labelled by formatType', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const heap = lens.roots().filter(r => r.scope === 'heap')
+    expect(heap.every(r => r.typeLabel === 'Node')).toBe(true)
+  })
+})
+
+// ── at() ──────────────────────────────────────────────────────────
+
+describe('cppValuesLens · at', () => {
+  it('resolves a scalar base byte and an interior byte to the same leaf', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    const base = lens.at(x.loc.address!)!
+    expect(base.kind).toBe('int')
+    expect(base.display).toBe('42')
+    // Interior byte of the 4-byte int resolves to the same leaf.
+    const interior = lens.at(x.loc.address! + 2)!
+    expect(interior).toBe(base)
+  })
+
+  it('resolves a struct field byte with the field path + label', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const m = rootByName(lens, 'm')!
+    const n = lens.at(m.loc.address! + 4)! // field `n` at offset 4
+    expect(n.label).toBe('n')
+    expect(n.path).toEqual(['n'])
+    expect(n.kind).toBe('int')
+    expect(n.display).toBe('7')
+    expect(n.root).toBe(m)
+  })
+
+  it('resolves an array element byte with the [i] path + label', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const grid = rootByName(lens, 'grid')!
+    // grid[1][0] lives at base + 1*stride(8) + 0*stride(4).
+    const el = lens.at(grid.loc.address! + 8)!
+    expect(el.kind).toBe('int')
+    expect(el.label).toBe('[0]')
+    expect(el.path).toEqual([1, 0])
+    expect(el.display).toBe('5')
+    expect(el.root).toBe(grid)
+  })
+
+  it('resolves a padding byte to a padding node', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const m = rootByName(lens, 'm')!
+    // Mixed { char c@0; int n@4 } → bytes 1..3 are inter-field padding.
+    const pad = lens.at(m.loc.address! + 1)!
+    expect(pad.kind).toBe('padding')
+    expect(pad.size).toBe(3)
+    expect(pad.display).toBe('')
+  })
+
+  it('returns null for an unallocated byte', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    // Nothing is allocated in the middle of the arena for a tiny program.
+    expect(lens.at(9000)).toBeNull()
+  })
+
+  it('returns null for a freed allocation', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const dead = rootByName(lens, 'dead')!
+    const freedAddr = dead.pointer!.raw! // address of the delete'd Node
+    expect(freedAddr).toBeGreaterThan(0)
+    expect(lens.at(freedAddr)).toBeNull()
+  })
+
+  it('round-trips at(Loc) via the hex key back to the same node', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    const viaNum = lens.at(x.loc.address!)!
+    const viaLoc = lens.at(viaNum.loc)!
+    expect(viaLoc).toBe(viaNum)
+    expect(viaLoc.loc.key).toBe(x.loc.address!.toString(16))
+  })
+})
+
+// ── pointer nodes + arrowOf ───────────────────────────────────────
+
+describe('cppValuesLens · pointer nodes', () => {
+  it('resolves a live pointer to its target + targetRoot', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const b = rootByName(lens, 'b')!
+    expect(b.kind).toBe('pointer')
+    expect(b.pointer!.isNull).toBe(false)
+    const targetRoot = b.pointer!.targetRoot!
+    expect(targetRoot).not.toBeNull()
+    expect(targetRoot.scope).toBe('heap')
+    // The target Loc address equals the raw pointer word.
+    expect(b.pointer!.target.address).toBe(b.pointer!.raw)
+    // targetRoot contains the target.
+    expect(lens.at(b.pointer!.raw!)!.root).toBe(targetRoot)
+  })
+
+  it('flags a NULL pointer with isNull + null targetRoot', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const nullp = rootByName(lens, 'nullp')!
+    expect(nullp.kind).toBe('pointer')
+    expect(nullp.pointer!.isNull).toBe(true)
+    expect(nullp.pointer!.raw).toBe(0)
+    expect(nullp.pointer!.targetRoot).toBeNull()
+    expect(nullp.display).toBe('NULL')
+  })
+
+  it('flags a dangling pointer (freed target) with null targetRoot but non-null raw', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const dead = rootByName(lens, 'dead')!
+    expect(dead.pointer!.isNull).toBe(false)
+    expect(dead.pointer!.raw).toBeGreaterThan(0)
+    expect(dead.pointer!.targetRoot).toBeNull() // freed → dangling
+  })
+
+  it('reads the struct-field arrow hint from JSDoc', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const heapNode = lens.roots().find(r => r.scope === 'heap')!
+    const next = heapNode.children().find(c => c.label === 'next')!
+    expect(next.kind).toBe('pointer')
+    expect(next.hint).toEqual({ direction: 'right', color: '#4ade80', style: 'horizontal' })
+  })
+
+  it('arrowOf produces numeric {source,sourceSize,target} for a live pointer and null for a non-pointer', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const b = rootByName(lens, 'b')!
+    expect(arrowOf(b)).toEqual({
+      source: b.loc.address,
+      sourceSize: b.size,
+      target: b.pointer!.raw,
+    })
+    // A non-pointer node has no arrow.
+    const m = rootByName(lens, 'm')! // int in caller frame
+    expect(arrowOf(m)).toBeNull()
+  })
+})
+
+// ── children() / arity / laziness ─────────────────────────────────
+
+describe('cppValuesLens · children + arity', () => {
+  it('interleaves padding children in struct declaration order and matches arity', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const m = rootByName(lens, 'm')!
+    const kids = m.children()
+    // Mixed { char c@0; <pad 1..3>; int n@4; char tag@8; <tail pad 9..11> }
+    expect(kids.map(k => k.kind)).toEqual(['char', 'padding', 'int', 'char', 'padding'])
+    expect(kids.map(k => k.label)).toEqual(['c', 'padding', 'n', 'tag', 'padding'])
+    expect(m.arity).toBe(kids.length)
+    expect(m.arity).toBe(5)
+  })
+
+  it('lists array elements ascending with cheap exact arity', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const grid = rootByName(lens, 'grid')!
+    expect(grid.arity).toBe(2)
+    const kids = grid.children()
+    expect(kids.map(k => k.label)).toEqual(['[0]', '[1]'])
+    expect(kids.every(k => k.kind === 'array')).toBe(true)
+    // Inner arrays hold two ints each.
+    expect(kids[0].children().map(k => k.label)).toEqual(['[0]', '[1]'])
+    expect(kids[0].children()[1].path).toEqual([0, 1])
+  })
+
+  it('leaves scalar/pointer leaves childless', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    expect(x.arity).toBe(0)
+    expect(x.children()).toEqual([])
+  })
+
+  it('materializes children lazily — a sibling is not expanded until asked', () => {
+    const { cpp, adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const spy = vi.spyOn(cpp.context.memory, 'readScalar')
+    const heap = lens.roots().filter(r => r.scope === 'heap')
+    expect(heap.length).toBe(2)
+    // roots() built the heap struct roots but not their fields.
+    const before = spy.mock.calls.length
+    heap[0].children() // reads node0's val + next
+    const afterFirst = spy.mock.calls.length
+    expect(afterFirst).toBeGreaterThan(before)
+    // The sibling's fields are still unmaterialized until we ask.
+    heap[1].children()
+    expect(spy.mock.calls.length).toBeGreaterThan(afterFirst)
+    spy.mockRestore()
+  })
+
+  it('descendants() is pre-order and excludes self; pointers are never children', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const heapNode = lens.roots().find(r => r.scope === 'heap')!
+    const desc = [...heapNode.descendants()]
+    // Node { int val; Node* next } → two direct descendants, both leaves.
+    expect(desc.map(d => d.label)).toEqual(['val', 'next'])
+    expect(desc).not.toContain(heapNode)
+    // The pointer's target is NOT among the descendants (containment).
+    const next = desc.find(d => d.label === 'next')!
+    if (next.pointer?.targetRoot)
+      expect(desc).not.toContain(next.pointer.targetRoot)
+  })
+})
+
+// ── pointers() + referrersOf() ────────────────────────────────────
+
+describe('cppValuesLens · pointers + referrers', () => {
+  it('enumerates every non-null pointer edge with dangling flags', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const edges = lens.pointers()
+    // Expected non-null edges: a→Node1, b→Node2, dead→freed (dangling),
+    // Node2.next→Node1. NULL pointers (a->next, nullp) produce no edge.
+    expect(edges).toHaveLength(4)
+    const danglers = edges.filter(e => e.dangling)
+    expect(danglers).toHaveLength(1)
+    expect(danglers[0].from.varName).toBe('dead')
+    // No edge is a NULL pointer.
+    expect(edges.every(e => !e.from.pointer!.isNull)).toBe(true)
+    // Every edge's `to` matches its source node's resolved target.
+    for (const e of edges)
+      expect(e.to.address).toBe(e.from.pointer!.raw)
+  })
+
+  it('referrersOf returns every pointer whose target root contains the query', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    const a = rootByName(lens, 'a')!
+    const node1Addr = a.pointer!.raw! // the heap Node `a` points at
+    const node1Root = lens.at(node1Addr)!.root
+
+    const referrers = lens.referrersOf(node1Addr)
+    // `a` (the stack var) and Node2.next both point at Node1.
+    expect(referrers.length).toBe(2)
+    expect(referrers.every(r => r.pointer!.targetRoot === node1Root)).toBe(true)
+    expect(referrers.some(r => r.varName === 'a')).toBe(true)
+  })
+
+  it('referrersOf is empty for an unreferenced location', () => {
+    const { adapter, lens } = makeHarness(PROG_SCALARS)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    expect(lens.referrersOf(x.loc.address!)).toEqual([])
+  })
+})
+
+// ── total-function guarantee ──────────────────────────────────────
+
+describe('cppValuesLens · total functions', () => {
+  it('never throws across a broad address sweep + enumeration', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    expect(() => {
+      lens.roots()
+      lens.pointers()
+      for (let addr = -8; addr < 16500; addr += 1) {
+        lens.at(addr)
+        lens.referrersOf(addr)
+      }
+      // Walk every node's fields — resolution must never throw.
+      for (const root of lens.roots()) {
+        for (const node of [root, ...root.descendants()]) {
+          void node.display
+          void node.scalar
+          void node.pointer
+          void node.arity
+          node.children()
+        }
+      }
+    }).not.toThrow()
+  })
+
+  it('at() on address 0 (NULL sentinel) is null, not a throw', () => {
+    const { adapter, lens } = makeHarness(PROG_POINTERS)
+    stepToBreakpoint(adapter)
+    expect(lens.at(0)).toBeNull()
+  })
+})
+
+// ── memoization ───────────────────────────────────────────────────
+
+describe('cppValuesLens · memoization', () => {
+  it('returns the same node identity for repeated at() within a version', () => {
+    const { adapter, lens } = makeHarness(PROG_MEMO)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    const a1 = lens.at(x.loc.address!)
+    const a2 = lens.at(x.loc.address!)
+    expect(a1).toBe(a2)
+    // roots array is memoized too.
+    expect(lens.roots()).toBe(lens.roots())
+    expect(lens.pointers()).toBe(lens.pointers())
+  })
+
+  it('mints new node identity after a step (version bump invalidates the cache)', () => {
+    const { adapter, lens } = makeHarness(PROG_MEMO)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    const addr = x.loc.address!
+    const before = lens.at(addr)!
+    expect(before.display).toBe('42')
+    // Fine-grained stepping: advance until the `x = 43` assignment lands.
+    for (let i = 0; i < 20 && lens.at(addr)?.display !== '43'; i++)
+      adapter.step()
+    const after = lens.at(addr)
+    expect(after).not.toBeNull()
+    expect(after).not.toBe(before) // version bump minted a fresh node
+    expect(after!.display).toBe('43')
+  })
+})

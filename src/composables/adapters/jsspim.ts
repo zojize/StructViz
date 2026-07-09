@@ -827,6 +827,9 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
       },
     },
     symbols: null,
+    // No typed memory model — the DS view, FieldTable, and pointer arrows
+    // stay dark for MIPS (design §3.1: jsspim opts out of the values lens).
+    values: null,
     query: {
       readByte: readByteImpl,
       isByteWritten: isByteWrittenImpl,

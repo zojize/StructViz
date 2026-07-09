@@ -24,6 +24,7 @@ function makeStubAdapter(id: string): AdapterHandle {
     registers: null,
     disassembly: null,
     symbols: null,
+    values: null,
     query: {
       readByte: () => null,
       isByteWritten: () => false,
