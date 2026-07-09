@@ -34,6 +34,11 @@ export function useEditorHighlightBridge(opts: {
 }): void {
   const { hover, context, adapter, editorRef } = opts
 
+  // Deliberately NOT symbols.nameAt (despite the design doc's original §5
+  // table): nameAt structurally excludes caller frames, so hovering a dimmed
+  // caller-scope card/byte would stop highlighting its variable. The values
+  // root carries the containment-correct name for every scope. Recorded as a
+  // design amendment in docs/design/2026-07-09-adapter-contract-v2.md §5.
   function nameFor(addr: number): string | null {
     return adapter.value.values?.at(addr)?.root.varName ?? null
   }
