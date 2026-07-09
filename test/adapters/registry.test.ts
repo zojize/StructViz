@@ -16,7 +16,6 @@ function makeStubAdapter(id: string): AdapterHandle {
       currentLocation: null,
       stdout: '',
       error: null,
-      allocations: new Map(),
     },
     version: ref(0) as Readonly<Ref<number>>,
     recentEvents: ref([]) as Readonly<Ref<readonly AdapterEvent[]>>,
@@ -28,9 +27,6 @@ function makeStubAdapter(id: string): AdapterHandle {
     query: {
       readByte: () => null,
       isByteWritten: () => false,
-      findAllocation: () => null,
-      describeByte: () => null,
-      readScalar: () => 0,
     },
     init: () => {},
     step: () => ({ done: false, hitBreakpoint: false }),

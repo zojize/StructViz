@@ -88,11 +88,6 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     get currentLocation() { return currentLocation.value },
     get stdout() { return '' },
     get error() { return adapterError.value },
-    get allocations() {
-      // eslint-disable-next-line ts/no-unused-expressions
-      ctx.memoryVersion
-      return ctx.memory.space.allocations
-    },
   }
 
   function init(): void {
@@ -206,16 +201,6 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     query: {
       readByte: readByteImpl,
       isByteWritten: isByteWrittenImpl,
-      findAllocation(addr) {
-        return ctx.memory.findAllocation(addr) ?? null
-      },
-      describeByte(addr) {
-        const d = ctx.memory.describeByte(addr)
-        return d ?? null
-      },
-      readScalar(addr, type) {
-        return ctx.memory.readScalar(addr, type)
-      },
     },
     init,
     step,

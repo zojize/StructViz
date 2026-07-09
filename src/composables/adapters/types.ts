@@ -1,11 +1,8 @@
 // src/composables/adapters/types.ts
 import type { Ref } from 'vue'
 import type { LayoutNode } from '../interpreter/layout'
-import type { Allocation, CppPrimitiveType, CppType, MemoryRegion } from '../interpreter/types'
+import type { CppType, MemoryRegion } from '../interpreter/types'
 import type { ValuesLens } from './values'
-
-/** A scalar type the adapter can decode in one shot — primitives + pointer types. */
-export type ScalarType = CppPrimitiveType | { type: 'pointer', to: CppType }
 
 /** 1-based source location. column / length absent ⇒ whole-line highlight. */
 export interface SourceLocation {
@@ -75,12 +72,8 @@ export interface RegisterInfo {
 /**
  * Core mandatory state (contract v2). Region/register metadata moved into
  *  their capability lenses; `frames` was removed (no producers). `pc` stays
- *  on core state per design §2.
- *
- *  `allocations` is a TRANSITIONAL survivor: the byte-overlay + pointer-
- *  enumeration consumers still read it per-adapter (empty for register
- *  machines, populated for cpp). It is absorbed by the values lens (Task 3)
- *  and deleted from core state in Task 4.
+ *  on core state per design §2. The typed allocation map was absorbed by the
+ *  values lens (`roots()`/`at()`) and deleted here in Task 4.
  */
 export interface AdapterState {
   halted: boolean
@@ -92,7 +85,6 @@ export interface AdapterState {
   currentLocation: SourceLocation | null
   stdout: string
   error: AdapterError | null
-  allocations: ReadonlyMap<number, Allocation>
 }
 
 export interface StepResult {
@@ -136,30 +128,14 @@ export interface SymbolsLens {
 }
 
 /**
- * TRANSITIONAL read-side query surface. The typed reads (`findAllocation`,
- *  `describeByte`, `readScalar`) are absorbed by the values lens (Task 3) and
- *  this surface is dissolved in Task 4; `readByte`/`isByteWritten` mirror the
- *  memory lens until their consumers migrate. Register + disassembly reads
- *  moved onto their lenses.
+ * TRANSITIONAL byte-read surface. The v1 typed-value reads were absorbed by
+ *  the values lens and deleted in Task 4; only the raw byte reads remain,
+ *  mirroring the memory lens for the handful of number-view consumers (byte
+ *  cells, raw-byte detail, the MIPS snapshot hook) not yet on `memory.*`.
  */
 export interface AdapterQuery {
   readByte: (address: number) => number | null
   isByteWritten: (address: number) => boolean
-  findAllocation: (address: number) => Allocation | null
-  describeByte: (address: number) => {
-    allocation: Allocation
-    path: (string | number)[]
-    leafType: CppType
-    isPadding: boolean
-    leafBase: number
-    leafSize: number
-  } | null
-  /**
-   * Read a scalar value (primitive or pointer) from memory. Throws on
-   *  null pointer, OOB, or use-after-free. Adapters that don't expose
-   *  a typed memory model may throw `unsupported`.
-   */
-  readScalar: (address: number, type: ScalarType) => number | boolean
 }
 
 interface BaseEvent {

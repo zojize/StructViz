@@ -497,7 +497,6 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     },
     get stdout() { return stdout.value },
     get error() { return adapterError.value },
-    get allocations() { return new Map() },
   }
 
   /**
@@ -833,11 +832,6 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     query: {
       readByte: readByteImpl,
       isByteWritten: isByteWrittenImpl,
-      findAllocation() { return null },
-      describeByte() { return null },
-      readScalar() {
-        throw new Error('jsspim adapter: readScalar not implemented (no typed memory model)')
-      },
     },
     init,
     step,

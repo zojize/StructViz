@@ -5,10 +5,16 @@ import { inject, provide } from 'vue'
 
 /**
  * TRANSITIONAL escape hatch for UI that still reads the cpp interpreter
- * directly (DS view, FieldTable, statement addressing). Each member's
- * consumers are burned down by the values lens in later tasks; when the
- * list hits zero this file is deleted. Endianness moved onto the memory
- * lens (`adapter.memory`).
+ * directly. After Task 4 the values lens absorbed every typed-value consumer;
+ * the ONLY remaining injected reader is DataStructureView, which reads
+ * `context.structMeta` (per-struct arrowAnchor / arrowSize) — display metadata
+ * the values lens deliberately doesn't carry. Burn-down owner: a future
+ * struct-display / layout lens; when that lands this file is deleted.
+ *
+ * (index.vue also holds `context` directly — NOT via this injection — for the
+ * editor current-node highlight, useStatementAddresses, memoryDiff, and the
+ * dev `__viz` pausedAt/endianness; those are separate survivors.)
+ *
  * Null when the active language has no cpp interpreter (MIPS).
  */
 export interface CppInternals {

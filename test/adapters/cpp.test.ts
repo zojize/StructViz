@@ -80,20 +80,21 @@ describe('cppAdapter', () => {
     expect(adapter.recentEvents.value.some(e => e.kind === 'halt')).toBe(true)
   })
 
-  it('query.findAllocation passes through to MemoryManager', () => {
-    const tree = treeOf(`int main() { int x = 5; return 0; }`)
+  it('exposes a values lens that resolves live allocations', () => {
+    const tree = treeOf(`int main() { int x = 5; breakpoint(); return 0; }`)
     const cpp = useCppInterpreter(tree)
     const adapter = useCppAdapter(cpp)
     adapter.init()
+    expect(adapter.values).not.toBeNull()
     let n = 0
-    while (adapter.state.allocations.size <= 1 && n < 10) {
+    while (!adapter.values!.roots().some(r => r.varName === 'x') && n < 20) {
       adapter.step()
       n++
     }
-    const someAlloc = [...adapter.state.allocations.values()].find(a => a.base > 0)
-    expect(someAlloc).toBeDefined()
-    const found = adapter.query.findAllocation(someAlloc!.base)
-    expect(found?.base).toBe(someAlloc!.base)
+    const x = adapter.values!.roots().find(r => r.varName === 'x')
+    expect(x).toBeDefined()
+    // at() on the variable's byte resolves back to its owning root.
+    expect(adapter.values!.at(x!.loc.address!)!.root).toBe(x)
   })
 
   it('reset returns to halted with empty event log', () => {
