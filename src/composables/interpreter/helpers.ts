@@ -1,6 +1,7 @@
-import type { AdapterQuery } from '../adapters/types'
+import type { ValueNode, ValuesLens } from '../adapters/values'
 import type { PointerArrow } from '../useHoverHighlight'
 import type { CppType, CppValue } from './types'
+import { arrowOf } from '../adapters/values'
 import { NULL_ADDRESS } from './types'
 
 export function asserts(condition: any, message?: string): asserts condition {
@@ -57,48 +58,20 @@ export function formatAddr(addr: number): string {
   return `0x${addr.toString(16).padStart(3, '0')}`
 }
 
-export function formatValue(value: CppValue): string {
-  if (typeof value === 'number' || typeof value === 'boolean')
-    return String(value)
-  if (typeof value === 'object') {
-    if (value.type === 'pointer')
-      return value.address === NULL_ADDRESS ? 'NULL' : formatAddr(value.address)
-    if (value.type === 'struct')
-      return `${value.name} {...}`
-    if (value.type === 'array')
-      return `[${value.length}]`
-  }
-  return String(value)
-}
-
-export function isPointerValue(value: CppValue): value is { type: 'pointer', address: number } {
-  return typeof value === 'object' && value.type === 'pointer'
-}
-
 /**
  * Resolve the byte at `address` to the pointer arrow it represents, or null
- *  when the byte isn't part of a live pointer scalar. Returns null for
- *  padding, dead allocations, non-pointer leaf types, or if reading the
- *  scalar throws (e.g. UseAfterFreeError on a freed alloc — caller stays
- *  responsible for surfacing that, we just suppress the arrow). Shared by
- *  ByteMap (hover sync), MemoryMap (pinned arrows), and DataStructureView
- *  (DS-view arrow / pointer-card hover) — three sites that previously
- *  reimplemented this same shape.
+ *  when the byte isn't part of a live pointer scalar (padding, dead/absent
+ *  allocation, non-pointer leaf, or an addressless object producer). A thin
+ *  wrapper over the values lens: `at()` finds the owning leaf and `arrowOf`
+ *  yields the numeric glue arrow (total function — never throws). `null` lens
+ *  (MIPS) yields no arrow. Shared by ByteMap (hover sync), MemoryMap (pinned
+ *  arrows), and DataStructureView (DS-view arrow / pointer-card hover).
  */
-export function resolvePointerArrow(query: AdapterQuery, address: number): PointerArrow | null {
-  const info = query.describeByte(address)
-  if (!info || info.isPadding || info.allocation.dead)
+export function resolvePointerArrow(lens: ValuesLens | null, address: number): PointerArrow | null {
+  const node: ValueNode | null = lens?.at(address) ?? null
+  if (!node)
     return null
-  const leafType = info.leafType
-  if (typeof leafType !== 'object' || leafType.type !== 'pointer')
-    return null
-  try {
-    const target = query.readScalar(info.leafBase, leafType) as number
-    return { source: info.leafBase, sourceSize: info.leafSize, target }
-  }
-  catch {
-    return null
-  }
+  return arrowOf(node)
 }
 
 export function castIfNull(type: CppType, value: CppValue | null): CppValue {

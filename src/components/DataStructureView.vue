@@ -1,13 +1,12 @@
 <script setup lang="ts">
+import type { ValueNode } from '~/composables/adapters/values'
 import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
-import type { DataItem } from '~/composables/useDsItems'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, resolvePointerArrow } from '~/composables/interpreter/helpers'
-import { useDsItems } from '~/composables/useDsItems'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { usePlacementEngine } from '~/composables/usePlacementEngine'
@@ -29,21 +28,22 @@ const emit = defineEmits<{
  *  nudges don't thrash the pointer back and forth. */
 const RELOCATION_HYSTERESIS = 40
 
-// useCppInternals is the transitional escape hatch for cpp-specific state
-// (envStack, structLayouts, currentNode) that isn't part of the adapter
-// contract yet. memoryVersion + findAllocation route through the adapter.
-// DataStructureView only mounts for cpp (index.vue renders DisassemblyView
-// for MIPS instead), so internals is always present here.
+// useCppInternals is retained only for per-struct display metadata
+// (structMeta: arrowAnchor / arrowSize), which has no values-lens equivalent.
+// Every value read (roots, pointer targets, arrows) routes through the values
+// lens. DataStructureView only mounts for cpp (index.vue renders
+// DisassemblyView for MIPS instead), so internals is always present here.
 const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
-const pointerGraph = usePointerGraph(internals!.context)
+const pointerGraph = usePointerGraph(() => adapter.value.values)
 
-const { standaloneItems } = useDsItems()
+/** Top-level value roots (stack locals, dimmed caller frames, globals, heap). */
+const roots = computed(() => adapter.value.values?.roots() ?? [])
 
 // ---- Whether anything is shown ----
 
-const hasContent = computed(() => standaloneItems.value.length > 0)
+const hasContent = computed(() => roots.value.length > 0)
 
 function isNodeHighlighted(address: number): boolean {
   return hover.address.value === address
@@ -136,8 +136,8 @@ placementRef = placement
 /** Reverse map: address → placement key (O(1) lookup) */
 const addressKeyMap = computed(() => {
   const map = new Map<number, string>()
-  for (const item of standaloneItems.value)
-    map.set(item.address, `item-${item.address}`)
+  for (const node of roots.value)
+    map.set(node.loc.address!, `item-${node.loc.address!}`)
   return map
 })
 
@@ -152,39 +152,28 @@ const treePlacement = useTreePlacement({
   structMeta: internals?.context.structMeta,
 })
 
-/** Resolve a pointer item's target allocation base, or null if the pointer
- *  is null / points outside any live allocation. */
-function pointerTargetBase(item: DataItem): number | null {
-  if (typeof item.type !== 'object' || item.type.type !== 'pointer')
+/** Resolve a pointer node's target allocation base, or null if the pointer
+ *  is null / points outside any live allocation. targetRoot is the value
+ *  lens's pre-resolved owning root of the target (null for null/dangling). */
+function pointerTargetBase(node: ValueNode): number | null {
+  if (node.kind !== 'pointer')
     return null
-  let raw: number
-  try {
-    raw = adapter.value.query.readScalar(item.address, item.type) as number
-  }
-  catch {
-    return null
-  }
-  if (!raw)
-    return null
-  const alloc = adapter.value.query.findAllocation(raw)
-  if (!alloc || alloc.dead)
-    return null
-  return alloc.base
+  return node.pointer?.targetRoot?.loc.address ?? null
 }
 
 interface PlaceableItem {
   address: number
   key: string
   isPointer: boolean
-  item: DataItem
+  item: ValueNode
 }
 
 const placeableItems = computed((): PlaceableItem[] =>
-  standaloneItems.value.map(item => ({
-    address: item.address,
-    key: `item-${item.address}`,
-    isPointer: item.kind === 'pointer',
-    item,
+  roots.value.map(node => ({
+    address: node.loc.address!,
+    key: `item-${node.loc.address!}`,
+    isPointer: node.kind === 'pointer',
+    item: node,
   })),
 )
 
@@ -570,15 +559,15 @@ function onArrowHoverField(fieldAddress: number | null) {
     hover.setPointerArrow(null)
     return
   }
-  hover.setPointerArrow(resolvePointerArrow(adapter.value.query, fieldAddress))
+  hover.setPointerArrow(resolvePointerArrow(adapter.value.values, fieldAddress))
 }
 
-function onItemEnter(item: DataItem) {
-  hover.setHover(item.address, 'ds')
+function onItemEnter(node: ValueNode) {
+  hover.setHover(node.loc.address!, 'ds')
   // Hovering a primitive pointer card mirrors the effect of hovering its
   // byte in ByteMap — MemoryMap draws the primary arrow.
-  if (item.kind === 'pointer')
-    hover.setPointerArrow(resolvePointerArrow(adapter.value.query, item.address))
+  if (node.kind === 'pointer')
+    hover.setPointerArrow(resolvePointerArrow(adapter.value.values, node.loc.address!))
 }
 
 function onItemLeave() {
@@ -588,13 +577,13 @@ function onItemLeave() {
 /** True when a CanvasArrow hover is pointing at the pointer this card holds
  *  (primitive pointer items only — struct fields already highlight via
  *  `data-field-addr` inside DSValue). */
-function isArrowSourceItem(item: DataItem): boolean {
-  return item.kind === 'pointer' && hover.fieldAddress.value === item.address
+function isArrowSourceItem(node: ValueNode): boolean {
+  return node.kind === 'pointer' && hover.fieldAddress.value === node.loc.address
 }
 
 // ---- Color/shape for types ----
 
-const kindColors: Record<DataItem['kind'], string> = {
+const kindColors: Partial<Record<ValueNode['kind'], string>> = {
   int: 'border-blue-400 dark:border-blue-500',
   float: 'border-amber-400 dark:border-amber-500',
   char: 'border-purple-400 dark:border-purple-500',
@@ -604,7 +593,7 @@ const kindColors: Record<DataItem['kind'], string> = {
   array: 'border-orange-400 dark:border-orange-500',
 }
 
-const kindBg: Record<DataItem['kind'], string> = {
+const kindBg: Partial<Record<ValueNode['kind'], string>> = {
   int: 'bg-blue-500/5',
   float: 'bg-amber-500/5',
   char: 'bg-purple-500/5',
@@ -676,35 +665,34 @@ const kindBg: Record<DataItem['kind'], string> = {
     >
       <!-- Data items -->
       <div
-        v-for="item in standaloneItems"
-        :key="item.address"
-        :data-testid="`ds-item-${item.address}`"
-        :data-drag-key="`item-${item.address}`"
-        :data-place-key="`item-${item.address}`"
+        v-for="node in roots"
+        :key="node.loc.address!"
+        :data-testid="`ds-item-${node.loc.address}`"
+        :data-drag-key="`item-${node.loc.address}`"
+        :data-place-key="`item-${node.loc.address}`"
         class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
         :class="[
-          kindColors[item.kind],
-          kindBg[item.kind],
-          isNodeSelected(item.address) ? 'outline outline-2 outline-blue-400' : '',
-          isHoverBoosted(item.address) ? 'bg-blue-500/20!' : '',
-          !isHoverBoosted(item.address) && isStatementLhs(item.address) ? 'bg-blue-500/10!' : '',
-          !isHoverBoosted(item.address) && isStatementRhs(item.address) && !isStatementLhs(item.address) ? 'bg-green-500/10!' : '',
-          !hasCodeHighlight(item.address) && isArrowSourceItem(item) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
-          !hasCodeHighlight(item.address) && isNodeHighlighted(item.address) && !isArrowSourceItem(item) ? 'bg-blue-500/10!' : '',
-          item.dimmed ? 'opacity-40' : '',
+          kindColors[node.kind],
+          kindBg[node.kind],
+          isNodeSelected(node.loc.address!) ? 'outline outline-2 outline-blue-400' : '',
+          isHoverBoosted(node.loc.address!) ? 'bg-blue-500/20!' : '',
+          !isHoverBoosted(node.loc.address!) && isStatementLhs(node.loc.address!) ? 'bg-blue-500/10!' : '',
+          !isHoverBoosted(node.loc.address!) && isStatementRhs(node.loc.address!) && !isStatementLhs(node.loc.address!) ? 'bg-green-500/10!' : '',
+          !hasCodeHighlight(node.loc.address!) && isArrowSourceItem(node) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
+          !hasCodeHighlight(node.loc.address!) && isNodeHighlighted(node.loc.address!) && !isArrowSourceItem(node) ? 'bg-blue-500/10!' : '',
+          node.scope === 'caller' ? 'opacity-40' : '',
         ]"
-        :style="getItemStyle(`item-${item.address}`)"
-        @click="!didDrag && emit('selectNode', item.address)"
-        @pointerenter="onItemEnter(item)"
+        :style="getItemStyle(`item-${node.loc.address}`)"
+        @click="!didDrag && emit('selectNode', node.loc.address!)"
+        @pointerenter="onItemEnter(node)"
         @pointerleave="onItemLeave()"
       >
         <div class="mb-0.5 flex items-baseline gap-1.5 text-[10px]">
-          <span class="text-gray-600 font-semibold dark:text-gray-400">{{ item.label }}</span>
-          <span class="text-gray-400">{{ formatAddr(item.address) }}</span>
+          <span class="text-gray-600 font-semibold dark:text-gray-400">{{ node.label }}</span>
+          <span class="text-gray-400">{{ formatAddr(node.loc.address!) }}</span>
         </div>
         <DSValue
-          :address="item.address"
-          :type="item.type"
+          :node="node"
           :highlighted-field-address="hover.fieldAddress.value"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"

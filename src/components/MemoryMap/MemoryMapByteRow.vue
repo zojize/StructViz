@@ -19,12 +19,15 @@ defineEmits<{
 
 const adapter = useActiveAdapter()
 
-/** Per-cell info for each of the bytesPerRow slots in the row. All reads
- *  go through the adapter contract so this works for any backend (cpp,
- *  JsSpim, future). */
+/** Per-cell info for each of the bytesPerRow slots in the row. Byte value +
+ *  written status come from the memory-side query; typed shape (kind /
+ *  padding / allocation boundary) from the values lens. The lens's `at()`
+ *  self-taps the adapter version; `query` reads don't, so keep an explicit
+ *  version tap so the row re-renders each step for MIPS too (values null). */
 const cells = computed(() => {
   void adapter.value.version.value
   const q = adapter.value.query
+  const values = adapter.value.values
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
     const addr = props.rowStart + i
     // Word-aligned cell that isn't the row's own start — draws a subtle
@@ -32,24 +35,25 @@ const cells = computed(() => {
     // row's first cell never gets one; the row boundary already delimits it.
     const wordStart = addr % 4 === 0 && addr !== props.rowStart
     if (addr >= props.bufferLength) {
-      return { addr, inBuffer: false, isNull: false, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined, wordStart }
+      return { addr, inBuffer: false, isNull: false, byte: 0, hasAllocation: false, isPadding: false, isBoundary: false, isLive: false, kind: null, wordStart }
     }
     if (addr === 0) {
-      return { addr, inBuffer: true, isNull: true, byte: 0, allocation: undefined, isPadding: false, isDead: false, isBoundary: false, isLive: false, leafType: undefined, wordStart }
+      return { addr, inBuffer: true, isNull: true, byte: 0, hasAllocation: false, isPadding: false, isBoundary: false, isLive: false, kind: null, wordStart }
     }
-    const alloc = q.findAllocation(addr)
-    const desc = q.describeByte(addr)
+    // Owning leaf node (null for unallocated / dead / MIPS). `root.loc.address`
+    // is the top-level allocation base — a boundary when it equals this byte.
+    const node = values?.at(addr) ?? null
+    const isPadding = node?.kind === 'padding'
     return {
       addr,
       inBuffer: true,
       isNull: false,
       byte: q.readByte(addr) ?? 0,
-      allocation: alloc ?? undefined,
-      isPadding: desc?.isPadding ?? false,
-      isDead: alloc?.dead ?? false,
-      isBoundary: alloc?.base === addr,
+      hasAllocation: node !== null,
+      isPadding,
+      isBoundary: node != null && node.root.loc.address === addr,
       isLive: q.isByteWritten(addr),
-      leafType: desc?.leafType,
+      kind: node && !isPadding ? node.kind : null,
       wordStart,
     }
   })
@@ -96,12 +100,11 @@ const addrLabel = computed(() => {
         v-else
         :address="cell.addr"
         :byte="cell.byte"
-        :allocation="cell.allocation"
+        :has-allocation="cell.hasAllocation"
         :is-padding="cell.isPadding"
-        :is-dead="cell.isDead"
         :is-boundary="cell.isBoundary"
         :is-live="cell.isLive"
-        :leaf-type="cell.leafType"
+        :kind="cell.kind"
         :word-start="cell.wordStart"
         class="w-8 shrink-0"
         @hover="$emit('hover', $event)"

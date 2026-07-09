@@ -1,22 +1,21 @@
 <script setup lang="ts">
-import type { Allocation, CppType } from '~/composables/interpreter/types'
+import type { ValueNode } from '~/composables/adapters/values'
 import FieldTable from '~/components/FieldTable.vue'
 
 defineProps<{
   selectedAddress: number | null
-  /** Resolved allocation for the selected address; null when the click landed
-   *  outside any live allocation (raw bytes case). */
-  selectedAlloc: Allocation | null
-  /** CppType derived from selectedAlloc's layout; null when no alloc. */
-  selectedType: CppType | null
+  /** Root value node for the selected address; null when the click landed
+   *  outside any live allocation (raw bytes case) or the language has no
+   *  values lens (MIPS). */
+  selectedNode: ValueNode | null
   /** When clicking a struct field's byte, the byte-level detail (address +
-   *  value + path + leafType) so FieldTable can highlight that row. Null
+   *  value + path + type) so FieldTable can highlight that row. Null
    *  when the click selected the allocation root. */
   selectedByteDetail: {
     address: number
     byte: number
-    path: (string | number)[]
-    leafType: CppType
+    path: readonly (string | number)[]
+    typeLabel: string
     isPadding: boolean
   } | null
   /** Raw byte info — used when no live allocation backs the address (MIPS
@@ -50,9 +49,8 @@ const emit = defineEmits<{
       />
     </div>
     <FieldTable
-      v-if="selectedAlloc && selectedType"
-      :address="selectedAddress!"
-      :type="selectedType!"
+      v-if="selectedNode"
+      :node="selectedNode"
       :changed-addresses="changedAddresses"
       :byte-detail="selectedByteDetail"
       @navigate="emit('navigate', $event)"

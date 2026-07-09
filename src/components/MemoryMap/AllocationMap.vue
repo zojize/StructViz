@@ -1,15 +1,12 @@
 <script setup lang="ts">
-import type { LayoutNode } from '~/composables/interpreter/layout'
-import type { Allocation, CppType, CppValue } from '~/composables/interpreter/types'
+import type { ValueNode } from '~/composables/adapters/values'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, useTemplateRef, watch } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
-import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr, formatType, isPointerValue } from '~/composables/interpreter/helpers'
-import { fieldNodeToType, layoutToType } from '~/composables/interpreter/layout'
+import { formatAddr } from '~/composables/interpreter/helpers'
 import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 
@@ -27,105 +24,44 @@ const emit = defineEmits<{
   selectCell: [address: number]
 }>()
 
-// AllocationMap retains the transitional cppInternals escape hatch for
-// cpp-specific envStack / callStack / globalEnv / structLayouts, none of
-// which exist on the adapter contract yet. Typed memory reads route
-// through the adapter.
 const adapter = useActiveAdapter()
-const internals = useCppInternals()
 const hover = useHoverHighlight()
 
-// ---- Synthetic cell type (mirrors the shim in MemoryCell.vue) ----
+// Top-level value roots from the values lens. The stack column shows non-heap
+// roots (in-scope locals, dimmed caller frames, and globals); the heap column
+// shows anonymous heap allocations. Sub-allocations, dead allocations, and
+// NULL are already excluded by the lens.
+const roots = computed(() => adapter.value.values?.roots() ?? [])
+const stackRoots = computed(() => roots.value.filter(r => r.scope !== 'heap'))
+const heapRoots = computed(() => roots.value.filter(r => r.scope === 'heap'))
+const stackAllocCount = computed(() => stackRoots.value.length)
+const heapAllocCount = computed(() => heapRoots.value.length)
 
-interface SyntheticCell {
-  address: number
-  type: CppType
-  value: CppValue
-  region: import('~/composables/interpreter/types').MemoryRegion
-  dead: boolean
-}
+interface FieldRow { key: string, name: string, node: ValueNode }
 
-// ---- Helpers ----
-
-function readByLayout(address: number, node: LayoutNode): CppValue {
-  if (node.kind === 'struct') {
-    return { type: 'struct', name: node.structName, base: address }
-  }
-  if (node.kind === 'array') {
-    return { type: 'array', base: address, length: node.length, elementType: fieldNodeToType(node.element) }
-  }
-  // scalar — node.type is CppPrimitiveType | PointerType
-  try {
-    const raw = adapter.value.query.readScalar(address, node.type)
-    // Wrap pointer reads into the transient CppValue object shape so isPointerValue() works downstream.
-    if (typeof node.type === 'object' && node.type.type === 'pointer')
-      return { type: 'pointer', address: raw as number }
-    return raw
-  }
-  catch {
-    return 0
-  }
-}
-
-function readValue(address: number, alloc: Allocation): CppValue {
-  return readByLayout(address, alloc.layout)
-}
-
-function makeSyntheticCell(address: number, alloc: Allocation): SyntheticCell {
-  return {
-    address,
-    type: layoutToType(alloc),
-    value: readValue(address, alloc),
-    region: alloc.region,
-    dead: alloc.dead,
-  }
-}
-
-/** Build a field-values map for a struct allocation (equivalent to old getFieldValues) */
-function getFieldValues(address: number, alloc: Allocation): Map<string, { type: CppType, value: CppValue, address: number }> | undefined {
-  if (alloc.layout.kind !== 'struct')
-    return undefined
-  const structName = alloc.layout.structName
-  const layout = internals?.context.structLayouts[structName]
-  if (!layout || layout.kind !== 'struct')
-    return undefined
-  const map = new Map<string, { type: CppType, value: CppValue, address: number }>()
-
-  // Expand array fields into one row per element (e.g. `keys[0]`, `keys[1]`,
-  // `children[0]`…) so the user sees every byte accounted for and the
-  // current-statement highlight can land on the exact element being
-  // written. Nested arrays recurse with subscript prefixes.
-  function flattenArray(prefix: string, elemNode: LayoutNode, elemAddr: number, length: number, stride: number) {
-    for (let i = 0; i < length; i++) {
-      const addr = elemAddr + i * stride
-      const subscript = `${prefix}[${i}]`
-      if (elemNode.kind === 'array') {
-        flattenArray(subscript, elemNode.element, addr, elemNode.length, elemNode.stride)
-        continue
-      }
-      map.set(subscript, {
-        type: fieldNodeToType(elemNode),
-        value: readByLayout(addr, elemNode),
-        address: addr,
-      })
+/** Struct fields as flat rows for inline rendering: array fields explode to
+ *  one row per element (n-d arrays recurse with subscript prefixes); padding
+ *  is excluded (the byte view owns padding display). */
+function structFieldRows(structNode: ValueNode): FieldRow[] {
+  const rows: FieldRow[] = []
+  function flatten(prefix: string, arrayNode: ValueNode) {
+    for (const el of arrayNode.children()) {
+      if (el.kind === 'array')
+        flatten(prefix + el.label, el)
+      else
+        rows.push({ key: el.loc.key, name: prefix + el.label, node: el })
     }
   }
-
-  for (const field of layout.fields) {
-    const fieldAddr = address + field.offset
-    if (field.node.kind === 'array') {
-      flattenArray(field.name, field.node.element, fieldAddr, field.node.length, field.node.stride)
+  for (const child of structNode.children()) {
+    if (child.kind === 'padding')
+      continue
+    if (child.kind === 'array') {
+      flatten(child.label, child)
       continue
     }
-    // Read based on the FIELD'S own layout node — findAllocation would return
-    // the enclosing struct, which would mis-type primitive/pointer fields as structs.
-    map.set(field.name, {
-      type: fieldNodeToType(field.node),
-      value: readByLayout(fieldAddr, field.node),
-      address: fieldAddr,
-    })
+    rows.push({ key: child.loc.key, name: child.label, node: child })
   }
-  return map
+  return rows
 }
 
 function isFieldHighlighted(fieldAddress: number): boolean {
@@ -139,22 +75,19 @@ function isHoverTarget(address: number): boolean {
 
 /** The allocation base that currently holds an arrow's tail / head, if any.
  *  Used to tint cards violet (source) or amber (target) when an arrow is
- *  associated with them — matches the byte-level coloring in ByteMapOverlay. */
+ *  associated with them — matches the byte-level coloring in ByteMapOverlay.
+ *  `at()` self-taps the adapter version, so these track reactivity. */
 const arrowSourceAllocBase = computed<number | null>(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
   const a = hover.pointerArrow.value
   if (!a)
     return null
-  return adapter.value.query.findAllocation(a.source)?.base ?? null
+  return adapter.value.values?.at(a.source)?.root.loc.address ?? null
 })
 const arrowTargetAllocBase = computed<number | null>(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
   const a = hover.pointerArrow.value
   if (!a)
     return null
-  return adapter.value.query.findAllocation(a.target)?.base ?? null
+  return adapter.value.values?.at(a.target)?.root.loc.address ?? null
 })
 function isArrowSourceCard(address: number): boolean {
   return arrowSourceAllocBase.value === address
@@ -210,139 +143,16 @@ function isStatementRhs(address: number): boolean {
   return !!props.statementRhsAddresses?.has(address)
 }
 
-// ---- Stack entries ----
-
-interface StackEntry {
-  name: string
-  type: CppType
-  address: number
-  cell: SyntheticCell
-  inScope: boolean
-  fields?: Map<string, { type: CppType, value: CppValue, address: number }>
-}
-
-const stackEntries = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  const entries: StackEntry[] = []
-  if (!internals)
-    return entries
-  const envLen = internals.context.envStack.length
-
-  // All envStack entries are in the current function — never dim them
-  for (let i = envLen - 1; i >= 0; i--) {
-    const env = internals.context.envStack[i]
-    for (const [name, entry] of Object.entries(env)) {
-      const alloc = adapter.value.query.findAllocation(entry.address)
-      if (!alloc || alloc.dead)
-        continue
-      const cell = makeSyntheticCell(entry.address, alloc)
-      entries.push({
-        name,
-        type: entry.type,
-        address: entry.address,
-        cell,
-        inScope: true,
-        fields: getFieldValues(entry.address, alloc),
-      })
-    }
-  }
-
-  for (let ci = internals.context.callStack.length - 1; ci >= 0; ci--) {
-    const savedEnvs = internals.context.callStack[ci].env
-    for (let i = savedEnvs.length - 1; i >= 0; i--) {
-      const env = savedEnvs[i]
-      for (const [name, entry] of Object.entries(env)) {
-        const alloc = adapter.value.query.findAllocation(entry.address)
-        if (!alloc || alloc.dead)
-          continue
-        const cell = makeSyntheticCell(entry.address, alloc)
-        entries.push({
-          name,
-          type: entry.type,
-          address: entry.address,
-          cell,
-          inScope: false,
-          fields: getFieldValues(entry.address, alloc),
-        })
-      }
-    }
-  }
-
-  for (const [name, entry] of Object.entries(internals.context.globalEnv)) {
-    const alloc = adapter.value.query.findAllocation(entry.address)
-    if (!alloc || alloc.dead)
-      continue
-    const cell = makeSyntheticCell(entry.address, alloc)
-    entries.push({
-      name,
-      type: entry.type,
-      address: entry.address,
-      cell,
-      inScope: false,
-      fields: getFieldValues(entry.address, alloc),
-    })
-  }
-
-  return entries
-})
-
-// ---- Heap entries ----
-
-interface HeapEntry {
-  cell: SyntheticCell
-  fields?: Map<string, { type: CppType, value: CppValue, address: number }>
-}
-
-const heapEntries = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  const entries: HeapEntry[] = []
-  if (!internals)
-    return entries
-  const subAllocationBases = new Set<number>()
-
-  // First pass: collect all sub-allocation base addresses (struct fields and array elements)
-  for (const alloc of internals.context.memory.space.allocations.values()) {
-    if (alloc.dead || alloc.region !== 'heap')
-      continue
-    const l = alloc.layout
-    if (l.kind === 'struct') {
-      // All byte addresses beyond the struct base belong to fields — skip them as top-level
-      for (let i = 1; i < alloc.size; i++)
-        subAllocationBases.add(alloc.base + i)
-    }
-    else if (l.kind === 'array') {
-      for (let i = 1; i < alloc.size; i++)
-        subAllocationBases.add(alloc.base + i)
-    }
-  }
-
-  // Second pass: add all top-level heap allocations
-  for (const alloc of internals.context.memory.space.allocations.values()) {
-    if (alloc.dead || alloc.region !== 'heap')
-      continue
-    if (subAllocationBases.has(alloc.base))
-      continue
-    const cell = makeSyntheticCell(alloc.base, alloc)
-    entries.push({ cell, fields: getFieldValues(alloc.base, alloc) })
-  }
-  return entries
-})
-
-const stackAllocCount = computed(() => stackEntries.value.length)
-const heapAllocCount = computed(() => heapEntries.value.length)
-
 // Scroll highlighted cell into view
 const containerRef = useTemplateRef('memory-map-container')
 
 /** Which column (if any) contains this address — used to suppress same-column
  *  scroll when the hover originated here. */
 function columnOf(addr: number): 'stack' | 'heap' | null {
-  const a = adapter.value.query.findAllocation(addr)
-  if (!a)
+  const scope = adapter.value.values?.at(addr)?.root.scope
+  if (!scope)
     return null
-  return a.region === 'heap' ? 'heap' : 'stack'
+  return scope === 'heap' ? 'heap' : 'stack'
 }
 
 watch(hover.address, (addr) => {
@@ -385,58 +195,57 @@ watch(hover.fieldAddress, (addr) => {
         <!-- Scrollable body -->
         <div data-overlay-clip-region class="scrollbar-hidden relative min-h-0 flex flex-1 flex-col gap-1.5 overflow-y-auto overscroll-none p-1.5">
           <TransitionGroup name="stack-cell">
-            <!-- pointerenter's setHover is deliberately NOT gated on entry.inScope:
+            <!-- pointerenter's setHover is deliberately NOT gated on scope:
                  cross-view address highlighting is truthful for any live row (the
                  address exists regardless of lexical scope), while the EDITOR
-                 variable highlight stays in-scope-only via the bridge's
-                 envStack-derived map. -->
+                 variable highlight stays in-scope-only via the values lens's
+                 root.varName resolution. -->
             <div
-              v-for="entry in stackEntries"
-              :key="entry.address"
-              :data-address="entry.address"
+              v-for="node in stackRoots"
+              :key="node.loc.address!"
+              :data-address="node.loc.address"
               data-anchor-edge="left"
-              :data-testid="`stack-entry-${entry.address}`"
+              :data-testid="`stack-entry-${node.loc.address}`"
               class="cursor-pointer border border-l-3 border-gray-200 rounded-md bg-white font-mono shadow-sm transition-all duration-200 dark:border-gray-700 dark:bg-gray-900"
               :class="{
-                'outline outline-2 outline-blue-400 bg-blue-500/20!': selectedAddress === entry.address,
-                'border-l-blue-500!': isStatementLhs(entry.address),
-                'border-l-green-500!': isStatementRhs(entry.address),
-                'border-l-yellow-400!': changedAddresses.has(entry.address) && !isStatementLhs(entry.address) && !isStatementRhs(entry.address),
-                'border-l-blue-400!': isHoverTarget(entry.address) && !hasCodeHighlight(entry.address) && selectedAddress !== entry.address,
-                'ring-2 ring-blue-400/40': isHoverBoosted(entry.address),
-                'bg-purple-500/10! ring-1 ring-purple-400/60': isArrowSourceCard(entry.address) && selectedAddress !== entry.address,
-                'bg-orange-500/10! ring-1 ring-orange-400/60': isArrowTargetCard(entry.address) && selectedAddress !== entry.address,
-                'opacity-40': !entry.inScope,
+                'outline outline-2 outline-blue-400 bg-blue-500/20!': selectedAddress === node.loc.address,
+                'border-l-blue-500!': isStatementLhs(node.loc.address!),
+                'border-l-green-500!': isStatementRhs(node.loc.address!),
+                'border-l-yellow-400!': changedAddresses.has(node.loc.address!) && !isStatementLhs(node.loc.address!) && !isStatementRhs(node.loc.address!),
+                'border-l-blue-400!': isHoverTarget(node.loc.address!) && !hasCodeHighlight(node.loc.address!) && selectedAddress !== node.loc.address,
+                'ring-2 ring-blue-400/40': isHoverBoosted(node.loc.address!),
+                'bg-purple-500/10! ring-1 ring-purple-400/60': isArrowSourceCard(node.loc.address!) && selectedAddress !== node.loc.address,
+                'bg-orange-500/10! ring-1 ring-orange-400/60': isArrowTargetCard(node.loc.address!) && selectedAddress !== node.loc.address,
+                'opacity-40': node.scope !== 'local',
               }"
-              @click="emit('selectCell', entry.address)"
-              @pointerenter="hover.setHover(entry.address, 'stack')"
+              @click="emit('selectCell', node.loc.address!)"
+              @pointerenter="hover.setHover(node.loc.address!, 'stack')"
               @pointerleave="hover.setHover(null, null)"
             >
               <!-- Address bar: address left, var name + type right -->
               <div class="flex items-center justify-between border-b border-gray-200 rounded-t-md bg-gray-100 px-2 py-0.5 text-[10px] dark:border-gray-700 dark:bg-gray-800/80">
-                <span class="text-gray-500 dark:text-gray-400">{{ formatAddr(entry.address) }}</span>
+                <span class="text-gray-500 dark:text-gray-400">{{ formatAddr(node.loc.address!) }}</span>
                 <div class="flex items-center gap-1">
-                  <span class="text-blue-600/80 dark:text-blue-300/80">{{ entry.name }}</span>
-                  <span class="text-gray-400 dark:text-gray-500">{{ formatType(entry.type) }}</span>
+                  <span class="text-blue-600/80 dark:text-blue-300/80">{{ node.label }}</span>
+                  <span class="text-gray-400 dark:text-gray-500">{{ node.typeLabel }}</span>
                 </div>
               </div>
 
               <!-- Value area -->
               <div class="px-2 py-1 text-xs">
                 <!-- Struct: show fields -->
-                <template v-if="entry.fields">
-                  <template v-for="[name, field] in entry.fields" :key="name">
+                <template v-if="node.kind === 'struct'">
+                  <template v-for="field in structFieldRows(node)" :key="field.key">
                     <!-- Complex value (struct/array): field name then value below -->
                     <div
-                      v-if="typeof field.value === 'object' && (field.value.type === 'struct' || field.value.type === 'array')"
-                      :data-field-address="field.address"
+                      v-if="field.node.kind === 'struct' || field.node.kind === 'array'"
+                      :data-field-address="field.node.loc.address"
                       class="py-0.5 transition-colors"
                     >
-                      <span class="text-gray-500">{{ name }}:</span>
+                      <span class="text-gray-500">{{ field.name }}:</span>
                       <div class="pl-2">
                         <DSValue
-                          :address="field.address"
-                          :type="field.type"
+                          :node="field.node"
                           :highlighted-field-address="hover.fieldAddress.value"
                           :statement-lhs-addresses="statementLhsAddresses"
                           :statement-rhs-addresses="statementRhsAddresses"
@@ -448,32 +257,31 @@ watch(hover.fieldAddress, (addr) => {
                     <!-- Simple value: inline row -->
                     <div
                       v-else
-                      :data-field-address="field.address"
+                      :data-field-address="field.node.loc.address"
                       class="flex items-baseline justify-between gap-4 py-0.5 transition-colors"
                       :class="{
-                        'bg-blue-500/15 rounded px-1 -mx-1': isFieldHighlighted(field.address),
-                        'bg-blue-500/10 rounded px-1 -mx-1': isStatementLhs(field.address),
-                        'bg-green-500/10 rounded px-1 -mx-1': isStatementRhs(field.address),
+                        'bg-blue-500/15 rounded px-1 -mx-1': isFieldHighlighted(field.node.loc.address!),
+                        'bg-blue-500/10 rounded px-1 -mx-1': isStatementLhs(field.node.loc.address!),
+                        'bg-green-500/10 rounded px-1 -mx-1': isStatementRhs(field.node.loc.address!),
                       }"
                     >
-                      <span class="shrink-0 text-gray-500">{{ name }}</span>
+                      <span class="shrink-0 text-gray-500">{{ field.name }}</span>
                       <AddressLink
-                        v-if="isPointerValue(field.value)"
-                        :address="field.value.address"
-                        :source-address="field.address"
+                        v-if="field.node.kind === 'pointer'"
+                        :address="field.node.pointer?.target.address ?? 0"
+                        :source-address="field.node.loc.address!"
                         @navigate="handleClickPointer"
-                        @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, field.address)"
+                        @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, field.node.loc.address!)"
                       />
-                      <span v-else class="text-orange-600 font-semibold dark:text-orange-300">{{ field.value }}</span>
+                      <span v-else class="text-orange-600 font-semibold dark:text-orange-300">{{ field.node.display }}</span>
                     </div>
                   </template>
                 </template>
 
-                <!-- Array / Struct: recursive rendering -->
-                <template v-else-if="typeof entry.cell.value === 'object' && (entry.cell.value.type === 'array' || entry.cell.value.type === 'struct')">
+                <!-- Array: recursive rendering -->
+                <template v-else-if="node.kind === 'array'">
                   <DSValue
-                    :address="entry.address"
-                    :type="entry.type"
+                    :node="node"
                     :highlighted-field-address="hover.fieldAddress.value"
                     :statement-lhs-addresses="statementLhsAddresses"
                     :statement-rhs-addresses="statementRhsAddresses"
@@ -483,24 +291,24 @@ watch(hover.fieldAddress, (addr) => {
                 </template>
 
                 <!-- Pointer -->
-                <template v-else-if="isPointerValue(entry.cell.value)">
+                <template v-else-if="node.kind === 'pointer'">
                   <AddressLink
-                    :address="entry.cell.value.address"
-                    :source-address="entry.address"
+                    :address="node.pointer?.target.address ?? 0"
+                    :source-address="node.loc.address!"
                     @navigate="handleClickPointer"
-                    @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, entry.address)"
+                    @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, node.loc.address!)"
                   />
                 </template>
 
                 <!-- Primitive -->
                 <template v-else>
-                  <span class="text-orange-600 font-semibold dark:text-orange-300">{{ entry.cell.value }}</span>
+                  <span class="text-orange-600 font-semibold dark:text-orange-300">{{ node.display }}</span>
                 </template>
               </div>
             </div>
           </TransitionGroup>
 
-          <div v-if="stackEntries.length === 0" class="flex flex-1 items-center justify-center text-xs text-gray-500 italic">
+          <div v-if="stackRoots.length === 0" class="flex flex-1 items-center justify-center text-xs text-gray-500 italic">
             No stack variables
           </div>
         </div>
@@ -519,32 +327,31 @@ watch(hover.fieldAddress, (addr) => {
         <div data-overlay-clip-region class="scrollbar-hidden relative min-h-0 flex flex-1 flex-col gap-1.5 overflow-y-auto overscroll-none p-1.5">
           <TransitionGroup name="heap-cell">
             <MemoryCell
-              v-for="entry in heapEntries"
-              :key="entry.cell.address"
-              :data-address="entry.cell.address"
+              v-for="node in heapRoots"
+              :key="node.loc.address!"
+              :data-address="node.loc.address"
               data-anchor-edge="left"
-              :data-testid="`heap-cell-${entry.cell.address}`"
-              :cell="entry.cell"
-              :field-values="entry.fields"
-              :changed="changedAddresses.has(entry.cell.address)"
+              :data-testid="`heap-cell-${node.loc.address}`"
+              :node="node"
+              :changed="changedAddresses.has(node.loc.address!)"
               :highlighted-field-address="hover.fieldAddress.value"
               :statement-lhs-addresses="statementLhsAddresses"
               :statement-rhs-addresses="statementRhsAddresses"
               :class="{
-                'outline outline-2 outline-blue-400': selectedAddress === entry.cell.address,
-                'border-l-blue-500!': isStatementLhs(entry.cell.address),
-                'border-l-green-500!': isStatementRhs(entry.cell.address),
-                'border-l-blue-400!': isHoverTarget(entry.cell.address) && !hasCodeHighlight(entry.cell.address) && selectedAddress !== entry.cell.address,
-                'ring-2 ring-blue-400/40': isHoverBoosted(entry.cell.address),
-                'bg-purple-500/10! ring-1 ring-purple-400/60': isArrowSourceCard(entry.cell.address) && selectedAddress !== entry.cell.address,
-                'bg-orange-500/10! ring-1 ring-orange-400/60': isArrowTargetCard(entry.cell.address) && selectedAddress !== entry.cell.address,
+                'outline outline-2 outline-blue-400': selectedAddress === node.loc.address,
+                'border-l-blue-500!': isStatementLhs(node.loc.address!),
+                'border-l-green-500!': isStatementRhs(node.loc.address!),
+                'border-l-blue-400!': isHoverTarget(node.loc.address!) && !hasCodeHighlight(node.loc.address!) && selectedAddress !== node.loc.address,
+                'ring-2 ring-blue-400/40': isHoverBoosted(node.loc.address!),
+                'bg-purple-500/10! ring-1 ring-purple-400/60': isArrowSourceCard(node.loc.address!) && selectedAddress !== node.loc.address,
+                'bg-orange-500/10! ring-1 ring-orange-400/60': isArrowTargetCard(node.loc.address!) && selectedAddress !== node.loc.address,
               }"
               @click-pointer="handleClickPointer"
               @hover-pointer="handleHoverPointerHeap"
               @click-cell="emit('selectCell', $event)"
             />
           </TransitionGroup>
-          <div v-if="heapEntries.length === 0" class="flex flex-1 items-center justify-center text-xs text-gray-500 italic">
+          <div v-if="heapRoots.length === 0" class="flex flex-1 items-center justify-center text-xs text-gray-500 italic">
             No heap allocations
           </div>
         </div>

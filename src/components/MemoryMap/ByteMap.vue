@@ -4,6 +4,7 @@ import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+// resolvePointerArrow now consumes the values lens (via at() + arrowOf).
 import ByteColumn from './ByteColumn.vue'
 import RegisterPanel from './RegisterPanel.vue'
 
@@ -107,14 +108,14 @@ function onJumpDropdown(e: Event) {
 
 /** Resolve a byte address to its owning allocation's base, or the byte itself
  *  if unallocated. Padding bytes inside a struct resolve to the struct's base
- *  so the DS view lights up the enclosing node rather than a stray byte. */
+ *  (the leaf's root) so the DS view lights up the enclosing node rather than a
+ *  stray byte. MIPS (no values lens) always falls back to the raw address. */
 function resolveForHover(addr: number): number {
-  const alloc = adapter.value.query.findAllocation(addr)
-  return alloc ? alloc.base : addr
+  return adapter.value.values?.at(addr)?.root.loc.address ?? addr
 }
 
 function syncPointerArrow(addr: number): void {
-  hover.setPointerArrow(resolvePointerArrow(adapter.value.query, addr))
+  hover.setPointerArrow(resolvePointerArrow(adapter.value.values, addr))
 }
 
 function onColumnHover(regionId: string, addr: number | null) {

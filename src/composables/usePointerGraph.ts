@@ -1,7 +1,6 @@
-import type { LayoutNode } from '~/composables/interpreter/layout'
-import type { ArrowStyle, FieldDirection, InterpreterContext } from '~/composables/interpreter/types'
+import type { ValuesLens } from '~/composables/adapters/values'
+import type { ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
 import { computed } from 'vue'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
 
 export interface PointerEdge {
   fromAddress: number
@@ -51,126 +50,94 @@ interface PointerGraph {
  *
  * Works with any user-defined struct that has pointer fields to other structs.
  */
-export function usePointerGraph(context: Readonly<InterpreterContext>) {
+export function usePointerGraph(getLens: () => ValuesLens | null) {
   return computed((): PointerGraph => {
-    // eslint-disable-next-line ts/no-unused-expressions
-    context.memoryVersion // reactive dependency
+    const lens = getLens()
 
     const nodes = new Map<number, GraphNode>()
     const danglingEdges: DanglingEdge[] = []
+    const extraEdges: PointerEdge[] = []
+    const extraDanglingEdges: DanglingEdge[] = []
 
-    // Step 1: Find all live struct allocations and build graph nodes
-    const structHeaders = new Map<number, { structName: string, base: number }>()
+    // MIPS (or any addressless producer) has no values lens — no graph.
+    if (!lens)
+      return { nodes, trees: [], standalone: new Set(), danglingEdges, extraEdges, extraDanglingEdges }
 
-    for (const alloc of context.memory.space.allocations.values()) {
-      if (alloc.dead)
-        continue
-      if (alloc.layout.kind !== 'struct')
-        continue
-      const structName = alloc.layout.structName
-      const structDef = context.structs[structName]
-      if (!structDef)
-        continue
-
-      structHeaders.set(alloc.base, { structName, base: alloc.base })
-      nodes.set(alloc.base, {
-        address: alloc.base,
-        structName,
-        inEdges: [],
-        outEdges: [],
-      })
+    // Step 1: struct-typed roots become graph nodes. roots() self-taps the
+    // adapter version, so the computed re-runs each step.
+    for (const root of lens.roots()) {
+      if (root.kind === 'struct') {
+        nodes.set(root.loc.address!, {
+          address: root.loc.address!,
+          structName: root.typeLabel,
+          inEdges: [],
+          outEdges: [],
+        })
+      }
     }
 
-    // Step 2: Build edges from pointer fields
-    for (const [base, info] of structHeaders) {
-      const layout = context.memory.space.allocations.get(base)?.layout
-      if (!layout || layout.kind !== 'struct')
+    // Step 2: classify every live pointer edge (pointers() self-taps version).
+    // Struct→struct edges drive the tree layout and carry the field's arrow
+    // hint; a pointer whose OWNER is a struct node but whose target is freed
+    // becomes a (styled) dangling edge; everything else — primitive pointer
+    // variables, pointers to non-struct allocations — is an "extra" dynamic
+    // edge. NULL pointers never reach here (pointers() excludes them). This
+    // replaces the old struct-field scan + the whole-arena extra-pointer walk.
+    for (const e of lens.pointers()) {
+      const from = e.from
+      const ownerBase = from.root.loc.address!
+      const fromFieldAddress = from.loc.address!
+      const fieldName = from.label
+      const hint = from.hint
+      const ownerIsStruct = from.root.kind === 'struct' && nodes.has(ownerBase)
+      const targetRoot = from.pointer?.targetRoot ?? null
+
+      if (e.dangling || !targetRoot) {
+        // Freed / absent target (raw is non-null; NULL is excluded above).
+        const toAddress = e.to.address!
+        if (ownerIsStruct) {
+          danglingEdges.push({
+            fromAddress: ownerBase,
+            fromFieldAddress,
+            fieldName,
+            toAddress,
+            direction: hint?.direction ?? 'right',
+            color: hint?.color,
+            style: hint?.style,
+            fallbackStyle: hint?.fallbackStyle,
+          })
+        }
+        else {
+          extraDanglingEdges.push({ fromAddress: ownerBase, fromFieldAddress, fieldName, toAddress, direction: 'dynamic' })
+        }
+        continue
+      }
+
+      const targetBase = targetRoot.loc.address!
+      const targetIsStruct = targetRoot.kind === 'struct' && nodes.has(targetBase)
+
+      if (ownerIsStruct && targetIsStruct) {
+        const edge: PointerEdge = {
+          fromAddress: ownerBase,
+          fromFieldAddress,
+          fieldName,
+          toAddress: targetBase,
+          direction: hint?.direction ?? 'right',
+          color: hint?.color,
+          style: hint?.style,
+          fallbackStyle: hint?.fallbackStyle,
+        }
+        nodes.get(ownerBase)!.outEdges.push(edge)
+        nodes.get(targetBase)!.inEdges.push(edge)
+        continue
+      }
+
+      // Self-pointer (a scalar whose pointer holds its own address) — no loop
+      // arrow, matching the old whole-arena walk.
+      if (targetBase === ownerBase)
         continue
 
-      for (const field of layout.fields) {
-        const fieldAddr = base + field.offset
-        const meta = context.structFieldMeta[info.structName]?.[field.name]
-
-        // Collect pointer-to-struct entries: either direct pointer or array of pointers
-        interface PtrEntry { ptrAddr: number, fieldName: string }
-        const ptrEntries: PtrEntry[] = []
-
-        if (field.node.kind === 'scalar'
-          && typeof field.node.type === 'object' && field.node.type.type === 'pointer'
-          && typeof field.node.type.to === 'object' && field.node.type.to.type === 'struct') {
-          ptrEntries.push({ ptrAddr: fieldAddr, fieldName: field.name })
-        }
-        else if (field.node.kind === 'array'
-          && field.node.element.kind === 'scalar'
-          && typeof field.node.element.type === 'object'
-          && field.node.element.type.type === 'pointer'
-          && typeof field.node.element.type.to === 'object'
-          && field.node.element.type.to.type === 'struct') {
-          // Array of pointers to structs — iterate elements
-          for (let j = 0; j < field.node.length; j++)
-            ptrEntries.push({ ptrAddr: fieldAddr + j * field.node.stride, fieldName: `${field.name}[${j}]` })
-        }
-
-        if (ptrEntries.length === 0)
-          continue
-
-        const direction: FieldDirection = meta?.direction ?? 'right'
-        const color = meta?.color
-        const style = meta?.style
-        const fallbackStyle = meta?.fallbackStyle
-
-        // Determine the scalar node carrying the pointer type:
-        // - direct pointer field: field.node is the scalar
-        // - array-of-pointers field: field.node.element is the scalar
-        const scalarNode = field.node.kind === 'scalar'
-          ? field.node
-          : (field.node.kind === 'array' ? field.node.element : null)
-        if (!scalarNode || scalarNode.kind !== 'scalar' || typeof scalarNode.type !== 'object' || scalarNode.type.type !== 'pointer')
-          continue
-        const ptrType = scalarNode.type
-
-        for (const { ptrAddr, fieldName } of ptrEntries) {
-          // Read the pointer value stored at ptrAddr
-          const ptrAlloc = context.memory.findAllocation(ptrAddr)
-          if (!ptrAlloc || ptrAlloc.dead)
-            continue
-          let targetAddr: number
-          try {
-            targetAddr = context.memory.readScalar(ptrAddr, ptrType) as number
-          }
-          catch {
-            continue
-          }
-
-          if (targetAddr === NULL_ADDRESS)
-            continue
-
-          const targetAlloc = context.memory.findAllocation(targetAddr)
-          if (!targetAlloc || targetAlloc.dead) {
-            danglingEdges.push({ fromAddress: base, fromFieldAddress: ptrAddr, fieldName, toAddress: targetAddr, direction, color, style, fallbackStyle })
-            continue
-          }
-
-          const targetBase = targetAlloc.base
-
-          if (!nodes.has(targetBase))
-            continue
-
-          const edge: PointerEdge = {
-            fromAddress: base,
-            fromFieldAddress: ptrAddr,
-            fieldName,
-            toAddress: targetBase,
-            direction,
-            color,
-            style,
-            fallbackStyle,
-          }
-
-          nodes.get(base)!.outEdges.push(edge)
-          nodes.get(targetBase)!.inEdges.push(edge)
-        }
-      }
+      extraEdges.push({ fromAddress: ownerBase, fromFieldAddress, fieldName, toAddress: targetBase, direction: 'dynamic' })
     }
 
     // Step 3: Detect trees via in-degree analysis + DFS
@@ -350,112 +317,6 @@ export function usePointerGraph(context: Readonly<InterpreterContext>) {
     for (const addr of nodes.keys()) {
       if (!claimed.has(addr))
         standalone.add(addr)
-    }
-
-    // Step 5: Walk every live pointer in the address space to capture edges
-    // that the struct→struct scan above skipped: primitive pointer variables
-    // on the stack/heap, and pointer fields inside structs whose target is
-    // not another struct (e.g. int*, char*, pointer to a stack scalar).
-    //
-    // Skip anything already emitted as a tree/cycle/dangling edge so the
-    // struct graph remains authoritative for that subset.
-    const seenFieldEdge = new Set<string>()
-    for (const t of trees) {
-      for (const e of t.edges)
-        seenFieldEdge.add(`${e.fromFieldAddress}->${e.toAddress}`)
-      for (const e of t.cycleEdges)
-        seenFieldEdge.add(`${e.fromFieldAddress}->${e.toAddress}`)
-    }
-    for (const e of danglingEdges)
-      seenFieldEdge.add(`${e.fromFieldAddress}->${e.toAddress}`)
-
-    const extraEdges: PointerEdge[] = []
-    const extraDanglingEdges: DanglingEdge[] = []
-
-    function visitPointers(ownerBase: number, nodeBase: number, node: LayoutNode, path: string) {
-      if (node.kind === 'scalar') {
-        if (typeof node.type !== 'object' || node.type.type !== 'pointer')
-          return
-        const ptrAddr = nodeBase
-        const ptrType = node.type
-        let targetAddr: number
-        try {
-          targetAddr = context.memory.readScalar(ptrAddr, ptrType) as number
-        }
-        catch {
-          return
-        }
-        if (targetAddr === NULL_ADDRESS)
-          return
-
-        const targetAlloc = context.memory.findAllocation(targetAddr)
-        if (!targetAlloc) {
-          // Outside any known allocation — treat as dangling with the raw addr.
-          const key = `${ptrAddr}->${targetAddr}`
-          if (seenFieldEdge.has(key))
-            return
-          seenFieldEdge.add(key)
-          extraDanglingEdges.push({
-            fromAddress: ownerBase,
-            fromFieldAddress: ptrAddr,
-            fieldName: path,
-            toAddress: targetAddr,
-            direction: 'dynamic',
-          })
-          return
-        }
-
-        if (targetAlloc.dead) {
-          const key = `${ptrAddr}->${targetAddr}`
-          if (seenFieldEdge.has(key))
-            return
-          seenFieldEdge.add(key)
-          extraDanglingEdges.push({
-            fromAddress: ownerBase,
-            fromFieldAddress: ptrAddr,
-            fieldName: path,
-            toAddress: targetAddr,
-            direction: 'dynamic',
-          })
-          return
-        }
-
-        const targetBase = targetAlloc.base
-        // Self-pointer (e.g. scalar alloc whose pointer holds its own address
-        // — rare but possible during construction). Don't draw a loop arrow.
-        if (targetBase === ownerBase)
-          return
-
-        const key = `${ptrAddr}->${targetBase}`
-        if (seenFieldEdge.has(key))
-          return
-        seenFieldEdge.add(key)
-        extraEdges.push({
-          fromAddress: ownerBase,
-          fromFieldAddress: ptrAddr,
-          fieldName: path,
-          toAddress: targetBase,
-          direction: 'dynamic',
-        })
-        return
-      }
-      if (node.kind === 'array') {
-        for (let i = 0; i < node.length; i++) {
-          visitPointers(ownerBase, nodeBase + i * node.stride, node.element, path ? `${path}[${i}]` : `[${i}]`)
-        }
-        return
-      }
-      // struct
-      for (const f of node.fields) {
-        const childPath = path ? `${path}.${f.name}` : f.name
-        visitPointers(ownerBase, nodeBase + f.offset, f.node, childPath)
-      }
-    }
-
-    for (const alloc of context.memory.space.allocations.values()) {
-      if (alloc.dead)
-        continue
-      visitPointers(alloc.base, alloc.base, alloc.layout, '')
     }
 
     return { nodes, trees, standalone, danglingEdges, extraEdges, extraDanglingEdges }

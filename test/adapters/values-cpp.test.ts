@@ -117,6 +117,22 @@ int main() {
 }
 `
 
+// A file-scope global (`total`) alongside a local and a heap allocation, so
+// roots() ordering can be checked across all three scopes.
+const PROG_GLOBAL = `
+struct Box { int v; };
+
+int total = 7;
+
+int main() {
+  int local = 3;
+  Box *b = new Box;
+  b->v = 9;
+  breakpoint();
+  return 0;
+}
+`
+
 // Two plain scalar-pointer locals wired to point at EACH OTHER's own storage
 // cell. This interpreter never checks pointee-type compatibility on pointer
 // assignment (evaluate.ts's writeValue/processAssignment only care that the
@@ -201,6 +217,33 @@ describe('cppValuesLens · roots', () => {
     stepToBreakpoint(adapter)
     const heap = lens.roots().filter(r => r.scope === 'heap')
     expect(heap.every(r => r.typeLabel === 'Node')).toBe(true)
+  })
+
+  it('includes file-scope globals ordered after callers and before heap', () => {
+    const { adapter, lens } = makeHarness(PROG_GLOBAL)
+    stepToBreakpoint(adapter)
+    const roots = lens.roots()
+
+    // The global surfaces as a named 'global'-scope root.
+    const total = rootByName(lens, 'total')!
+    expect(total).toBeDefined()
+    expect(total.scope).toBe('global')
+    expect(total.varName).toBe('total')
+    expect(total.kind).toBe('int')
+    expect(total.display).toBe('7')
+
+    // Forest ordering: every local precedes the global, which precedes heap.
+    const scopes = roots.map(r => r.scope)
+    const lastLocal = scopes.lastIndexOf('local')
+    const firstGlobal = scopes.indexOf('global')
+    const firstHeap = scopes.indexOf('heap')
+    expect(firstGlobal).toBeGreaterThan(-1)
+    expect(firstHeap).toBeGreaterThan(-1)
+    expect(lastLocal).toBeLessThan(firstGlobal)
+    expect(firstGlobal).toBeLessThan(firstHeap)
+
+    // at() resolves the global's byte back to the same node.
+    expect(lens.at(total.loc.address!)).toBe(total)
   })
 })
 

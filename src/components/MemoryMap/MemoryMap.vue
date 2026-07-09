@@ -3,6 +3,7 @@ import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { arrowOf } from '~/composables/adapters/values'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import AllocationMap from './AllocationMap.vue'
@@ -28,13 +29,11 @@ const emit = defineEmits<{
 const hover = useHoverHighlight()
 const adapter = useActiveAdapter()
 
-// Allocations tab + pointer-arrow affordances are the typed-value views.
-// End state (Task 4): gated on `adapter.values !== null`. Until the values
-// lens lands, `disassembly === null` is its exact per-adapter proxy — cpp and
-// the future object-graph producer expose no disassembly, register machines
-// (SPIM) do — and, unlike the always-provided cppInternals seam, it stays
-// reactive to runtime language switches via the adapter shallowRef.
-const hasValueViews = computed(() => adapter.value.disassembly === null)
+// Allocations tab + pointer-arrow affordances are the typed-value views —
+// gated directly on the values lens (design §5 per-view binding table). cpp
+// and the future object-graph producer expose it; register machines (SPIM)
+// don't. Reactive to runtime language switches via the adapter shallowRef.
+const hasValueViews = computed(() => adapter.value.values !== null)
 // LE/BE toggle only for adapters whose endianness is switchable (the cpp
 // arena, via the memory lens); fixed-endianness backends show a static chip.
 const canToggleEndianness = computed(() => adapter.value.memory?.endianness === 'switchable')
@@ -90,42 +89,23 @@ function toggleEndianness() {
   mem?.setEndianness?.(mem.currentEndianness === 'le' ? 'be' : 'le')
 }
 
-/** Enumerate arrows for every live pointer in the address space. Used by
- *  the "show all pointer arrows" toggle. */
+/** Every live pointer edge → glue arrow, for the "show all pointer arrows"
+ *  toggle. The values lens's `pointers()` already excludes NULL pointers
+ *  (ambient arrows never drew NULL anyway) and self-taps the version. */
 function enumerateAllPointers(): PointerArrow[] {
+  const lens = adapter.value.values
+  if (!lens)
+    return []
   const out: PointerArrow[] = []
-  for (const alloc of adapter.value.state.allocations.values()) {
-    if (alloc.dead)
-      continue
-    // Walk the layout, emitting one arrow per pointer-typed scalar.
-    const visit = (nodeBase: number, node: import('~/composables/interpreter/layout').LayoutNode) => {
-      if (node.kind === 'scalar') {
-        if (typeof node.type === 'object' && node.type.type === 'pointer') {
-          try {
-            const target = adapter.value.query.readScalar(nodeBase, node.type) as number
-            out.push({ source: nodeBase, sourceSize: node.size, target })
-          }
-          catch {}
-        }
-        return
-      }
-      if (node.kind === 'array') {
-        for (let i = 0; i < node.length; i++)
-          visit(nodeBase + i * node.stride, node.element)
-        return
-      }
-      // struct
-      for (const f of node.fields)
-        visit(nodeBase + f.offset, f.node)
-    }
-    visit(alloc.base, alloc.layout)
+  for (const edge of lens.pointers()) {
+    const arrow = arrowOf(edge.from)
+    if (arrow)
+      out.push(arrow)
   }
   return out
 }
 
 const pinnedArrows = computed<PointerArrow[]>(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
   if (!pinnedGateOpen.value)
     return []
   // Prefer the precise byte (lets struct field pointers pin) and fall back
@@ -136,18 +116,16 @@ const pinnedArrows = computed<PointerArrow[]>(() => {
   if (props.selectedAddress !== null && props.selectedAddress !== undefined)
     candidates.push(props.selectedAddress)
   for (const c of candidates) {
-    const pinned = resolvePointerArrow(adapter.value.query, c)
+    const pinned = resolvePointerArrow(adapter.value.values, c)
     if (pinned)
       return [pinned]
   }
   return []
 })
 
-const ambientArrows = computed<PointerArrow[]>(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
-  return showAllArrows.value ? enumerateAllPointers() : []
-})
+const ambientArrows = computed<PointerArrow[]>(() =>
+  showAllArrows.value ? enumerateAllPointers() : [],
+)
 
 // Publish pinned + ambient into the hover store so descendants (AddressLink
 // underline, ArrowOverlay) can read them via the same injection the rest of

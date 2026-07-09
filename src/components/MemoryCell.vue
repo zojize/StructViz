@@ -1,24 +1,13 @@
 <script setup lang="ts">
-import type { CppType, CppValue } from '~/composables/interpreter/types'
+import type { ValueNode } from '~/composables/adapters/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
-import { formatAddr, formatType, formatValue, isPointerValue } from '~/composables/interpreter/helpers'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
-
-/** Temporary shim — MemoryCell was removed in the byte-addressed refactor.
- *  MemoryCell.vue and its caller MemoryMap.vue will be replaced in Task 16. */
-interface MemoryCell {
-  address: number
-  type: CppType
-  value: CppValue
-  region: import('~/composables/interpreter/types').MemoryRegion
-  dead: boolean
-}
+import DSValue from '~/components/DSValue.vue'
+import { formatAddr } from '~/composables/interpreter/helpers'
 
 const props = defineProps<{
-  cell: MemoryCell
-  fields?: Record<string, CppType>
-  fieldValues?: Map<string, { type: CppType, value: CppValue, address: number }>
+  /** Root value node for this heap allocation (struct, array, or scalar). */
+  node: ValueNode
   changed?: boolean
   highlightedFieldAddress?: number | null
   statementLhsAddresses?: ReadonlySet<number>
@@ -34,11 +23,37 @@ const emit = defineEmits<{
   clickCell: [address: number]
 }>()
 
-const structName = computed(() => {
-  if (typeof props.cell.type === 'object' && props.cell.type.type === 'struct')
-    return props.cell.type.name
-  return null
+const structName = computed(() => props.node.kind === 'struct' ? props.node.typeLabel : null)
+
+interface FieldRow { key: string, name: string, node: ValueNode }
+
+/** Struct fields as flat rows, array fields exploded to one row per element
+ *  (n-d arrays recurse with subscript prefixes); padding excluded. */
+const fieldRows = computed((): FieldRow[] => {
+  if (props.node.kind !== 'struct')
+    return []
+  const rows: FieldRow[] = []
+  function flatten(prefix: string, arrayNode: ValueNode) {
+    for (const el of arrayNode.children()) {
+      if (el.kind === 'array')
+        flatten(prefix + el.label, el)
+      else
+        rows.push({ key: el.loc.key, name: prefix + el.label, node: el })
+    }
+  }
+  for (const child of props.node.children()) {
+    if (child.kind === 'padding')
+      continue
+    if (child.kind === 'array') {
+      flatten(child.label, child)
+      continue
+    }
+    rows.push({ key: child.loc.key, name: child.label, node: child })
+  }
+  return rows
 })
+
+const isAggregate = computed(() => props.node.kind === 'struct' || props.node.kind === 'array')
 </script>
 
 <template>
@@ -47,54 +62,64 @@ const structName = computed(() => {
     :class="{
       'border-l-yellow-400!': changed,
     }"
-    @click="emit('clickCell', cell.address)"
+    @click="emit('clickCell', node.loc.address!)"
   >
     <!-- Header: struct name prominent, address + type subtle -->
     <div class="mb-1.5 flex items-baseline justify-between gap-2">
       <div class="flex items-baseline gap-1.5">
         <span v-if="structName" class="text-sm text-accent-cyan font-bold">{{ structName }}</span>
-        <span v-else class="text-sm text-gray-600 dark:text-gray-400">{{ formatType(cell.type) }}</span>
+        <span v-else class="text-sm text-gray-600 dark:text-gray-400">{{ node.typeLabel }}</span>
       </div>
-      <span class="text-[10px] text-gray-500 font-mono">{{ formatAddr(cell.address) }}</span>
+      <span class="text-[10px] text-gray-500 font-mono">{{ formatAddr(node.loc.address!) }}</span>
     </div>
 
     <!-- Struct with fields -->
-    <template v-if="fieldValues && structName">
+    <template v-if="structName && fieldRows.length">
       <div
-        v-for="[name, field] in fieldValues"
-        :key="name"
-        :data-field-address="field.address"
+        v-for="field in fieldRows"
+        :key="field.key"
+        :data-field-address="field.node.loc.address"
         class="flex items-baseline justify-between gap-4 border-b border-gray-200 py-1 font-mono transition-colors last:border-b-0 dark:border-gray-200/10"
         :class="{
-          'bg-blue-500/15! rounded px-1 -mx-1': highlightedFieldAddress === field.address,
-          'bg-blue-500/10! rounded px-1 -mx-1': highlightedFieldAddress !== field.address && statementLhsAddresses?.has(field.address),
-          'bg-green-500/10! rounded px-1 -mx-1': highlightedFieldAddress !== field.address && !statementLhsAddresses?.has(field.address) && statementRhsAddresses?.has(field.address),
+          'bg-blue-500/15! rounded px-1 -mx-1': highlightedFieldAddress === field.node.loc.address,
+          'bg-blue-500/10! rounded px-1 -mx-1': highlightedFieldAddress !== field.node.loc.address && statementLhsAddresses?.has(field.node.loc.address!),
+          'bg-green-500/10! rounded px-1 -mx-1': highlightedFieldAddress !== field.node.loc.address && !statementLhsAddresses?.has(field.node.loc.address!) && statementRhsAddresses?.has(field.node.loc.address!),
         }"
       >
-        <span class="shrink-0 text-gray-500">{{ name }}</span>
+        <span class="shrink-0 text-gray-500">{{ field.name }}</span>
         <AddressLink
-          v-if="isPointerValue(field.value)"
-          :address="field.value.address"
-          :source-address="field.address"
+          v-if="field.node.kind === 'pointer'"
+          :address="field.node.pointer?.target.address ?? 0"
+          :source-address="field.node.loc.address!"
           @navigate="emit('clickPointer', $event)"
-          @hover="emit('hoverPointer', $event, field.address)"
+          @hover="emit('hoverPointer', $event, field.node.loc.address!)"
         />
-        <span v-else class="text-orange-600 font-semibold font-mono dark:text-orange-300">{{ formatValue(field.value) }}</span>
+        <span v-else class="text-orange-600 font-semibold font-mono dark:text-orange-300">{{ field.node.display }}</span>
       </div>
     </template>
 
-    <!-- Primitive value -->
+    <!-- Array aggregate: recursive rendering -->
+    <template v-else-if="isAggregate">
+      <DSValue
+        :node="node"
+        :highlighted-field-address="highlightedFieldAddress"
+        :statement-lhs-addresses="statementLhsAddresses"
+        :statement-rhs-addresses="statementRhsAddresses"
+        @navigate="emit('clickPointer', $event)"
+      />
+    </template>
+
+    <!-- Primitive / pointer value -->
     <template v-else>
       <div class="font-mono">
-        <span
-          v-if="isPointerValue(cell.value)"
-          class="cursor-pointer hover:underline"
-          :class="cell.value.address === NULL_ADDRESS ? 'text-red-400' : 'text-green-400'"
-          @click.stop="emit('clickPointer', cell.value.address)"
-          @pointerenter="emit('hoverPointer', cell.value.address, cell.address)"
-          @pointerleave="emit('hoverPointer', null, cell.address)"
-        >{{ formatValue(cell.value) }}</span>
-        <span v-else class="text-orange-300 font-semibold">{{ formatValue(cell.value) }}</span>
+        <AddressLink
+          v-if="node.kind === 'pointer'"
+          :address="node.pointer?.target.address ?? 0"
+          :source-address="node.loc.address!"
+          @navigate="emit('clickPointer', $event)"
+          @hover="emit('hoverPointer', $event, node.loc.address!)"
+        />
+        <span v-else class="text-orange-300 font-semibold">{{ node.display }}</span>
       </div>
     </template>
   </div>

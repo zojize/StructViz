@@ -86,30 +86,28 @@ function kindFor(base: number, size: number): { kind: HighlightKind, boost: bool
 }
 
 /**
- * True when `addr` is not covered by a live (non-dead) allocation. Adapters
- * without an allocation model (SPIM: `state.allocations` is permanently
- * empty) report every address as loose; cpp reports it only for
- * addresses outside any current allocation (e.g. an uninitialized byte).
+ * True when `addr` is not covered by a live allocation. Adapters without a
+ * values lens (SPIM) report every address as loose; cpp reports it only for
+ * addresses outside any current live allocation (e.g. an uninitialized byte,
+ * or a freed one — `at()` excludes dead allocations by design).
  */
 function isLooseByte(addr: number): boolean {
-  const alloc = adapter.value.query.findAllocation(addr)
-  return !alloc || alloc.dead
+  return (adapter.value.values?.at(addr) ?? null) === null
 }
 
 const shapes = computed<OverlayShape[]>(() => {
-  // Reactive dep — mem is markRaw so space.version wouldn't track; use the
-  // interpreter's memoryVersion which the whole codebase uses for this.
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
-
   const out: OverlayShape[] = []
   const g = geometry.value
-  for (const alloc of adapter.value.state.allocations.values()) {
-    if (alloc.dead)
+  // Allocation perimeters come from the values lens's roots (top-level live
+  // allocations; sub-allocations, dead, and NULL already excluded). roots()
+  // self-taps the adapter version. MIPS (values null) draws no perimeters —
+  // every in-region byte falls through to the loose-byte pass below, same as
+  // before when SPIM's allocation map was permanently empty.
+  for (const root of adapter.value.values?.roots() ?? []) {
+    const base = root.loc.address!
+    if (base < props.regionStart || base >= props.regionEnd)
       continue
-    if (alloc.base < props.regionStart || alloc.base >= props.regionEnd)
-      continue
-    const pick = kindFor(alloc.base, alloc.size)
+    const pick = kindFor(base, root.size)
     if (!pick)
       continue
     // Inset the path by half the stroke width so the centered stroke fits
@@ -117,10 +115,10 @@ const shapes = computed<OverlayShape[]>(() => {
     // last row).
     const inset = SVG_STYLES[pick.kind].strokeWidth / 2
     out.push({
-      key: `${alloc.base}-${pick.kind}-${pick.boost ? 'b' : ''}`,
+      key: `${base}-${pick.kind}-${pick.boost ? 'b' : ''}`,
       kind: pick.kind,
       boost: pick.boost,
-      d: allocationPath(alloc.base, alloc.size, g, inset),
+      d: allocationPath(base, root.size, g, inset),
     })
   }
 

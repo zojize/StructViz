@@ -10,7 +10,7 @@ import { NULL_ADDRESS } from '../interpreter/types'
 
 /** Root-origin metadata mirrored from useDsItems.standaloneItems ordering. */
 interface RootDescriptor {
-  scope: 'local' | 'caller' | 'heap'
+  scope: 'local' | 'caller' | 'heap' | 'global'
   label: string
   varName: string | null
 }
@@ -148,6 +148,12 @@ export function cppValuesLens(
           consider(name, name, entry.address, 'caller')
       }
     }
+    // file-scope globals → global (varName = declared name). Ordered AFTER
+    // caller frames and BEFORE heap so the DS/allocation views show a stable
+    // locals → callers → globals → heap forest (mirrors AllocationMap's
+    // envStack → callStack → globalEnv stack-column ordering).
+    for (const [name, entry] of Object.entries(ctx.globalEnv))
+      consider(name, name, entry.address, 'global')
     // live heap allocations ascending base → heap (label = type label, anonymous)
     const heap = [...ctx.memory.space.allocations.values()]
       .filter(a => !a.dead && a.region === 'heap')

@@ -1,27 +1,23 @@
 <script setup lang="ts">
-import type { CppType } from '~/composables/interpreter/types'
+import type { ValueNode } from '~/composables/adapters/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
-import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr, formatType } from '~/composables/interpreter/helpers'
-import { fieldNodeToType } from '~/composables/interpreter/layout'
+import { formatAddr } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useMemoryDecoder } from '~/composables/useMemoryDecoder'
 
 const props = defineProps<{
-  /** Base address of the allocation to display */
-  address: number
-  /** CppType for this allocation (struct, array, or scalar) */
-  type: CppType
+  /** Root value node to display (struct, array, or scalar). */
+  node: ValueNode
   changedAddresses: ReadonlySet<number>
-  /** Optional byte-level detail when a specific byte was clicked in the byte map */
+  /** Optional byte-level detail when a specific byte was clicked in the byte
+   *  map — highlights the "Byte detail" banner (path/type/padding). */
   byteDetail?: {
     address: number
     byte: number
-    path: (string | number)[]
-    leafType: CppType
+    path: readonly (string | number)[]
+    typeLabel: string
     isPadding: boolean
   } | null
 }>()
@@ -30,155 +26,74 @@ const emit = defineEmits<{
   navigate: [address: number]
 }>()
 
-// useCppInternals is kept for cpp-specific structLayouts and the
-// memory.space allocation iteration (no adapter lens equivalents yet).
-// Memory reads route through the adapter. FieldTable only renders once
-// DetailPanel resolved a live allocation (v-if="selectedAlloc && selectedType"),
-// which the jsspim adapter's findAllocation() always reports null — so
-// internals is guaranteed present on this path.
-const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
-const { decode } = useMemoryDecoder(() => internals!.context.memory)
 
-const alloc = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  return adapter.value.query.findAllocation(props.address)
-})
-
-const structName = computed(() => {
-  if (typeof props.type === 'object' && props.type.type === 'struct')
-    return props.type.name
-  return null
-})
-
-const isArray = computed(() => {
-  return typeof props.type === 'object' && props.type.type === 'array'
-})
-
-const region = computed(() => alloc.value?.region ?? 'stack')
+const address = computed(() => props.node.loc.address!)
+const structName = computed(() => props.node.kind === 'struct' ? props.node.typeLabel : null)
+const isArray = computed(() => props.node.kind === 'array')
+const region = computed<'stack' | 'heap' | 'global'>(() =>
+  props.node.scope === 'heap' ? 'heap' : props.node.scope === 'global' ? 'global' : 'stack',
+)
 
 interface FieldRow {
+  key: string
   name: string
-  type: CppType
-  displayValue: string
-  address: number
-  isPointer: boolean
-  pointerAddress: number
+  node: ValueNode
   changed: boolean
+  isPadding: boolean
 }
 
-/** Convert a LayoutNode to a CppType for rendering */
+/** Struct fields as flat rows: array fields explode to one row per element
+ *  (n-d arrays recurse with subscript prefixes), padding fields surface as
+ *  greyed rows so every byte is accounted for (design pinned decision 3). */
+const fields = computed((): FieldRow[] => {
+  if (props.node.kind !== 'struct')
+    return []
+  const rows: FieldRow[] = []
 
-// ---- Referenced-by: find all pointer allocations pointing to this allocation's address ----
+  function pushLeaf(name: string, n: ValueNode) {
+    rows.push({
+      key: n.loc.key,
+      name,
+      node: n,
+      changed: props.changedAddresses.has(n.loc.address!),
+      isPadding: n.kind === 'padding',
+    })
+  }
+
+  function flattenArray(prefix: string, arrayNode: ValueNode) {
+    for (const el of arrayNode.children()) {
+      if (el.kind === 'array')
+        flattenArray(prefix + el.label, el)
+      else
+        pushLeaf(prefix + el.label, el)
+    }
+  }
+
+  for (const child of props.node.children()) {
+    if (child.kind === 'array') {
+      flattenArray(child.label, child)
+      continue
+    }
+    pushLeaf(child.label, child)
+  }
+  return rows
+})
 
 interface RefEntry {
   address: number
   label: string
 }
 
-const referencedBy = computed((): RefEntry[] => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  if (!internals)
-    return []
-  const targetAddr = props.address
-  const refs: RefEntry[] = []
-  for (const a of internals.context.memory.space.allocations.values()) {
-    if (a.dead)
-      continue
-    if (a.layout.kind !== 'scalar')
-      continue
-    const t = a.layout.type
-    if (typeof t !== 'object' || t.type !== 'pointer')
-      continue
-    try {
-      const ptr = adapter.value.query.readScalar(a.base, t) as number
-      if (ptr === targetAddr)
-        refs.push({ address: a.base, label: formatAddr(a.base) })
-    }
-    catch {
-      // ignore read errors
-    }
-  }
-  return refs
-})
-
-const fields = computed((): FieldRow[] => {
-  if (!structName.value)
-    return []
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value // reactive dependency
-  const layout = internals?.context.structLayouts[structName.value]
-  if (!layout || layout.kind !== 'struct')
-    return []
-  const rows: FieldRow[] = []
-
-  /** Recursively flatten array elements with subscript prefix (handles n-d arrays) */
-  function flattenArray(prefix: string, elemType: CppType, elemAddr: number, length: number, stride: number) {
-    for (let i = 0; i < length; i++) {
-      const addr = elemAddr + i * stride
-      const subscript = `${prefix}[${i}]`
-      // Nested array: recurse
-      if (typeof elemType === 'object' && elemType.type === 'array') {
-        const innerStride = stride / elemType.size || 1
-        flattenArray(subscript, elemType.of, addr, elemType.size, innerStride)
-        continue
-      }
-      const isPtr = typeof elemType === 'object' && elemType.type === 'pointer'
-      let ptrAddr = 0
-      if (isPtr) {
-        try {
-          ptrAddr = adapter.value.query.readScalar(addr, elemType) as number
-        }
-        catch { /* ignore */ }
-      }
-      rows.push({
-        name: subscript,
-        type: elemType,
-        displayValue: decode(addr, elemType),
-        address: addr,
-        isPointer: isPtr,
-        pointerAddress: ptrAddr,
-        changed: props.changedAddresses.has(addr),
-      })
-    }
-  }
-
-  for (const field of layout.fields) {
-    const addr = props.address + field.offset
-    const ftype = fieldNodeToType(field.node)
-
-    if (field.node.kind === 'array') {
-      const elemType = fieldNodeToType(field.node.element)
-      flattenArray(field.name, elemType, addr, field.node.length, field.node.stride)
-      continue
-    }
-
-    const isPtr = field.node.kind === 'scalar'
-      && typeof field.node.type === 'object'
-      && field.node.type.type === 'pointer'
-    let ptrAddr = 0
-    if (isPtr && field.node.kind === 'scalar' && typeof field.node.type === 'object') {
-      try {
-        ptrAddr = adapter.value.query.readScalar(addr, field.node.type as { type: 'pointer', to: CppType }) as number
-      }
-      catch { /* ignore */ }
-    }
-
-    rows.push({
-      name: field.name,
-      type: ftype,
-      displayValue: decode(addr, ftype),
-      address: addr,
-      isPointer: isPtr,
-      pointerAddress: ptrAddr,
-      changed: props.changedAddresses.has(addr),
-    })
-  }
-  return rows
-})
+/** Pointer leaves whose target's owning root contains this allocation
+ *  ("referenced by"), from the values lens's inverted index. */
+const referencedBy = computed((): RefEntry[] =>
+  (adapter.value.values?.referrersOf(address.value) ?? []).map(r => ({
+    address: r.loc.address!,
+    label: formatAddr(r.loc.address!),
+  })),
+)
 </script>
 
 <template>
@@ -217,7 +132,7 @@ const fields = computed((): FieldRow[] => {
         </dt>
         <dd class="text-gray-700 dark:text-gray-300">
           <span v-if="byteDetail.isPadding" class="text-gray-400 italic dark:text-gray-500">padding byte</span>
-          <span v-else>{{ formatType(byteDetail.leafType) }}</span>
+          <span v-else>{{ byteDetail.typeLabel }}</span>
         </dd>
         <dt class="text-gray-500 dark:text-gray-400">
           raw byte
@@ -246,30 +161,36 @@ const fields = computed((): FieldRow[] => {
     <!-- Array / general: recursive rendering -->
     <div v-if="isArray" class="rounded bg-gray-100 p-2 dark:bg-gray-800">
       <DSValue
-        :address="address"
-        :type="type"
+        :node="node"
         @navigate="emit('navigate', $event)"
       />
     </div>
 
     <!-- Struct fields -->
     <div v-else-if="fields.length" class="rounded bg-gray-100 dark:bg-gray-800">
-      <template v-for="field in fields" :key="field.name">
+      <template v-for="field in fields" :key="field.key">
+        <!-- Padding: greyed row accounting for the inter-field gap bytes -->
+        <div
+          v-if="field.isPadding"
+          class="flex items-center justify-between border-b border-gray-200 px-3 py-1.5 text-xs font-mono italic last:border-b-0 dark:border-gray-700"
+        >
+          <span class="text-gray-400 dark:text-gray-500">padding</span>
+          <span class="text-[10px] text-gray-400 dark:text-gray-500">{{ field.node.size }} bytes</span>
+        </div>
         <!-- Complex value (struct/array): own row with value below -->
         <div
-          v-if="typeof field.type === 'object' && (field.type.type === 'struct' || field.type.type === 'array')"
+          v-else-if="field.node.kind === 'struct' || field.node.kind === 'array'"
           :data-testid="`field-${field.name}`"
           class="border-b border-gray-200 px-3 py-1.5 text-xs font-mono last:border-b-0 dark:border-gray-700"
           :class="{ 'bg-yellow-500/10': field.changed }"
         >
           <div class="flex items-baseline gap-2">
             <span class="text-gray-400">{{ field.name }}:</span>
-            <span class="text-[10px] text-gray-600">{{ formatType(field.type) }}</span>
+            <span class="text-[10px] text-gray-600">{{ field.node.typeLabel }}</span>
           </div>
           <div class="pl-2 pt-0.5">
             <DSValue
-              :address="field.address"
-              :type="field.type"
+              :node="field.node"
               @navigate="emit('navigate', $event)"
             />
           </div>
@@ -283,20 +204,20 @@ const fields = computed((): FieldRow[] => {
         >
           <span class="text-gray-400">{{ field.name }}</span>
           <div class="flex items-center gap-2">
-            <span class="text-[10px] text-gray-600">{{ formatType(field.type) }}</span>
+            <span class="text-[10px] text-gray-600">{{ field.node.typeLabel }}</span>
             <AddressLink
-              v-if="field.isPointer"
-              :address="field.pointerAddress"
+              v-if="field.node.kind === 'pointer'"
+              :address="field.node.pointer?.target.address ?? 0"
               @navigate="emit('navigate', $event)"
             />
-            <span v-else class="text-orange-600 font-bold dark:text-orange-300">{{ field.displayValue }}</span>
+            <span v-else class="text-orange-600 font-bold dark:text-orange-300">{{ field.node.display }}</span>
           </div>
         </div>
       </template>
     </div>
     <div v-else class="rounded bg-gray-100 px-3 py-2 text-xs font-mono dark:bg-gray-800">
-      <span class="text-[10px] text-gray-600">{{ formatType(type) }}</span>
-      <span class="ml-2 text-orange-600 font-bold dark:text-orange-300">{{ decode(address, type) }}</span>
+      <span class="text-[10px] text-gray-600">{{ node.typeLabel }}</span>
+      <span class="ml-2 text-orange-600 font-bold dark:text-orange-300">{{ node.display }}</span>
     </div>
 
     <!-- Referenced by -->

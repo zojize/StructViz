@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import type { Allocation, CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
+
+/** Byte-cell colour kinds — the subset of value-node kinds the byte view tints. */
+type Kind = 'int' | 'float' | 'char' | 'bool' | 'pointer' | 'struct' | 'array'
 
 const props = defineProps<{
   address: number
   byte: number
-  allocation: Allocation | undefined
+  /** True when a live value node owns this byte (drives typed colouring). */
+  hasAllocation: boolean
   isPadding: boolean
-  isDead: boolean
   /** When true, show a border-left allocation-boundary indicator */
   isBoundary?: boolean
   /**
@@ -18,8 +20,10 @@ const props = defineProps<{
    * dim-transparent (uninitialized).
    */
   isLive?: boolean
-  /** Leaf type of this byte per describeByte(); drives colour-coding */
-  leafType?: CppType
+  /** Value-node kind of the owning leaf (from the values lens); drives
+   *  colour-coding. Only the recognised byte kinds tint; anything else
+   *  (padding / unallocated / string / undefined) reads as null. */
+  kind?: string | null
   /**
    * True when this cell begins a 4-byte word and isn't the row's first
    * cell. Draws a subtle inset left-edge divider (box-shadow, not a
@@ -36,29 +40,6 @@ defineEmits<{
 }>()
 
 const hex = computed(() => props.byte.toString(16).padStart(2, '0'))
-
-/** Classify a CppType into one of the DSView kinds (int/float/char/bool/pointer/struct/array). */
-type Kind = 'int' | 'float' | 'char' | 'bool' | 'pointer' | 'struct' | 'array'
-function classify(t: CppType | undefined): Kind | null {
-  if (t === undefined)
-    return null
-  if (typeof t === 'string') {
-    if (t === 'float' || t === 'double')
-      return 'float'
-    if (t === 'char')
-      return 'char'
-    if (t === 'bool')
-      return 'bool'
-    return 'int' // int, void
-  }
-  if (t.type === 'pointer')
-    return 'pointer'
-  if (t.type === 'array')
-    return 'array'
-  return 'struct'
-}
-
-const kind = computed<Kind | null>(() => classify(props.leafType))
 
 /** Background tint per kind — matches DataStructureView's kindBg sensibility but tuned for inline byte cells. */
 const KIND_BG: Record<Kind, string[]> = {
@@ -91,21 +72,26 @@ const KIND_BORDER: Record<Kind, string[]> = {
   array: ['border-orange-400', 'dark:border-orange-500'],
 }
 
+/** The kind to colour by — only the recognised byte-cell kinds tint. */
+const kind = computed<Kind | null>(() => {
+  const k = props.kind
+  return k != null && k in KIND_BG ? (k as Kind) : null
+})
+
 const rowClasses = computed(() => {
   const cs: string[] = []
 
-  if (props.allocation) {
-    if (props.isDead)
-      cs.push('opacity-40', 'bg-gray-100', 'dark:bg-gray-800/40')
-    else if (props.isPadding)
+  if (props.hasAllocation) {
+    if (props.isPadding)
       cs.push('byte-cell-padding', 'bg-gray-100', 'dark:bg-gray-800/40')
     else if (kind.value)
       cs.push(...KIND_BG[kind.value])
   }
   else if (props.isLive) {
-    // Alive but untyped (e.g. MIPS sw target). Neutral but clearly visible —
-    // distinct from kind-coloured allocations (which use saturated tints at
-    // /10–/15) and from dim-transparent uninitialized cells.
+    // Alive but untyped (e.g. MIPS sw target, or a freed cpp byte the lens no
+    // longer types). Neutral but clearly visible — distinct from kind-coloured
+    // allocations (saturated tints at /10–/15) and dim-transparent
+    // uninitialized cells.
     cs.push('bg-gray-300/25', 'dark:bg-gray-600/25')
   }
   else {
@@ -113,7 +99,7 @@ const rowClasses = computed(() => {
   }
 
   // Allocation boundary: stronger left border in the kind colour
-  if (props.isBoundary && props.allocation && !props.isDead && kind.value)
+  if (props.isBoundary && props.hasAllocation && kind.value)
     cs.push('border-l-2', ...KIND_BORDER[kind.value])
 
   return cs
@@ -121,10 +107,8 @@ const rowClasses = computed(() => {
 
 const hexClasses = computed(() => {
   const cs: string[] = ['font-mono', 'font-bold', 'text-sm']
-  if (props.allocation) {
-    if (props.isDead)
-      cs.push('line-through', 'text-gray-400', 'dark:text-gray-600')
-    else if (props.isPadding)
+  if (props.hasAllocation) {
+    if (props.isPadding)
       cs.push('text-gray-400', 'dark:text-gray-500')
     else if (kind.value)
       cs.push(...KIND_TEXT[kind.value])

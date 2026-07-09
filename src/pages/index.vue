@@ -22,12 +22,10 @@ import { useCppAdapter } from '~/composables/adapters/cpp'
 import { provideCppInternals } from '~/composables/adapters/cppInternals'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
-import { layoutToType } from '~/composables/interpreter/layout'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { snapshotSpace, useMemoryDiff } from '~/composables/useMemoryDiff'
-import { usePointerGraph } from '~/composables/usePointerGraph'
 import { useStatementAddresses } from '~/composables/useStatementAddresses'
 import { lastStepWrittenBytes } from '~/composables/useStepHighlights'
 import 'splitpanes/dist/splitpanes.css'
@@ -205,18 +203,16 @@ const selectedByteDetail = computed(() => {
   const addr = selectedByteAddress.value
   if (addr === null)
     return null
-  // eslint-disable-next-line ts/no-unused-expressions
-  activeAdapter.value.version.value
-  const q = activeAdapter.value.query
-  const d = q.describeByte(addr)
-  if (!d)
+  // values.at + memory.readByte both self-tap the adapter version.
+  const leaf = activeAdapter.value.values?.at(addr)
+  if (!leaf)
     return null
   return {
     address: addr,
-    byte: q.readByte(addr) ?? 0,
-    path: d.path,
-    leafType: d.leafType,
-    isPadding: d.isPadding,
+    byte: activeAdapter.value.memory?.readByte(addr) ?? 0,
+    path: leaf.path,
+    typeLabel: leaf.typeLabel,
+    isPadding: leaf.kind === 'padding',
   }
 })
 /**
@@ -255,15 +251,14 @@ const selectedRawByte = computed(() => {
   }
   return { address: addr, byte: q.readByte(addr) ?? 0, isWritten: q.isByteWritten(addr), word }
 })
-/** Resolved type for the selected address, derived from its allocation layout. */
-const selectedAlloc = computed(() => {
+/** Root value node for the selected address (its enclosing allocation), or
+ *  null when nothing live owns it / the language has no values lens (MIPS).
+ *  values.at self-taps the adapter version. */
+const selectedNode = computed(() => {
   if (selectedAddress.value === null)
     return null
-  // eslint-disable-next-line ts/no-unused-expressions
-  activeAdapter.value.version.value
-  return activeAdapter.value.query.findAllocation(selectedAddress.value)
+  return activeAdapter.value.values?.at(selectedAddress.value)?.root ?? null
 })
-const selectedType = computed(() => selectedAlloc.value ? layoutToType(selectedAlloc.value) : null)
 
 // Provide the shared hover-highlight store. Descendants (MemoryMap,
 // DataStructureView, FieldTable) inject via useHoverHighlight() instead of
@@ -359,45 +354,40 @@ watch(running, r => editorRef.value?.setReadOnly(r))
 // interval (true while playback is looping), distinct from interpreter
 // `isActive` which stays true for the whole session.
 if (import.meta.env.DEV) {
-  const pointerGraph = usePointerGraph(context)
   const addr = (n: number) => `0x${n.toString(16).padStart(4, '0')}`
   ;(window as unknown as { __viz: unknown }).__viz = {
     templates: cppTemplateNames,
     isRunning: () => running.value,
     isActive: () => isActive.value,
     snapshot() {
-      // eslint-disable-next-line ts/no-unused-expressions
-      context.memoryVersion // read for stability across reactive cycles
-      const allocs = [...context.memory.space.allocations.values()]
-        .filter(a => !a.dead && a.base !== 0)
-        .sort((a, b) => a.base - b.base)
-        .map(a => ({
-          base: addr(a.base),
-          size: a.size,
-          region: a.region,
-          layout: a.layout.kind === 'struct'
-            ? `struct ${a.layout.structName}`
-            : a.layout.kind === 'array'
-              ? `array[${a.layout.length}]`
-              : 'scalar',
-        }))
+      // Dogfood the values lens: allocations, live bytes, and pointer edges
+      // all come off roots()/pointers()/memory.readByte (which self-tap the
+      // adapter version). cpp always exposes both lenses.
+      const lens = cppAdapter.values!
+      const mem = cppAdapter.memory!
+      const roots = [...lens.roots()]
+        .filter(r => r.loc.address !== 0)
+        .sort((a, b) => a.loc.address! - b.loc.address!)
+      const allocs = roots.map(r => ({
+        base: addr(r.loc.address!),
+        size: r.size,
+        region: r.scope === 'heap' ? 'heap' : r.scope === 'global' ? 'global' : 'stack',
+        layout: r.kind === 'struct'
+          ? `struct ${r.typeLabel}`
+          : r.kind === 'array'
+            ? `array[${r.arity}]`
+            : 'scalar',
+      }))
       const liveBytes: Record<string, string> = {}
-      for (const a of allocs) {
-        const base = Number.parseInt(a.base, 16)
-        liveBytes[a.base] = Array.from(
-          context.memory.space.buffer.slice(base, base + a.size),
-        ).map(b => b.toString(16).padStart(2, '0')).join(' ')
+      for (const r of roots) {
+        const base = r.loc.address!
+        const bytes: string[] = []
+        for (let i = 0; i < r.size; i++)
+          bytes.push((mem.readByte(base + i) ?? 0).toString(16).padStart(2, '0'))
+        liveBytes[addr(base)] = bytes.join(' ')
       }
-      const g = pointerGraph.value
-      const allEdges = [
-        ...g.trees.flatMap(t => t.edges),
-        ...g.trees.flatMap(t => t.cycleEdges),
-        ...g.danglingEdges,
-        ...g.extraEdges,
-        ...g.extraDanglingEdges,
-      ]
-      const pointerEdges = allEdges
-        .map(e => ({ source: addr(e.fromFieldAddress), target: addr(e.toAddress) }))
+      const pointerEdges = lens.pointers()
+        .map(e => ({ source: addr(e.from.loc.address!), target: addr(e.to.address!) }))
         .sort((a, b) =>
           a.source.localeCompare(b.source) || a.target.localeCompare(b.target),
         )
@@ -560,8 +550,8 @@ function clearSelection() {
 
 /** Handle a click on an allocation cell in AllocationMap (toggle selection). */
 function onMemoryMapSelectCell(addr: number) {
-  const alloc = activeAdapter.value.query.findAllocation(addr)
-  if (!alloc || alloc.dead) {
+  // at() returns null for dead / unallocated / MIPS — nothing to select.
+  if (!activeAdapter.value.values?.at(addr)) {
     clearSelection()
     return
   }
@@ -579,9 +569,11 @@ function onMemoryMapSelectByteCell(addr: number) {
     clearSelection()
     return
   }
-  const alloc = activeAdapter.value.query.findAllocation(addr)
+  // Owning allocation base (the leaf's root), or null when the byte sits
+  // outside any live allocation (MIPS sw target, dead/uninitialized byte).
+  const root = activeAdapter.value.values?.at(addr)?.root
   selectedByteAddress.value = addr
-  selectedAddress.value = (alloc && !alloc.dead) ? alloc.base : null
+  selectedAddress.value = root ? root.loc.address! : null
 }
 
 function handleReset() {
@@ -823,8 +815,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       <template #detail-panel>
         <DetailPanel
           :selected-address="selectedAddress"
-          :selected-alloc="selectedAlloc"
-          :selected-type="selectedType"
+          :selected-node="selectedNode"
           :selected-byte-detail="selectedByteDetail"
           :selected-raw-byte="selectedRawByte"
           :changed-addresses="changedAddresses"
@@ -870,8 +861,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       <template #detail-panel>
         <DetailPanel
           :selected-address="selectedAddress"
-          :selected-alloc="selectedAlloc"
-          :selected-type="selectedType"
+          :selected-node="selectedNode"
           :selected-byte-detail="selectedByteDetail"
           :selected-raw-byte="selectedRawByte"
           :changed-addresses="changedAddresses"
