@@ -156,14 +156,31 @@ export interface AllocEvent extends BaseEvent {
   kind: 'alloc'
   id: number
   loc: Loc | null
+  /**
+   * Display label for the new value — a source variable name when one
+   *  binds it at creation, else a type-ish label ("Object", "Array[3]").
+   *  Purely presentational; identity lives in `id`/`loc`.
+   */
   label?: string
   sizeBytes?: number
 }
 export interface FreeEvent extends BaseEvent {
   kind: 'free'
   id: number
+  /**
+   * 'gc-unreachable' = a tracing (mark-and-sweep) collector reclaimed the
+   *  value because no root reaches it — the JS producer's reason. The
+   *  refcount reasons ('gc-zero-refcount' / 'gc-cycle') stay reserved for
+   *  a future refcounting visualization; a producer emits one family or
+   *  the other, never both for the same collection model.
+   */
   reason: 'explicit' | 'scope-exit' | 'gc-zero-refcount' | 'gc-cycle' | 'register-overwrite' | 'gc-unreachable'
 }
+/**
+ * Field targets: `loc` is the CONTAINING allocation/object's Loc (the same
+ *  identity AllocEvent carried), and `path` walks from there to the written
+ *  field — mirroring ValueNode.path. It is NOT the field's own Loc.
+ */
 export interface WriteEvent extends BaseEvent {
   kind: 'write'
   target:
@@ -171,6 +188,12 @@ export interface WriteEvent extends BaseEvent {
     | { kind: 'register', name: string }
     | { kind: 'field', loc: Loc, path: (string | number)[] }
 }
+/**
+ * `from` field variant follows the WriteEvent convention: containing
+ *  object's Loc + path to the reading field. `to` is the referenced
+ *  value's own Loc (an object's `#id`), null when the read yielded no
+ *  reference.
+ */
 export interface RefEvent extends BaseEvent {
   kind: 'ref'
   from:
