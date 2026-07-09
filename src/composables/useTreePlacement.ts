@@ -4,7 +4,7 @@ import type { FieldDirection } from '~/composables/interpreter/types'
 import type { PointerEdge, TreeInfo } from '~/composables/usePointerGraph'
 
 interface PointerGraphLike {
-  nodes: Map<number, { structName: string }>
+  nodes: Map<string, { structName: string }>
   trees: TreeInfo[]
 }
 
@@ -17,16 +17,16 @@ interface StructPlacementMeta {
 interface UseTreePlacementOptions {
   placement: ReturnType<typeof usePlacementEngine>
   pointerGraph: Readonly<Ref<PointerGraphLike>>
-  /** Map a memory address to its placement key (e.g. `item-${address}`). */
-  addressToKey: (address: number) => string | undefined
+  /** Map a value's `Loc.key` to its placement key (e.g. `item-${locKey}`). */
+  locKeyToPlaceKey: (locKey: string) => string | undefined
   /** Per-struct visual overrides keyed by struct name. */
   structMeta?: Record<string, StructPlacementMeta>
 }
 
 interface PlacementItem {
-  /** Memory address — used as identity for the item and to look up pointer targets. */
-  address: number
-  /** Placement engine key (e.g. `item-${address}`). */
+  /** `Loc.key` — identity for the item and for pointer-target lookups. */
+  locKey: string
+  /** Placement engine key (e.g. `item-${locKey}`). */
   key: string
   /** True if the item is a pointer card (handled in the second placement pass). */
   isPointer: boolean
@@ -38,10 +38,10 @@ interface RelayoutOptions<T extends PlacementItem> {
   /** Resolve a pointer item's target placement key, or undefined when null/dead. */
   pointerTargetKey: (item: T) => string | undefined
   /**
-   * Resolve a pointer item's target memory address, or null when null/dead.
+   * Resolve a pointer item's target `Loc.key`, or null when null/dead.
    *  Used by topo-sort to order pointer chains so targets land first.
    */
-  pointerTargetAddress: (item: T) => number | null
+  pointerTargetLocKey: (item: T) => string | null
   /** Px improvement required before relocating an already-placed pointer card. */
   relocationHysteresis?: number
 }
@@ -56,11 +56,11 @@ interface RelayoutOptions<T extends PlacementItem> {
  *   topo-sorted and probed near their targets (with optional gutter slot
  *   between target and its tree parent).
  *
- * The composable is generic over the item shape (only requires `address`,
+ * The composable is generic over the item shape (only requires `locKey`,
  * `key`, `isPointer`) so callers can pass their own item type.
  */
 export function useTreePlacement(opts: UseTreePlacementOptions) {
-  const { placement, pointerGraph, addressToKey, structMeta } = opts
+  const { placement, pointerGraph, locKeyToPlaceKey, structMeta } = opts
 
   /**
    * Track tree structure for change detection:
@@ -77,12 +77,12 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     const parentToChildren = new Map<string, Set<string>>()
 
     for (const tree of graph.trees) {
-      const rootKey = addressToKey(tree.rootAddress)
+      const rootKey = locKeyToPlaceKey(tree.root.key)
       if (rootKey)
         childToParent.set(rootKey, null)
       for (const edge of tree.edges) {
-        const childKey = addressToKey(edge.toAddress)
-        const parentKey = addressToKey(edge.fromAddress)
+        const childKey = locKeyToPlaceKey(edge.to.key)
+        const parentKey = locKeyToPlaceKey(edge.from.key)
         if (childKey && parentKey) {
           childToParent.set(childKey, parentKey)
           if (!parentToChildren.has(parentKey))
@@ -156,29 +156,29 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
   }
 
   function placeTreeChildren(
-    parentAddress: number,
+    parentLocKey: string,
     parentKey: string,
-    edgesByParent: Map<number, PointerEdge[]>,
+    edgesByParent: Map<string, PointerEdge[]>,
     measured: Map<string, { w: number, h: number }>,
     placedKeys: Set<string>,
   ) {
-    const parentNode = pointerGraph.value.nodes.get(parentAddress)
+    const parentNode = pointerGraph.value.nodes.get(parentLocKey)
     if (!parentNode)
       return
 
-    const childEdges = edgesByParent.get(parentAddress)
+    const childEdges = edgesByParent.get(parentLocKey)
     if (!childEdges || childEdges.length === 0)
       return
 
-    interface ChildInfo { key: string, address: number, h: number, direction: FieldDirection }
+    interface ChildInfo { key: string, locKey: string, h: number, direction: FieldDirection }
     const children: ChildInfo[] = []
     // left/prev edges can point back to the parent — must not recurse into
     // already-placed nodes.
     for (const edge of childEdges) {
-      const childKey = addressToKey(edge.toAddress)
+      const childKey = locKeyToPlaceKey(edge.to.key)
       if (!childKey || !measured.has(childKey) || placedKeys.has(childKey))
         continue
-      children.push({ key: childKey, address: edge.toAddress, h: measured.get(childKey)!.h, direction: edge.direction })
+      children.push({ key: childKey, locKey: edge.to.key, h: measured.get(childKey)!.h, direction: edge.direction })
     }
 
     if (children.length === 0)
@@ -195,22 +195,22 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     // deep branches' leaves land at the same Y as shallow branches' in
     // different subtrees. Forward edges only so back-links / cycle edges
     // don't cause infinite recursion; visit guard as belt-and-suspenders.
-    const leafCache = new Map<number, number>()
-    const leafVisiting = new Set<number>()
-    function leafCount(addr: number): number {
-      const cached = leafCache.get(addr)
+    const leafCache = new Map<string, number>()
+    const leafVisiting = new Set<string>()
+    function leafCount(locKey: string): number {
+      const cached = leafCache.get(locKey)
       if (cached !== undefined)
         return cached
-      if (leafVisiting.has(addr))
+      if (leafVisiting.has(locKey))
         return 1
-      leafVisiting.add(addr)
-      const edges = edgesByParent.get(addr) ?? []
+      leafVisiting.add(locKey)
+      const edges = edgesByParent.get(locKey) ?? []
       const forward = edges.filter(e => e.direction !== 'left')
       const count = forward.length === 0
         ? 1
-        : forward.reduce((s, e) => s + leafCount(e.toAddress), 0)
-      leafVisiting.delete(addr)
-      leafCache.set(addr, count)
+        : forward.reduce((s, e) => s + leafCount(e.to.key), 0)
+      leafVisiting.delete(locKey)
+      leafCache.set(locKey, count)
       return count
     }
     let maxH = 0
@@ -220,13 +220,13 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     function placeGroup(group: ChildInfo[], dir: 'right' | 'left') {
       // Pass subtree extents as sibling heights so placeRelative's centering
       // reserves enough room for each branch's descendants.
-      const extents = group.map(c => Math.max(c.h, leafCount(c.address) * rowPitch - 16))
+      const extents = group.map(c => Math.max(c.h, leafCount(c.locKey) * rowPitch - 16))
       for (let i = 0; i < group.length; i++) {
         const child = group[i]
         const size = measured.get(child.key)!
         placement.placeRelative(child.key, parentKey, size.w, size.h, i, extents, dir, arrowSizeOverride)
         placedKeys.add(child.key)
-        placeTreeChildren(child.address, child.key, edgesByParent, measured, placedKeys)
+        placeTreeChildren(child.locKey, child.key, edgesByParent, measured, placedKeys)
       }
     }
 
@@ -237,7 +237,7 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
       const size = measured.get(child.key)!
       placement.placeNew(child.key, size.w, size.h)
       placedKeys.add(child.key)
-      placeTreeChildren(child.address, child.key, edgesByParent, measured, placedKeys)
+      placeTreeChildren(child.locKey, child.key, edgesByParent, measured, placedKeys)
     }
   }
 
@@ -254,9 +254,9 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     const margin = 8
     for (const tree of pointerGraph.value.trees) {
       for (const edge of tree.edges) {
-        if (addressToKey(edge.toAddress) !== targetKey)
+        if (locKeyToPlaceKey(edge.to.key) !== targetKey)
           continue
-        const pKey = addressToKey(edge.fromAddress)
+        const pKey = locKeyToPlaceKey(edge.from.key)
         if (!pKey)
           return []
         const pPos = placement.getPosition(pKey)
@@ -289,24 +289,24 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
    */
   function topoSortPointers<T extends PlacementItem>(
     items: T[],
-    pointerTargetAddress: (item: T) => number | null,
+    pointerTargetLocKey: (item: T) => string | null,
   ): T[] {
-    const byAddr = new Map(items.map(i => [i.address, i]))
-    const visited = new Set<number>()
-    const onPath = new Set<number>()
+    const byLocKey = new Map(items.map(i => [i.locKey, i]))
+    const visited = new Set<string>()
+    const onPath = new Set<string>()
     const sorted: T[] = []
     function visit(item: T) {
-      if (visited.has(item.address) || onPath.has(item.address))
+      if (visited.has(item.locKey) || onPath.has(item.locKey))
         return
-      onPath.add(item.address)
-      const tgt = pointerTargetAddress(item)
+      onPath.add(item.locKey)
+      const tgt = pointerTargetLocKey(item)
       if (tgt !== null) {
-        const depItem = byAddr.get(tgt)
+        const depItem = byLocKey.get(tgt)
         if (depItem)
           visit(depItem)
       }
-      onPath.delete(item.address)
-      visited.add(item.address)
+      onPath.delete(item.locKey)
+      visited.add(item.locKey)
       sorted.push(item)
     }
     for (const item of items) visit(item)
@@ -338,17 +338,17 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
 
     const treePlacedKeys = new Set<string>()
     for (const tree of graph.trees) {
-      const rootKey = addressToKey(tree.rootAddress)
+      const rootKey = locKeyToPlaceKey(tree.root.key)
       if (!rootKey || !measured.has(rootKey))
         continue
 
       // Build adjacency map once per tree (O(edges) instead of O(nodes × edges)).
-      const edgesByParent = new Map<number, PointerEdge[]>()
+      const edgesByParent = new Map<string, PointerEdge[]>()
       for (const edge of tree.edges) {
-        let list = edgesByParent.get(edge.fromAddress)
+        let list = edgesByParent.get(edge.from.key)
         if (!list) {
           list = []
-          edgesByParent.set(edge.fromAddress, list)
+          edgesByParent.set(edge.from.key, list)
         }
         list.push(edge)
       }
@@ -357,7 +357,7 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
       placement.placeNew(rootKey, rootSize.w, rootSize.h)
       treePlacedKeys.add(rootKey)
 
-      placeTreeChildren(tree.rootAddress, rootKey, edgesByParent, measured, treePlacedKeys)
+      placeTreeChildren(tree.root.key, rootKey, edgesByParent, measured, treePlacedKeys)
     }
 
     // Evict non-tree items whose positions now overlap with tree items —
@@ -383,7 +383,7 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     }
 
     const hysteresis = o.relocationHysteresis ?? 40
-    const sortedPointers = topoSortPointers(pointerItems, o.pointerTargetAddress)
+    const sortedPointers = topoSortPointers(pointerItems, o.pointerTargetLocKey)
     for (const item of sortedPointers) {
       const size = measured.get(item.key)
       if (!size)

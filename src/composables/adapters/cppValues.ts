@@ -7,6 +7,7 @@ import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, Values
 import { formatType } from '../interpreter/helpers'
 import { fieldNodeToType, layoutToType } from '../interpreter/layout'
 import { NULL_ADDRESS } from '../interpreter/types'
+import { byteLoc } from './values'
 
 /** Root-origin metadata mirrored from useDsItems.standaloneItems ordering. */
 interface RootDescriptor {
@@ -268,7 +269,7 @@ export function cppValuesLens(
       return null
     }
     const isNull = raw === NULL_ADDRESS
-    const target: Loc = { key: raw.toString(16), address: raw }
+    const target: Loc = byteLoc(raw)
 
     let targetRootResolved = false
     let targetRootValue: ValueNode | null = null
@@ -307,7 +308,7 @@ export function cppValuesLens(
 
   function paddingNode(alloc: Allocation, address: number, size: number, path: readonly (string | number)[], root: ValueNode): ValueNode {
     return {
-      loc: { key: address.toString(16), address },
+      loc: byteLoc(address),
       label: 'padding',
       typeLabel: '',
       kind: 'padding',
@@ -364,7 +365,7 @@ export function cppValuesLens(
     let cachedChildren: readonly ValueNode[] | undefined
 
     const node: ValueNode = {
-      loc: { key: address.toString(16), address },
+      loc: byteLoc(address),
       label,
       typeLabel,
       kind,

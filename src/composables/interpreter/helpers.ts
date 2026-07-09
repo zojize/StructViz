@@ -1,4 +1,4 @@
-import type { ValueNode, ValuesLens } from '../adapters/values'
+import type { Loc, ValueNode, ValuesLens } from '../adapters/values'
 import type { PointerArrow } from '../useHoverHighlight'
 import type { CppType, CppValue } from './types'
 import { arrowOf } from '../adapters/values'
@@ -54,8 +54,19 @@ export function formatType(type: CppType): string {
   return '?'
 }
 
-export function formatAddr(addr: number): string {
+function formatAddr(addr: number): string {
   return `0x${addr.toString(16).padStart(3, '0')}`
+}
+
+/**
+ * Render a Loc for display: hex when byte-backed, the raw key otherwise
+ *  (object producers mint synthetic keys like '#7' that ARE the honest
+ *  display — never fabricate an address for them). Subsumes the old
+ *  exported `formatAddr` (now module-private) — every display site takes
+ *  the Loc, not a raw number.
+ */
+export function formatLoc(loc: Loc): string {
+  return loc.address !== null ? formatAddr(loc.address) : loc.key
 }
 
 /**
@@ -68,16 +79,17 @@ export function formatSymbol(symbol: { name: string, offset: number }): string {
 }
 
 /**
- * Resolve the byte at `address` to the pointer arrow it represents, or null
- *  when the byte isn't part of a live pointer scalar (padding, dead/absent
- *  allocation, non-pointer leaf, or an addressless object producer). A thin
- *  wrapper over the values lens: `at()` finds the owning leaf and `arrowOf`
- *  yields the numeric glue arrow (total function — never throws). `null` lens
- *  (MIPS) yields no arrow. Shared by ByteMap (hover sync), MemoryMap (pinned
+ * Resolve the value at `where` to the pointer arrow it represents, or null
+ *  when it isn't part of a live pointer scalar (padding, dead/absent
+ *  allocation, non-pointer leaf). A thin wrapper over the values lens:
+ *  `at()` finds the owning leaf and `arrowOf` yields the Loc-keyed glue
+ *  arrow (total function — never throws). Raw numbers remain accepted as
+ *  the byte-grid affordance (byte producers only). `null` lens (MIPS)
+ *  yields no arrow. Shared by ByteMap (hover sync), MemoryMap (pinned
  *  arrows), and DataStructureView (DS-view arrow / pointer-card hover).
  */
-export function resolvePointerArrow(lens: ValuesLens | null, address: number): PointerArrow | null {
-  const node: ValueNode | null = lens?.at(address) ?? null
+export function resolvePointerArrow(lens: ValuesLens | null, where: Loc | number): PointerArrow | null {
+  const node: ValueNode | null = lens?.at(where) ?? null
   if (!node)
     return null
   return arrowOf(node)

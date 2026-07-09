@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/composables/adapters/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr, formatSymbol } from '~/composables/interpreter/helpers'
+import { byteLoc } from '~/composables/adapters/values'
+import { formatLoc, formatSymbol } from '~/composables/interpreter/helpers'
+import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 
 const props = defineProps<{
@@ -32,7 +34,12 @@ const emit = defineEmits<{
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 
-const address = computed(() => props.node.loc.address!)
+/** Byte offset row needs a byte-backed root; null for addressless roots. */
+const byteOffset = computed(() => {
+  if (!props.byteDetail || props.node.loc.address === null)
+    return null
+  return props.byteDetail.address - props.node.loc.address
+})
 const structName = computed(() => props.node.kind === 'struct' ? props.node.typeLabel : null)
 const isArray = computed(() => props.node.kind === 'array')
 const region = computed<'stack' | 'heap' | 'global'>(() =>
@@ -60,7 +67,7 @@ const fields = computed((): FieldRow[] => {
       key: n.loc.key,
       name,
       node: n,
-      changed: props.changedAddresses.has(n.loc.address!),
+      changed: n.loc.address !== null && props.changedAddresses.has(n.loc.address),
       isPadding: n.kind === 'padding',
     })
   }
@@ -84,19 +91,30 @@ const fields = computed((): FieldRow[] => {
   return rows
 })
 
-interface RefEntry {
-  address: number
-  label: string
-}
-
 /** Pointer leaves whose target's owning root contains this allocation
  *  ("referenced by"), from the values lens's inverted index. */
-const referencedBy = computed((): RefEntry[] =>
-  (adapter.value.values?.referrersOf(address.value) ?? []).map(r => ({
-    address: r.loc.address!,
-    label: formatAddr(r.loc.address!),
-  })),
+const referencedBy = computed((): Loc[] =>
+  (adapter.value.values?.referrersOf(props.node.loc) ?? []).map(r => r.loc),
 )
+
+/** AddressLink navigation bubbles a Loc; the detail-panel navigate channel
+ *  is byte-view numeric selection state, so only byte-backed locs emit. */
+function onNavigate(loc: Loc) {
+  if (loc.address !== null)
+    emit('navigate', loc.address)
+}
+
+/** Pointer target loc (byte-NULL when the pointer view is unreadable). */
+function targetOf(n: ValueNode): Loc {
+  return n.pointer?.target ?? byteLoc(NULL_ADDRESS)
+}
+
+/** Referenced-by chip hover: light up the referring pointer's field row and
+ *  its owning card across the views. */
+function onRefHover(loc: Loc | null) {
+  hover.setField(loc)
+  hover.setHover(loc, 'field-table')
+}
 </script>
 
 <template>
@@ -124,12 +142,14 @@ const referencedBy = computed((): RefEntry[] =>
             {{ formatSymbol(byteDetail.symbol) }}
           </dd>
         </template>
-        <dt class="text-gray-500 dark:text-gray-400">
-          offset
-        </dt>
-        <dd class="text-gray-700 dark:text-gray-300">
-          +{{ byteDetail.address - address }}
-        </dd>
+        <template v-if="byteOffset !== null">
+          <dt class="text-gray-500 dark:text-gray-400">
+            offset
+          </dt>
+          <dd class="text-gray-700 dark:text-gray-300">
+            +{{ byteOffset }}
+          </dd>
+        </template>
         <template v-if="byteDetail.path.length">
           <dt class="text-gray-500 dark:text-gray-400">
             path
@@ -159,7 +179,7 @@ const referencedBy = computed((): RefEntry[] =>
 
     <div class="flex items-center gap-2">
       <span v-if="structName" class="text-accent-cyan font-bold">{{ structName }}</span>
-      <span class="text-xs text-gray-500 font-mono">at {{ formatAddr(address) }}</span>
+      <span class="text-xs text-gray-500 font-mono">at {{ formatLoc(node.loc) }}</span>
       <span
         class="rounded px-1.5 py-0.5 text-[10px]"
         :class="{
@@ -173,7 +193,7 @@ const referencedBy = computed((): RefEntry[] =>
     <div v-if="isArray" class="rounded bg-gray-100 p-2 dark:bg-gray-800">
       <DSValue
         :node="node"
-        @navigate="emit('navigate', $event)"
+        @navigate="onNavigate"
       />
     </div>
 
@@ -202,7 +222,7 @@ const referencedBy = computed((): RefEntry[] =>
           <div class="pl-2 pt-0.5">
             <DSValue
               :node="field.node"
-              @navigate="emit('navigate', $event)"
+              @navigate="onNavigate"
             />
           </div>
         </div>
@@ -218,8 +238,8 @@ const referencedBy = computed((): RefEntry[] =>
             <span class="text-[10px] text-gray-600">{{ field.node.typeLabel }}</span>
             <AddressLink
               v-if="field.node.kind === 'pointer'"
-              :address="field.node.pointer?.target.address ?? 0"
-              @navigate="emit('navigate', $event)"
+              :loc="targetOf(field.node)"
+              @navigate="onNavigate"
             />
             <span v-else class="text-orange-600 font-bold dark:text-orange-300">{{ field.node.display }}</span>
           </div>
@@ -239,11 +259,11 @@ const referencedBy = computed((): RefEntry[] =>
       <div class="flex flex-wrap gap-1">
         <AddressLink
           v-for="ref in referencedBy"
-          :key="ref.address"
-          :address="ref.address"
+          :key="ref.key"
+          :loc="ref"
           class="text-xs"
-          @navigate="emit('navigate', $event)"
-          @hover="(addr) => { hover.setField(addr); hover.setHover(addr, 'field-table') }"
+          @navigate="onNavigate"
+          @hover="onRefHover"
         />
       </div>
     </div>

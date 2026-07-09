@@ -1,4 +1,5 @@
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
+import type { Loc } from './adapters/values'
 import { computed, inject, provide, readonly, shallowRef } from 'vue'
 
 type HoverSource
@@ -9,20 +10,23 @@ type HoverSource
     | 'field-table'
 
 /**
- * A pointer arrow to draw on the memory-map views.
+ * A pointer arrow to draw on the memory-map views. Identity is Loc-based
+ * (design §4): anchors, dedup sets, and comparisons all key on `Loc.key`;
+ * byte-view geometry (scroll-to-target) reads `Loc.address` and skips
+ * addressless locs.
  */
 export interface PointerArrow {
-  /** Start address of the pointer scalar itself (source of the arrow). */
-  source: number
+  /** Location of the pointer scalar itself (source of the arrow). */
+  source: Loc
   /** Length in bytes of the pointer scalar (so the overlay can anchor mid-cell). */
   sourceSize: number
-  /** Address the pointer points at. */
-  target: number
+  /** Location the pointer points at. */
+  target: Loc
 }
 
 export interface HoverHighlight {
-  address: Readonly<Ref<number | null>>
-  fieldAddress: Readonly<Ref<number | null>>
+  loc: Readonly<Ref<Loc | null>>
+  fieldLoc: Readonly<Ref<Loc | null>>
   source: Readonly<Ref<HoverSource | null>>
   /**
    * When the user hovers over a pointer, this holds the source/target info
@@ -37,12 +41,12 @@ export interface HoverHighlight {
   pinnedArrows: Readonly<Ref<readonly PointerArrow[]>>
   ambientArrows: Readonly<Ref<readonly PointerArrow[]>>
   /**
-   * Union of every address that is currently the tail (source) of an
+   * Union of every location key that is currently the tail (source) of an
    *  arrow being rendered. Consumed by AddressLink for its underline.
    */
-  activeArrowSources: Readonly<ComputedRef<ReadonlySet<number>>>
-  setHover: (address: number | null, source: HoverSource | null) => void
-  setField: (fieldAddress: number | null) => void
+  activeArrowSources: Readonly<ComputedRef<ReadonlySet<string>>>
+  setHover: (loc: Loc | null, source: HoverSource | null) => void
+  setField: (fieldLoc: Loc | null) => void
   setPointerArrow: (arrow: PointerArrow | null) => void
   setPinnedArrows: (arrows: readonly PointerArrow[]) => void
   setAmbientArrows: (arrows: readonly PointerArrow[]) => void
@@ -52,38 +56,38 @@ export interface HoverHighlight {
 export const HOVER_HIGHLIGHT_KEY: InjectionKey<HoverHighlight> = Symbol('HoverHighlight')
 
 export function provideHoverHighlight(): HoverHighlight {
-  const address = shallowRef<number | null>(null)
-  const fieldAddress = shallowRef<number | null>(null)
+  const loc = shallowRef<Loc | null>(null)
+  const fieldLoc = shallowRef<Loc | null>(null)
   const source = shallowRef<HoverSource | null>(null)
   const pointerArrow = shallowRef<PointerArrow | null>(null)
   const pinnedArrows = shallowRef<readonly PointerArrow[]>([])
   const ambientArrows = shallowRef<readonly PointerArrow[]>([])
 
   const activeArrowSources = computed(() => {
-    const s = new Set<number>()
+    const s = new Set<string>()
     if (pointerArrow.value)
-      s.add(pointerArrow.value.source)
-    for (const a of pinnedArrows.value) s.add(a.source)
-    for (const a of ambientArrows.value) s.add(a.source)
-    return s as ReadonlySet<number>
+      s.add(pointerArrow.value.source.key)
+    for (const a of pinnedArrows.value) s.add(a.source.key)
+    for (const a of ambientArrows.value) s.add(a.source.key)
+    return s as ReadonlySet<string>
   })
 
   const api: HoverHighlight = {
-    address: readonly(address),
-    fieldAddress: readonly(fieldAddress),
+    loc: readonly(loc),
+    fieldLoc: readonly(fieldLoc),
     source: readonly(source),
     pointerArrow: readonly(pointerArrow),
     pinnedArrows: readonly(pinnedArrows),
     ambientArrows: readonly(ambientArrows),
     activeArrowSources,
-    setHover(a, s) {
-      address.value = a
-      source.value = a === null ? null : s
-      if (a === null)
+    setHover(l, s) {
+      loc.value = l
+      source.value = l === null ? null : s
+      if (l === null)
         pointerArrow.value = null
     },
-    setField(a) {
-      fieldAddress.value = a
+    setField(l) {
+      fieldLoc.value = l
     },
     setPointerArrow(arrow) {
       pointerArrow.value = arrow
@@ -95,8 +99,8 @@ export function provideHoverHighlight(): HoverHighlight {
       ambientArrows.value = arrows
     },
     clear() {
-      address.value = null
-      fieldAddress.value = null
+      loc.value = null
+      fieldLoc.value = null
       source.value = null
       pointerArrow.value = null
     },

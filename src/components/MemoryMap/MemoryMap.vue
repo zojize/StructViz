@@ -3,7 +3,7 @@ import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { arrowOf } from '~/composables/adapters/values'
+import { arrowOf, byteLoc } from '~/composables/adapters/values'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import AllocationMap from './AllocationMap.vue'
@@ -77,7 +77,7 @@ watch(
 )
 
 // Host container for the absolutely-positioned ArrowOverlay. Scoping the
-// overlay's [data-address] queries to this element avoids false matches in
+// overlay's [data-loc] queries to this element avoids false matches in
 // KeepAlive-cached views that may still have DOM attached elsewhere.
 const viewHost = useTemplateRef<HTMLElement>('view-host')
 
@@ -109,14 +109,16 @@ const pinnedArrows = computed<PointerArrow[]>(() => {
   if (!pinnedGateOpen.value)
     return []
   // Prefer the precise byte (lets struct field pointers pin) and fall back
-  // to the allocation-level selection for Allocations-view clicks.
+  // to the allocation-level selection for Allocations-view clicks. The
+  // selection state is numeric (byte-view concept); it enters the glue as a
+  // Loc via byteLoc (design §4).
   const candidates: number[] = []
   if (props.selectedByteAddress !== null && props.selectedByteAddress !== undefined)
     candidates.push(props.selectedByteAddress)
   if (props.selectedAddress !== null && props.selectedAddress !== undefined)
     candidates.push(props.selectedAddress)
   for (const c of candidates) {
-    const pinned = resolvePointerArrow(adapter.value.values, c)
+    const pinned = resolvePointerArrow(adapter.value.values, byteLoc(c))
     if (pinned)
       return [pinned]
   }
@@ -230,7 +232,7 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         />
       </KeepAlive>
       <!-- Sibling overlay spans the same box as the view and uses
-           getBoundingClientRect() on [data-address] anchors to draw arrows
+           getBoundingClientRect() on [data-loc] anchors to draw arrows
            between memory chunks; pointer-events-none so clicks pass through. -->
       <ArrowOverlay :host="viewHost" />
     </div>

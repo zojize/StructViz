@@ -1,28 +1,31 @@
 <script setup lang="ts">
-import type { ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/composables/adapters/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
+import { byteLoc, sameLoc } from '~/composables/adapters/values'
+import { NULL_ADDRESS } from '~/composables/interpreter/types'
 
 const props = defineProps<{
   /** The value node to render (scalar, pointer, struct, or array). */
   node: ValueNode
   /** Accumulated array-subscript prefix for nested arrays, e.g. "[1]". */
   indexPrefix?: string
-  /** Field address to highlight (from referenced-by hover or arrow hover). */
-  highlightedFieldAddress?: number | null
-  /** Statement LHS/RHS addresses for per-field code highlighting. */
+  /** Field loc to highlight (from referenced-by hover or arrow hover). */
+  highlightedFieldLoc?: Loc | null
+  /** Statement LHS/RHS addresses for per-field code highlighting (byte-view
+   *  numeric statement concept; addressless locs never match). */
   statementLhsAddresses?: ReadonlySet<number>
   statementRhsAddresses?: ReadonlySet<number>
 }>()
 
 const emit = defineEmits<{
-  navigate: [address: number]
-  hoverNode: [address: number | null]
+  navigate: [loc: Loc]
+  hoverNode: [loc: Loc | null]
 }>()
 
-// Data all comes pre-decoded off the value node — no memory reads here. The
-// glue stays numeric (loc.address) while the highlight/arrow layer is
-// number-keyed (design §4 staging).
+// Data all comes pre-decoded off the value node — no memory reads here.
+// Cross-view identity is Loc-keyed (design §4 migration complete): field
+// anchors stamp `loc.key`, highlight compares use `sameLoc`.
 const isPrimitive = computed(() =>
   props.node.kind === 'int' || props.node.kind === 'float'
   || props.node.kind === 'char' || props.node.kind === 'bool'
@@ -32,8 +35,8 @@ const isPointer = computed(() => props.node.kind === 'pointer')
 const isArray = computed(() => props.node.kind === 'array')
 const isStruct = computed(() => props.node.kind === 'struct')
 
-/** Pointer target address (0 for NULL / unresolved). */
-const pointerAddress = computed(() => props.node.pointer?.target.address ?? 0)
+/** Pointer target loc (byte-NULL when the pointer view is unreadable). */
+const pointerTarget = computed(() => props.node.pointer?.target ?? byteLoc(NULL_ADDRESS))
 
 /** Array element nodes (ascending). */
 const arrayElements = computed(() => isArray.value ? props.node.children() : [])
@@ -42,6 +45,18 @@ const arrayElements = computed(() => isArray.value ? props.node.children() : [])
 const structFields = computed(() =>
   isStruct.value ? props.node.children().filter(c => c.kind !== 'padding') : [],
 )
+
+function isHighlighted(n: ValueNode): boolean {
+  return props.highlightedFieldLoc != null && sameLoc(props.highlightedFieldLoc, n.loc)
+}
+
+function isLhs(n: ValueNode): boolean {
+  return n.loc.address !== null && (props.statementLhsAddresses?.has(n.loc.address) ?? false)
+}
+
+function isRhs(n: ValueNode): boolean {
+  return n.loc.address !== null && (props.statementRhsAddresses?.has(n.loc.address) ?? false)
+}
 </script>
 
 <template>
@@ -53,7 +68,7 @@ const structFields = computed(() =>
   <!-- Pointer value -->
   <AddressLink
     v-else-if="isPointer"
-    :address="pointerAddress"
+    :loc="pointerTarget"
     @navigate="emit('navigate', $event)"
     @hover="emit('hoverNode', $event)"
   />
@@ -75,9 +90,9 @@ const structFields = computed(() =>
         v-else
         class="flex items-baseline justify-between gap-2 rounded px-1 py-0.5"
         :class="[
-          highlightedFieldAddress === elem.loc.address ? 'bg-blue-500/15' : '',
-          statementLhsAddresses?.has(elem.loc.address!) ? 'bg-blue-500/10' : '',
-          statementRhsAddresses?.has(elem.loc.address!) && !statementLhsAddresses?.has(elem.loc.address!) ? 'bg-green-500/10' : '',
+          isHighlighted(elem) ? 'bg-blue-500/15' : '',
+          isLhs(elem) ? 'bg-blue-500/10' : '',
+          isRhs(elem) && !isLhs(elem) ? 'bg-green-500/10' : '',
         ]"
       >
         <span class="text-gray-500 font-mono">{{ (indexPrefix ?? '') + elem.label }}</span>
@@ -101,17 +116,17 @@ const structFields = computed(() =>
         <div
           class="py-0.5 pl-3"
           :class="[
-            highlightedFieldAddress === field.loc.address ? 'bg-blue-500/15 rounded' : '',
-            statementLhsAddresses?.has(field.loc.address!) ? 'bg-blue-500/10 rounded' : '',
-            statementRhsAddresses?.has(field.loc.address!) && !statementLhsAddresses?.has(field.loc.address!) ? 'bg-green-500/10 rounded' : '',
+            isHighlighted(field) ? 'bg-blue-500/15 rounded' : '',
+            isLhs(field) ? 'bg-blue-500/10 rounded' : '',
+            isRhs(field) && !isLhs(field) ? 'bg-green-500/10 rounded' : '',
           ]"
-          :data-field-addr="field.loc.address"
+          :data-field-addr="field.loc.key"
         >
           <span class="text-gray-500 font-mono">{{ field.label }}:</span>
           <div class="pl-2">
             <DSValue
               :node="field"
-              :highlighted-field-address="highlightedFieldAddress"
+              :highlighted-field-loc="highlightedFieldLoc"
               @navigate="emit('navigate', $event)"
               @hover-node="emit('hoverNode', $event)"
             />
@@ -123,16 +138,16 @@ const structFields = computed(() =>
         v-else
         class="flex items-baseline justify-between gap-4 rounded px-1 py-0.5 pl-3"
         :class="[
-          highlightedFieldAddress === field.loc.address ? 'bg-blue-500/15' : '',
-          statementLhsAddresses?.has(field.loc.address!) ? 'bg-blue-500/10' : '',
-          statementRhsAddresses?.has(field.loc.address!) && !statementLhsAddresses?.has(field.loc.address!) ? 'bg-green-500/10' : '',
+          isHighlighted(field) ? 'bg-blue-500/15' : '',
+          isLhs(field) ? 'bg-blue-500/10' : '',
+          isRhs(field) && !isLhs(field) ? 'bg-green-500/10' : '',
         ]"
-        :data-field-addr="field.loc.address"
+        :data-field-addr="field.loc.key"
       >
         <span class="shrink-0 text-gray-500 font-mono">{{ field.label }}:</span>
         <DSValue
           :node="field"
-          :highlighted-field-address="highlightedFieldAddress"
+          :highlighted-field-loc="highlightedFieldLoc"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
           @navigate="emit('navigate', $event)"

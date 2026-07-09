@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { Loc } from '~/composables/adapters/values'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { byteLoc } from '~/composables/adapters/values'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 // resolvePointerArrow now consumes the values lens (via at() + arrowOf).
@@ -106,12 +108,13 @@ function onJumpDropdown(e: Event) {
   select.value = ''
 }
 
-/** Resolve a byte address to its owning allocation's base, or the byte itself
- *  if unallocated. Padding bytes inside a struct resolve to the struct's base
- *  (the leaf's root) so the DS view lights up the enclosing node rather than a
- *  stray byte. MIPS (no values lens) always falls back to the raw address. */
-function resolveForHover(addr: number): number {
-  return adapter.value.values?.at(addr)?.root.loc.address ?? addr
+/** Resolve a byte address to its owning allocation's root loc, or the byte's
+ *  own loc if unallocated. Padding bytes inside a struct resolve to the
+ *  struct's base (the leaf's root) so the DS view lights up the enclosing
+ *  node rather than a stray byte. MIPS (no values lens) always falls back to
+ *  the raw byte loc. */
+function resolveForHover(addr: number): Loc {
+  return adapter.value.values?.at(addr)?.root.loc ?? byteLoc(addr)
 }
 
 function syncPointerArrow(addr: number): void {
@@ -168,9 +171,11 @@ function jumpToAddress(addr: number) {
 
 // ---- Scroll-to-pointer-target ----
 // When the user hovers a pointer, scroll the column whose region contains
-// the target into view at that row. Skip if the user is hovering THAT
-// column already (cursor anchor; don't yank context).
-watch(() => hover.pointerArrow.value?.target, (target) => {
+// the target into view at that row. Geometry needs a byte-backed target —
+// addressless locs (object producers) have no row to scroll to, so skip.
+// Skip too if the user is hovering THAT column already (cursor anchor;
+// don't yank context).
+watch(() => hover.pointerArrow.value?.target.address, (target) => {
   if (target == null || target <= 0)
     return
   const src = hover.source.value

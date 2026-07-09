@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/composables/adapters/values'
 import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
-import { formatAddr, resolvePointerArrow } from '~/composables/interpreter/helpers'
+import { formatLoc, resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { usePlacementEngine } from '~/composables/usePlacementEngine'
@@ -45,28 +45,30 @@ const roots = computed(() => adapter.value.values?.roots() ?? [])
 
 const hasContent = computed(() => roots.value.length > 0)
 
-function isNodeHighlighted(address: number): boolean {
-  return hover.address.value === address
+function isNodeHighlighted(loc: Loc): boolean {
+  return hover.loc.value?.key === loc.key
 }
 
-function isNodeSelected(address: number): boolean {
-  return props.selectedAddress === address
+/** Selection stays numeric (byte-view selection state, design §4); compare
+ *  via `loc.address` with a null guard so addressless locs never match. */
+function isNodeSelected(loc: Loc): boolean {
+  return loc.address !== null && props.selectedAddress === loc.address
 }
 
-function isStatementLhs(address: number): boolean {
-  return props.statementLhsAddresses?.has(address) ?? false
+function isStatementLhs(loc: Loc): boolean {
+  return loc.address !== null && (props.statementLhsAddresses?.has(loc.address) ?? false)
 }
 
-function isStatementRhs(address: number): boolean {
-  return props.statementRhsAddresses?.has(address) ?? false
+function isStatementRhs(loc: Loc): boolean {
+  return loc.address !== null && (props.statementRhsAddresses?.has(loc.address) ?? false)
 }
 
-function hasCodeHighlight(address: number): boolean {
-  return isStatementLhs(address) || isStatementRhs(address)
+function hasCodeHighlight(loc: Loc): boolean {
+  return isStatementLhs(loc) || isStatementRhs(loc)
 }
 
-function isHoverBoosted(address: number): boolean {
-  return isNodeHighlighted(address) && hasCodeHighlight(address) && !isNodeSelected(address)
+function isHoverBoosted(loc: Loc): boolean {
+  return isNodeHighlighted(loc) && hasCodeHighlight(loc) && !isNodeSelected(loc)
 }
 
 // ---- Placement engine ----
@@ -133,36 +135,37 @@ const placement = usePlacementEngine({
 })
 placementRef = placement
 
-/** Reverse map: address → placement key (O(1) lookup) */
-const addressKeyMap = computed(() => {
-  const map = new Map<number, string>()
+/** Reverse map: `Loc.key` → placement key (O(1) lookup; membership doubles
+ *  as "is this a root card"). */
+const locKeyMap = computed(() => {
+  const map = new Map<string, string>()
   for (const node of roots.value)
-    map.set(node.loc.address!, `item-${node.loc.address!}`)
+    map.set(node.loc.key, `item-${node.loc.key}`)
   return map
 })
 
-function addressToKey(address: number): string | undefined {
-  return addressKeyMap.value.get(address)
+function locKeyToPlaceKey(locKey: string): string | undefined {
+  return locKeyMap.value.get(locKey)
 }
 
 const treePlacement = useTreePlacement({
   placement,
   pointerGraph,
-  addressToKey,
+  locKeyToPlaceKey,
   structMeta: internals?.context.structMeta,
 })
 
-/** Resolve a pointer node's target allocation base, or null if the pointer
- *  is null / points outside any live allocation. targetRoot is the value
+/** Resolve a pointer node's target root loc key, or null if the pointer is
+ *  null / points outside any live allocation. targetRoot is the value
  *  lens's pre-resolved owning root of the target (null for null/dangling). */
-function pointerTargetBase(node: ValueNode): number | null {
+function pointerTargetRootKey(node: ValueNode): string | null {
   if (node.kind !== 'pointer')
     return null
-  return node.pointer?.targetRoot?.loc.address ?? null
+  return node.pointer?.targetRoot?.loc.key ?? null
 }
 
 interface PlaceableItem {
-  address: number
+  locKey: string
   key: string
   isPointer: boolean
   item: ValueNode
@@ -170,8 +173,8 @@ interface PlaceableItem {
 
 const placeableItems = computed((): PlaceableItem[] =>
   roots.value.map(node => ({
-    address: node.loc.address!,
-    key: `item-${node.loc.address!}`,
+    locKey: node.loc.key,
+    key: `item-${node.loc.key}`,
     isPointer: node.kind === 'pointer',
     item: node,
   })),
@@ -182,10 +185,10 @@ function measureAndPlace(): NodeListOf<HTMLElement> | null {
     contentEl: contentRef.value,
     items: placeableItems.value,
     pointerTargetKey: ({ item }) => {
-      const tgt = pointerTargetBase(item)
-      return tgt !== null ? addressToKey(tgt) : undefined
+      const tgt = pointerTargetRootKey(item)
+      return tgt !== null ? locKeyToPlaceKey(tgt) : undefined
     },
-    pointerTargetAddress: ({ item }) => pointerTargetBase(item),
+    pointerTargetLocKey: ({ item }) => pointerTargetRootKey(item),
     relocationHysteresis: RELOCATION_HYSTERESIS,
   })
 }
@@ -309,7 +312,7 @@ interface ArrowEdge {
   id: string
   fromKey: string
   toKey: string | undefined
-  fieldAddress: number
+  fieldLoc: Loc
   isCycle: boolean
   isDangling: false
   direction: FieldDirection
@@ -323,7 +326,7 @@ interface DanglingArrowEdge {
   id: string
   fromKey: string
   toKey: undefined
-  fieldAddress: number
+  fieldLoc: Loc
   isCycle: false
   isDangling: true
   danglingLabel: string
@@ -337,45 +340,45 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
   const edges: (ArrowEdge | DanglingArrowEdge)[] = []
   const graph = pointerGraph.value
 
-  function targetAnchor(toAddr: number): ArrowAnchor | undefined {
-    const node = graph.nodes.get(toAddr)
+  function targetAnchor(toKey: string): ArrowAnchor | undefined {
+    const node = graph.nodes.get(toKey)
     return node ? internals?.context.structMeta[node.structName]?.arrowAnchor : undefined
   }
 
-  interface EdgeIn { fromAddress: number, toAddress: number, fromFieldAddress: number, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
+  interface EdgeIn { from: Loc, to: Loc, fromField: Loc, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
 
   function pushConnected(idPrefix: string, edge: EdgeIn, opts: { isCycle?: boolean, forceStyle?: ArrowStyle } = {}) {
-    const fromKey = addressToKey(edge.fromAddress)
-    const toKey = addressToKey(edge.toAddress)
+    const fromKey = locKeyToPlaceKey(edge.from.key)
+    const toKey = locKeyToPlaceKey(edge.to.key)
     if (!fromKey || !toKey)
       return
     edges.push({
-      id: `${idPrefix}${edge.fromFieldAddress}->${edge.toAddress}`,
+      id: `${idPrefix}${edge.fromField.key}->${edge.to.key}`,
       fromKey,
       toKey,
-      fieldAddress: edge.fromFieldAddress,
+      fieldLoc: edge.fromField,
       isCycle: opts.isCycle ?? false,
       isDangling: false,
       direction: edge.direction,
       color: edge.color,
       arrowStyle: opts.forceStyle ?? edge.style,
       fallbackStyle: edge.fallbackStyle,
-      arrowAnchor: targetAnchor(edge.toAddress),
+      arrowAnchor: targetAnchor(edge.to.key),
     })
   }
 
   function pushDangling(idPrefix: string, edge: EdgeIn) {
-    const fromKey = addressToKey(edge.fromAddress)
+    const fromKey = locKeyToPlaceKey(edge.from.key)
     if (!fromKey)
       return
     edges.push({
-      id: `${idPrefix}${edge.fromFieldAddress}`,
+      id: `${idPrefix}${edge.fromField.key}`,
       fromKey,
       toKey: undefined,
-      fieldAddress: edge.fromFieldAddress,
+      fieldLoc: edge.fromField,
       isCycle: false,
       isDangling: true,
-      danglingLabel: formatAddr(edge.toAddress),
+      danglingLabel: formatLoc(edge.to),
       direction: edge.direction,
       color: edge.color,
       arrowStyle: edge.style,
@@ -403,13 +406,13 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
  * Measure the vertical center of a field element within a placed item,
  * returning the Y position in content-coordinate space.
  */
-function measureFieldY(parentKey: string, fieldAddress: number): number | undefined {
+function measureFieldY(parentKey: string, fieldLoc: Loc): number | undefined {
   if (!contentRef.value)
     return undefined
   const parentEl = contentRef.value.querySelector<HTMLElement>(`[data-place-key="${parentKey}"]`)
   if (!parentEl)
     return undefined
-  const fieldEl = parentEl.querySelector<HTMLElement>(`[data-field-addr="${fieldAddress}"]`)
+  const fieldEl = parentEl.querySelector<HTMLElement>(`[data-field-addr="${fieldLoc.key}"]`)
   if (!fieldEl)
     return undefined
 
@@ -441,7 +444,7 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
   const adjustedFromPos = fromPos ? { x: fromPos.x + fromDelta.x, y: fromPos.y + fromDelta.y } : { x: 0, y: 0 }
   const adjustedFromSize = fromSize ?? { w: 0, h: 0 }
   // Dynamic arrows don't use field-aligned Y — they use nearest border
-  const fromFieldY = edge.direction !== 'dynamic' ? measureFieldY(edge.fromKey, edge.fieldAddress) : undefined
+  const fromFieldY = edge.direction !== 'dynamic' ? measureFieldY(edge.fromKey, edge.fieldLoc) : undefined
 
   const common = {
     direction: edge.direction,
@@ -452,7 +455,7 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
 
   if (edge.isDangling) {
     return {
-      fieldAddress: edge.fieldAddress,
+      fieldLoc: edge.fieldLoc,
       isCycle: false as const,
       isDangling: true as const,
       fromPos: adjustedFromPos,
@@ -468,7 +471,7 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
   const toDelta = edge.toKey ? getDragDelta(edge.toKey) : { x: 0, y: 0 }
 
   return {
-    fieldAddress: edge.fieldAddress,
+    fieldLoc: edge.fieldLoc,
     isCycle: edge.isCycle,
     isDangling: false as const,
     fromPos: adjustedFromPos,
@@ -553,32 +556,39 @@ watch(() => props.selectedAddress, (addr) => {
  *  (which highlights the field row / pointer card via `data-field-addr`) with
  *  a setPointerArrow so MemoryMap's arrow overlay lights up with primary
  *  emphasis for the same pointer. */
-function onArrowHoverField(fieldAddress: number | null) {
-  hover.setField(fieldAddress)
-  if (fieldAddress === null) {
+function onArrowHoverField(fieldLoc: Loc | null) {
+  hover.setField(fieldLoc)
+  if (fieldLoc === null) {
     hover.setPointerArrow(null)
     return
   }
-  hover.setPointerArrow(resolvePointerArrow(adapter.value.values, fieldAddress))
+  hover.setPointerArrow(resolvePointerArrow(adapter.value.values, fieldLoc))
 }
 
 function onItemEnter(node: ValueNode) {
-  hover.setHover(node.loc.address!, 'ds')
+  hover.setHover(node.loc, 'ds')
   // Hovering a primitive pointer card mirrors the effect of hovering its
   // byte in ByteMap — MemoryMap draws the primary arrow.
   if (node.kind === 'pointer')
-    hover.setPointerArrow(resolvePointerArrow(adapter.value.values, node.loc.address!))
+    hover.setPointerArrow(resolvePointerArrow(adapter.value.values, node.loc))
 }
 
 function onItemLeave() {
   hover.setHover(null, null)
 }
 
+/** DSValue's navigate bubbles a target Loc; selection is byte-view numeric
+ *  state, so only byte-backed targets select (null-address locs are inert). */
+function onNavigate(loc: Loc) {
+  if (loc.address !== null)
+    emit('selectNode', loc.address)
+}
+
 /** True when a CanvasArrow hover is pointing at the pointer this card holds
  *  (primitive pointer items only — struct fields already highlight via
  *  `data-field-addr` inside DSValue). */
 function isArrowSourceItem(node: ValueNode): boolean {
-  return node.kind === 'pointer' && hover.fieldAddress.value === node.loc.address
+  return node.kind === 'pointer' && hover.fieldLoc.value?.key === node.loc.key
 }
 
 // ---- Color/shape for types ----
@@ -666,37 +676,37 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       <!-- Data items -->
       <div
         v-for="node in roots"
-        :key="node.loc.address!"
+        :key="node.loc.key"
         :data-testid="`ds-item-${node.loc.address}`"
-        :data-drag-key="`item-${node.loc.address}`"
-        :data-place-key="`item-${node.loc.address}`"
+        :data-drag-key="`item-${node.loc.key}`"
+        :data-place-key="`item-${node.loc.key}`"
         class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
         :class="[
           kindColors[node.kind],
           kindBg[node.kind],
-          isNodeSelected(node.loc.address!) ? 'outline outline-2 outline-blue-400' : '',
-          isHoverBoosted(node.loc.address!) ? 'bg-blue-500/20!' : '',
-          !isHoverBoosted(node.loc.address!) && isStatementLhs(node.loc.address!) ? 'bg-blue-500/10!' : '',
-          !isHoverBoosted(node.loc.address!) && isStatementRhs(node.loc.address!) && !isStatementLhs(node.loc.address!) ? 'bg-green-500/10!' : '',
-          !hasCodeHighlight(node.loc.address!) && isArrowSourceItem(node) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
-          !hasCodeHighlight(node.loc.address!) && isNodeHighlighted(node.loc.address!) && !isArrowSourceItem(node) ? 'bg-blue-500/10!' : '',
+          isNodeSelected(node.loc) ? 'outline outline-2 outline-blue-400' : '',
+          isHoverBoosted(node.loc) ? 'bg-blue-500/20!' : '',
+          !isHoverBoosted(node.loc) && isStatementLhs(node.loc) ? 'bg-blue-500/10!' : '',
+          !isHoverBoosted(node.loc) && isStatementRhs(node.loc) && !isStatementLhs(node.loc) ? 'bg-green-500/10!' : '',
+          !hasCodeHighlight(node.loc) && isArrowSourceItem(node) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
+          !hasCodeHighlight(node.loc) && isNodeHighlighted(node.loc) && !isArrowSourceItem(node) ? 'bg-blue-500/10!' : '',
           node.scope === 'caller' ? 'opacity-40' : '',
         ]"
-        :style="getItemStyle(`item-${node.loc.address}`)"
-        @click="!didDrag && emit('selectNode', node.loc.address!)"
+        :style="getItemStyle(`item-${node.loc.key}`)"
+        @click="!didDrag && onNavigate(node.loc)"
         @pointerenter="onItemEnter(node)"
         @pointerleave="onItemLeave()"
       >
         <div class="mb-0.5 flex items-baseline gap-1.5 text-[10px]">
           <span class="text-gray-600 font-semibold dark:text-gray-400">{{ node.label }}</span>
-          <span class="text-gray-400">{{ formatAddr(node.loc.address!) }}</span>
+          <span class="text-gray-400">{{ formatLoc(node.loc) }}</span>
         </div>
         <DSValue
           :node="node"
-          :highlighted-field-address="hover.fieldAddress.value"
+          :highlighted-field-loc="hover.fieldLoc.value"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
-          @navigate="emit('selectNode', $event)"
+          @navigate="onNavigate"
           @hover-node="hover.setHover($event, 'ds')"
         />
       </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { byteLoc } from '~/composables/adapters/values'
 
 /** Byte-cell colour kinds — the subset of value-node kinds the byte view tints. */
 type Kind = 'int' | 'float' | 'char' | 'bool' | 'pointer' | 'struct' | 'array'
@@ -51,6 +52,11 @@ defineEmits<{
 }>()
 
 const hex = computed(() => props.byte.toString(16).padStart(2, '0'))
+
+/** Glue anchor for this cell — the byte-producer Loc key (hex, no 0x). The
+ *  ArrowOverlay and AllocationMap resolve `[data-loc="<key>"]` to draw
+ *  arrows / scroll, so the stamped value must match `Loc.key` exactly. */
+const locKey = computed(() => byteLoc(props.address).key)
 
 /** Background tint per kind — matches DataStructureView's kindBg sensibility but tuned for inline byte cells. */
 const KIND_BG: Record<Kind, string[]> = {
@@ -146,7 +152,7 @@ const hexClasses = computed(() => {
 
 <template>
   <div
-    :data-address="address"
+    :data-loc="locKey"
     class="h-7 flex cursor-pointer items-center gap-1.5 px-1.5 transition-colors hover:brightness-95 dark:hover:brightness-110"
     :class="[rowClasses, { 'word-boundary': wordStart }]"
     @mouseenter="$emit('hover', address)"

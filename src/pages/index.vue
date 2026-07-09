@@ -274,7 +274,7 @@ const selectedNode = computed(() => {
 const hover = provideHoverHighlight()
 
 // Editor variable-highlighting derives from the hover store: any view that
-// sets hover.address lights up the owning in-scope variable in the code.
+// sets hover.loc lights up the owning in-scope variable in the code.
 // Replaces the old per-view name-string emit chain.
 useEditorHighlightBridge({ hover, context, adapter: activeAdapter, editorRef })
 
@@ -371,13 +371,16 @@ if (import.meta.env.DEV) {
       // Dogfood the values lens: allocations, live bytes, and pointer edges
       // all come off roots()/pointers()/memory.readByte (which self-tap the
       // adapter version). cpp always exposes both lenses.
+      // cpp is a byte producer: every Loc is byte-backed, so `?? 0` never
+      // fires — it only satisfies totality (no `!` assertions, task A1) and
+      // keeps the snapshot output byte-identical.
       const lens = cppAdapter.values!
       const mem = cppAdapter.memory!
       const roots = [...lens.roots()]
         .filter(r => r.loc.address !== 0)
-        .sort((a, b) => a.loc.address! - b.loc.address!)
+        .sort((a, b) => (a.loc.address ?? 0) - (b.loc.address ?? 0))
       const allocs = roots.map(r => ({
-        base: addr(r.loc.address!),
+        base: addr(r.loc.address ?? 0),
         size: r.size,
         region: r.scope === 'heap' ? 'heap' : r.scope === 'global' ? 'global' : 'stack',
         layout: r.kind === 'struct'
@@ -388,14 +391,14 @@ if (import.meta.env.DEV) {
       }))
       const liveBytes: Record<string, string> = {}
       for (const r of roots) {
-        const base = r.loc.address!
+        const base = r.loc.address ?? 0
         const bytes: string[] = []
         for (let i = 0; i < r.size; i++)
           bytes.push((mem.readByte(base + i) ?? 0).toString(16).padStart(2, '0'))
         liveBytes[addr(base)] = bytes.join(' ')
       }
       const pointerEdges = lens.pointers()
-        .map(e => ({ source: addr(e.from.loc.address!), target: addr(e.to.address!) }))
+        .map(e => ({ source: addr(e.from.loc.address ?? 0), target: addr(e.to.address ?? 0) }))
         .sort((a, b) =>
           a.source.localeCompare(b.source) || a.target.localeCompare(b.target),
         )
@@ -582,7 +585,7 @@ function onMemoryMapSelectByteCell(addr: number) {
   // outside any live allocation (MIPS sw target, dead/uninitialized byte).
   const root = activeAdapter.value.values?.at(addr)?.root
   selectedByteAddress.value = addr
-  selectedAddress.value = root ? root.loc.address! : null
+  selectedAddress.value = root?.loc.address ?? null
 }
 
 function handleReset() {

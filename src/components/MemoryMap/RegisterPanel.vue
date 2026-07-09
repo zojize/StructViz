@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { byteLoc } from '~/composables/adapters/values'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
 
@@ -13,12 +14,12 @@ const { lastStepRegisters } = useStepHighlights()
  *  cell it addresses. `source === target` — the register file isn't part
  *  of the address space, so the register's value is both the arrow's
  *  identity and its destination; the overlay resolves the tail via this
- *  row's `data-pointer-source` stamp before falling back to the byte cell.
- *  No setHover here: the arrow is the affordance, cross-view cell
- *  highlighting stays out of it. */
+ *  row's `data-pointer-source` stamp (the byteLoc key) before falling back
+ *  to the byte cell. No setHover here: the arrow is the affordance,
+ *  cross-view cell highlighting stays out of it. */
 function onRowEnter(r: Row) {
   if (r.jumpTarget !== null)
-    hover.setPointerArrow({ source: r.jumpTarget, sourceSize: 4, target: r.jumpTarget })
+    hover.setPointerArrow({ source: byteLoc(r.jumpTarget), sourceSize: 4, target: byteLoc(r.jumpTarget) })
 }
 function onRowLeave() {
   // Leave must clear unconditionally (unlike enter): jumpTarget may have
@@ -36,6 +37,8 @@ interface Row {
   read: boolean
   written: boolean
   jumpTarget: number | null
+  /** byteLoc key of jumpTarget — the `data-pointer-source` anchor value. */
+  jumpKey: string | null
 }
 interface Section { key: string, rows: Row[] }
 
@@ -57,6 +60,7 @@ const sections = computed<Section[]>(() => {
   const makeRow = (name: string, purpose: string): Row => {
     const v = registers.read(name)
     const u = v >>> 0
+    const jumpTarget = v !== 0 && inRegion(u) ? u : null
     return {
       name,
       purpose,
@@ -65,7 +69,8 @@ const sections = computed<Section[]>(() => {
       zero: v === 0,
       read: reads.has(name),
       written: writes.has(name),
-      jumpTarget: v !== 0 && inRegion(u) ? u : null,
+      jumpTarget,
+      jumpKey: jumpTarget !== null ? byteLoc(jumpTarget).key : null,
     }
   }
   const out: Section[] = []
@@ -144,7 +149,7 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
                  columns sitting left of the register pane. -->
             <td
               class="py-0.5 pr-3"
-              :data-pointer-source="r.jumpTarget"
+              :data-pointer-source="r.jumpKey ?? undefined"
               :data-anchor-edge="r.jumpTarget !== null ? 'left' : undefined"
             >
               <span

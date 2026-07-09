@@ -1,6 +1,7 @@
 import type { ShallowRef } from 'vue'
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { AdapterHandle } from '~/composables/adapters/types'
+import type { Loc } from '~/composables/adapters/values'
 import type { InterpreterContext } from '~/composables/interpreter/types'
 import type { HoverHighlight } from '~/composables/useHoverHighlight'
 import { watch } from 'vue'
@@ -11,16 +12,16 @@ interface EditorLike {
 }
 
 /**
- * Bridge from the address-keyed hover store to the editor's name-keyed
- * variable highlight. Any view that sets `hover.address` (DS cards,
+ * Bridge from the Loc-keyed hover store to the editor's name-keyed
+ * variable highlight. Any view that sets `hover.loc` (DS cards,
  * allocation rows, byte cells, field-table rows) lights up the owning
  * variable in the code — no per-view name emit chain.
  *
- * Resolution goes through the values lens: `at(addr).root.varName` names the
- * top-level allocation that owns the hovered byte (so a field byte inside a
+ * Resolution goes through the values lens: `at(loc).root.varName` names the
+ * top-level allocation that owns the hovered location (so a field inside a
  * named struct highlights the variable that owns the struct). Anonymous heap
- * roots have `varName: null`, and an unowned/dead byte yields no node — both
- * clear the highlight. MIPS (no values lens) always clears.
+ * roots have `varName: null`, and an unowned/dead location yields no node —
+ * both clear the highlight. MIPS (no values lens) always clears.
  *
  * `context` survives ONLY to supply `currentNode` as the AST scope for
  * highlightVariable (the values lens carries no syntax node). Its burn-down
@@ -39,15 +40,15 @@ export function useEditorHighlightBridge(opts: {
   // caller-scope card/byte would stop highlighting its variable. The values
   // root carries the containment-correct name for every scope. Recorded as a
   // design amendment in docs/design/2026-07-09-adapter-contract-v2.md §5.
-  function nameFor(addr: number): string | null {
-    return adapter.value.values?.at(addr)?.root.varName ?? null
+  function nameFor(loc: Loc): string | null {
+    return adapter.value.values?.at(loc)?.root.varName ?? null
   }
 
-  watch(hover.address, (addr) => {
-    if (addr === null) {
+  watch(hover.loc, (loc) => {
+    if (loc === null) {
       editorRef.value?.highlightVariable(null)
       return
     }
-    editorRef.value?.highlightVariable(nameFor(addr), context.currentNode)
+    editorRef.value?.highlightVariable(nameFor(loc), context.currentNode)
   })
 }

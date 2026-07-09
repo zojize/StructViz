@@ -121,41 +121,41 @@ interface ArrowPath {
 
 const mergedArrows = computed<{ arrow: PointerArrow, emphasis: Emphasis }[]>(() => {
   const out: { arrow: PointerArrow, emphasis: Emphasis }[] = []
-  const seen = new Set<number>()
+  const seen = new Set<string>()
   const h = hover.pointerArrow.value
   if (h) {
     out.push({ arrow: h, emphasis: 'primary' })
-    seen.add(h.source)
+    seen.add(h.source.key)
   }
   for (const a of hover.pinnedArrows.value) {
-    if (seen.has(a.source))
+    if (seen.has(a.source.key))
       continue
     out.push({ arrow: a, emphasis: 'primary' })
-    seen.add(a.source)
+    seen.add(a.source.key)
   }
   for (const a of hover.ambientArrows.value) {
-    if (seen.has(a.source))
+    if (seen.has(a.source.key))
       continue
     out.push({ arrow: a, emphasis: 'ambient' })
-    seen.add(a.source)
+    seen.add(a.source.key)
   }
   return out
 })
 
 /** Source anchor: prefer an explicit pointer-source element (AddressLink
- *  underline in Allocations view) over the plain byte cell — the link is
- *  where the arrow visually originates in the Allocations UI. */
-function sourceAnchor(addr: number): HTMLElement | null {
+ *  underline in Allocations view, register hex in the register pane) over
+ *  the plain cell — the link is where the arrow visually originates. */
+function sourceAnchor(key: string): HTMLElement | null {
   if (!props.host)
     return null
-  return props.host.querySelector<HTMLElement>(`[data-pointer-source="${addr}"]`)
-    ?? props.host.querySelector<HTMLElement>(`[data-address="${addr}"]`)
+  return props.host.querySelector<HTMLElement>(`[data-pointer-source="${key}"]`)
+    ?? props.host.querySelector<HTMLElement>(`[data-loc="${key}"]`)
 }
 
-function targetAnchor(addr: number): HTMLElement | null {
+function targetAnchor(key: string): HTMLElement | null {
   if (!props.host)
     return null
-  return props.host.querySelector<HTMLElement>(`[data-address="${addr}"]`)
+  return props.host.querySelector<HTMLElement>(`[data-loc="${key}"]`)
 }
 
 interface Point { x: number, y: number }
@@ -259,8 +259,8 @@ const arrows = computed<ArrowPath[]>(() => {
   const hostBox = props.host.getBoundingClientRect()
   const out: ArrowPath[] = []
   for (const { arrow, emphasis } of mergedArrows.value) {
-    const src = sourceAnchor(arrow.source)
-    const tgt = targetAnchor(arrow.target)
+    const src = sourceAnchor(arrow.source.key)
+    const tgt = targetAnchor(arrow.target.key)
     if (!src || !tgt)
       continue
     const sRect = src.getBoundingClientRect()
@@ -274,7 +274,7 @@ const arrows = computed<ArrowPath[]>(() => {
     if (a.x === b.x && a.y === b.y)
       continue
     out.push({
-      key: `${arrow.source}->${arrow.target}:${emphasis}`,
+      key: `${arrow.source.key}->${arrow.target.key}:${emphasis}`,
       d: bezierPath(a, b),
       emphasis,
     })

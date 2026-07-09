@@ -1,12 +1,15 @@
-import type { ValuesLens } from '~/composables/adapters/values'
+import type { Loc, ValuesLens } from '~/composables/adapters/values'
 import type { ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
 import { computed } from 'vue'
 
 export interface PointerEdge {
-  fromAddress: number
-  fromFieldAddress: number
+  /** Owner root's loc (the card the arrow leaves from). */
+  from: Loc
+  /** The pointer leaf's own loc (field-aligned arrow stem, hover identity). */
+  fromField: Loc
   fieldName: string
-  toAddress: number
+  /** Target ROOT loc for connected edges; the raw target loc when dangling. */
+  to: Loc
   direction: FieldDirection
   color?: string
   style?: ArrowStyle
@@ -16,23 +19,24 @@ export interface PointerEdge {
 type DanglingEdge = PointerEdge
 
 interface GraphNode {
-  address: number
+  loc: Loc
   structName: string
   inEdges: PointerEdge[]
   outEdges: PointerEdge[]
 }
 
 export interface TreeInfo {
-  rootAddress: number
-  nodes: Set<number>
+  root: Loc
+  nodes: Set<string> // loc keys
   edges: PointerEdge[] // tree edges (non-cycle)
   cycleEdges: PointerEdge[] // back-edges (loops)
 }
 
 interface PointerGraph {
-  nodes: Map<number, GraphNode>
+  /** Struct-typed root nodes by `loc.key` (design §3: identity = Loc.key). */
+  nodes: Map<string, GraphNode>
   trees: TreeInfo[]
-  standalone: Set<number>
+  standalone: Set<string>
   danglingEdges: DanglingEdge[]
   /**
    * Non-tree pointer edges: primitive pointer variables and struct fields
@@ -45,21 +49,23 @@ interface PointerGraph {
 }
 
 /**
- * Analyze the interpreter's memory to build a pointer graph,
+ * Analyze the values lens's live pointer edges to build a pointer graph,
  * detect tree structures, and identify parent-child relationships.
  *
- * Works with any user-defined struct that has pointer fields to other structs.
+ * Works with any producer: identity is `Loc.key` end to end, so byte
+ * producers (keys = hex addresses) and addressless object producers
+ * participate identically.
  */
 export function usePointerGraph(getLens: () => ValuesLens | null) {
   return computed((): PointerGraph => {
     const lens = getLens()
 
-    const nodes = new Map<number, GraphNode>()
+    const nodes = new Map<string, GraphNode>()
     const danglingEdges: DanglingEdge[] = []
     const extraEdges: PointerEdge[] = []
     const extraDanglingEdges: DanglingEdge[] = []
 
-    // MIPS (or any addressless producer) has no values lens — no graph.
+    // MIPS (or any producer without a values lens) has no graph.
     if (!lens)
       return { nodes, trees: [], standalone: new Set(), danglingEdges, extraEdges, extraDanglingEdges }
 
@@ -67,8 +73,8 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
     // adapter version, so the computed re-runs each step.
     for (const root of lens.roots()) {
       if (root.kind === 'struct') {
-        nodes.set(root.loc.address!, {
-          address: root.loc.address!,
+        nodes.set(root.loc.key, {
+          loc: root.loc,
           structName: root.typeLabel,
           inEdges: [],
           outEdges: [],
@@ -85,22 +91,21 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
     // replaces the old struct-field scan + the whole-arena extra-pointer walk.
     for (const e of lens.pointers()) {
       const from = e.from
-      const ownerBase = from.root.loc.address!
-      const fromFieldAddress = from.loc.address!
+      const ownerLoc = from.root.loc
+      const fromField = from.loc
       const fieldName = from.label
       const hint = from.hint
-      const ownerIsStruct = from.root.kind === 'struct' && nodes.has(ownerBase)
+      const ownerIsStruct = from.root.kind === 'struct' && nodes.has(ownerLoc.key)
       const targetRoot = from.pointer?.targetRoot ?? null
 
       if (e.dangling || !targetRoot) {
         // Freed / absent target (raw is non-null; NULL is excluded above).
-        const toAddress = e.to.address!
         if (ownerIsStruct) {
           danglingEdges.push({
-            fromAddress: ownerBase,
-            fromFieldAddress,
+            from: ownerLoc,
+            fromField,
             fieldName,
-            toAddress,
+            to: e.to,
             direction: hint?.direction ?? 'right',
             color: hint?.color,
             style: hint?.style,
@@ -108,62 +113,62 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
           })
         }
         else {
-          extraDanglingEdges.push({ fromAddress: ownerBase, fromFieldAddress, fieldName, toAddress, direction: 'dynamic' })
+          extraDanglingEdges.push({ from: ownerLoc, fromField, fieldName, to: e.to, direction: 'dynamic' })
         }
         continue
       }
 
-      const targetBase = targetRoot.loc.address!
-      const targetIsStruct = targetRoot.kind === 'struct' && nodes.has(targetBase)
+      const targetLoc = targetRoot.loc
+      const targetIsStruct = targetRoot.kind === 'struct' && nodes.has(targetLoc.key)
 
       if (ownerIsStruct && targetIsStruct) {
         const edge: PointerEdge = {
-          fromAddress: ownerBase,
-          fromFieldAddress,
+          from: ownerLoc,
+          fromField,
           fieldName,
-          toAddress: targetBase,
+          to: targetLoc,
           direction: hint?.direction ?? 'right',
           color: hint?.color,
           style: hint?.style,
           fallbackStyle: hint?.fallbackStyle,
         }
-        nodes.get(ownerBase)!.outEdges.push(edge)
-        nodes.get(targetBase)!.inEdges.push(edge)
+        nodes.get(ownerLoc.key)!.outEdges.push(edge)
+        nodes.get(targetLoc.key)!.inEdges.push(edge)
         continue
       }
 
       // Self-pointer (a scalar whose pointer holds its own address) — no loop
       // arrow, matching the old whole-arena walk.
-      if (targetBase === ownerBase)
+      if (targetLoc.key === ownerLoc.key)
         continue
 
-      extraEdges.push({ fromAddress: ownerBase, fromFieldAddress, fieldName, toAddress: targetBase, direction: 'dynamic' })
+      extraEdges.push({ from: ownerLoc, fromField, fieldName, to: targetLoc, direction: 'dynamic' })
     }
 
     // Step 3: Detect trees via in-degree analysis + DFS
     const trees: TreeInfo[] = []
-    const claimed = new Set<number>() // addresses claimed by a tree
+    const claimed = new Set<string>() // loc keys claimed by a tree
 
     // Find roots: nodes with in-degree 0 from forward edges (right/dynamic).
     // Left-direction edges are back-links (e.g. prev pointers in doubly linked lists)
     // and don't count toward tree structure — they're just rendered as arrows.
-    const roots: number[] = []
-    for (const [addr, node] of nodes) {
+    const roots: string[] = []
+    for (const [key, node] of nodes) {
       const forwardInDegree = node.inEdges.filter(e => e.direction !== 'left').length
       if (forwardInDegree === 0)
-        roots.push(addr)
+        roots.push(key)
     }
 
     // If no natural roots found (fully cyclic structures), pick the node with the
     // lowest forward in-degree from each connected component as an arbitrary root.
     if (roots.length === 0 && nodes.size > 0) {
-      const visited = new Set<number>()
-      for (const [addr] of nodes) {
-        if (visited.has(addr))
+      const visited = new Set<string>()
+      for (const [key] of nodes) {
+        if (visited.has(key))
           continue
         // BFS to find connected component
-        const component: number[] = []
-        const queue = [addr]
+        const component: string[] = []
+        const queue = [key]
         for (let qi = 0; qi < queue.length; qi++) {
           const cur = queue[qi]
           if (visited.has(cur))
@@ -173,47 +178,47 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
           const node = nodes.get(cur)
           if (node) {
             for (const e of node.outEdges) {
-              if (!visited.has(e.toAddress))
-                queue.push(e.toAddress)
+              if (!visited.has(e.to.key))
+                queue.push(e.to.key)
             }
             for (const e of node.inEdges) {
-              if (!visited.has(e.fromAddress))
-                queue.push(e.fromAddress)
+              if (!visited.has(e.from.key))
+                queue.push(e.from.key)
             }
           }
         }
         // Pick the node with lowest forward in-degree as root
-        let bestAddr = component[0]
+        let bestKey = component[0]
         let bestDeg = Infinity
-        for (const a of component) {
-          const deg = nodes.get(a)!.inEdges.filter(e => e.direction !== 'left').length
+        for (const k of component) {
+          const deg = nodes.get(k)!.inEdges.filter(e => e.direction !== 'left').length
           if (deg < bestDeg) {
             bestDeg = deg
-            bestAddr = a
+            bestKey = k
           }
         }
-        roots.push(bestAddr)
+        roots.push(bestKey)
       }
     }
 
     // Sort roots by tree size (descending) for stable ordering
     // Estimate size by counting reachable nodes
-    const reachableCounts = new Map<number, number>()
+    const reachableCounts = new Map<string, number>()
     for (const root of roots) {
       let count = 0
-      const visited = new Set<number>()
+      const visited = new Set<string>()
       const stack = [root]
       while (stack.length > 0) {
-        const addr = stack.pop()!
-        if (visited.has(addr))
+        const key = stack.pop()!
+        if (visited.has(key))
           continue
-        visited.add(addr)
+        visited.add(key)
         count++
-        const node = nodes.get(addr)
+        const node = nodes.get(key)
         if (node) {
           for (const edge of node.outEdges) {
-            if (!visited.has(edge.toAddress))
-              stack.push(edge.toAddress)
+            if (!visited.has(edge.to.key))
+              stack.push(edge.to.key)
           }
         }
       }
@@ -225,31 +230,31 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
       if (claimed.has(root))
         continue
 
-      const treeNodes = new Set<number>()
+      const treeNodes = new Set<string>()
       const treeEdges: PointerEdge[] = []
       const cycleEdges: PointerEdge[] = []
       let isValidTree = true
 
       // DFS with path tracking for cycle detection
-      const dfsPath = new Set<number>()
-      const visited = new Set<number>()
+      const dfsPath = new Set<string>()
+      const visited = new Set<string>()
 
-      function dfs(addr: number) {
-        if (dfsPath.has(addr))
+      function dfs(key: string) {
+        if (dfsPath.has(key))
           return // cycle — handled at the edge level
-        if (visited.has(addr))
+        if (visited.has(key))
           return
-        if (claimed.has(addr)) {
+        if (claimed.has(key)) {
           // Already claimed by another tree — this is a shared node
           isValidTree = false
           return
         }
 
-        visited.add(addr)
-        dfsPath.add(addr)
-        treeNodes.add(addr)
+        visited.add(key)
+        dfsPath.add(key)
+        treeNodes.add(key)
 
-        const node = nodes.get(addr)
+        const node = nodes.get(key)
         if (node) {
           for (const edge of node.outEdges) {
             // Left-direction edges are back-links (e.g. prev pointers) — skip
@@ -259,39 +264,39 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
               continue
             }
 
-            if (dfsPath.has(edge.toAddress)) {
+            if (dfsPath.has(edge.to.key)) {
               cycleEdges.push(edge)
             }
-            else if (claimed.has(edge.toAddress)) {
+            else if (claimed.has(edge.to.key)) {
               // Shared node: skip but don't mark invalid
             }
-            else if (visited.has(edge.toAddress)) {
+            else if (visited.has(edge.to.key)) {
               isValidTree = false
             }
             else {
               treeEdges.push(edge)
-              dfs(edge.toAddress)
+              dfs(edge.to.key)
             }
           }
         }
 
-        dfsPath.delete(addr)
+        dfsPath.delete(key)
       }
 
       dfs(root)
 
       // Validate: every non-root in this tree should have exactly 1 tree in-edge
       // (cycle back-edges don't count — they're already separated into cycleEdges)
-      const cycleTargets = new Set(cycleEdges.map(e => `${e.fromAddress}->${e.toAddress}`))
+      const cycleTargets = new Set(cycleEdges.map(e => `${e.from.key}->${e.to.key}`))
       if (isValidTree && treeNodes.size > 1) {
-        for (const addr of treeNodes) {
-          if (addr === root)
+        for (const key of treeNodes) {
+          if (key === root)
             continue
-          const node = nodes.get(addr)
+          const node = nodes.get(key)
           if (!node)
             continue
           const forwardInEdgesFromTree = node.inEdges.filter(
-            e => treeNodes.has(e.fromAddress) && e.direction !== 'left' && !cycleTargets.has(`${e.fromAddress}->${e.toAddress}`),
+            e => treeNodes.has(e.from.key) && e.direction !== 'left' && !cycleTargets.has(`${e.from.key}->${e.to.key}`),
           )
           if (forwardInEdgesFromTree.length !== 1) {
             isValidTree = false
@@ -302,21 +307,21 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
 
       if (isValidTree && treeNodes.size >= 1) {
         trees.push({
-          rootAddress: root,
+          root: nodes.get(root)!.loc,
           nodes: treeNodes,
           edges: treeEdges,
           cycleEdges,
         })
-        for (const addr of treeNodes)
-          claimed.add(addr)
+        for (const key of treeNodes)
+          claimed.add(key)
       }
     }
 
     // Step 4: Standalone nodes — not part of any tree
-    const standalone = new Set<number>()
-    for (const addr of nodes.keys()) {
-      if (!claimed.has(addr))
-        standalone.add(addr)
+    const standalone = new Set<string>()
+    for (const key of nodes.keys()) {
+      if (!claimed.has(key))
+        standalone.add(key)
     }
 
     return { nodes, trees, standalone, danglingEdges, extraEdges, extraDanglingEdges }

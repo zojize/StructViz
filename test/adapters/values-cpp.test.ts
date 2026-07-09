@@ -372,15 +372,18 @@ describe('cppValuesLens · pointer nodes', () => {
     expect(next.hint).toEqual({ direction: 'right', color: '#4ade80', style: 'horizontal' })
   })
 
-  it('arrowOf produces numeric {source,sourceSize,target} for a live pointer and null for a non-pointer', () => {
+  it('arrowOf produces a Loc-based {source,sourceSize,target} for a live pointer and null for a non-pointer', () => {
     const { adapter, lens } = makeHarness(PROG_POINTERS)
     stepToBreakpoint(adapter)
     const b = rootByName(lens, 'b')!
     expect(arrowOf(b)).toEqual({
-      source: b.loc.address,
+      source: b.loc,
       sourceSize: b.size,
-      target: b.pointer!.raw,
+      target: b.pointer!.target,
     })
+    // Byte producer: the arrow's Locs carry the numeric addresses.
+    expect(arrowOf(b)!.source.address).toBe(b.loc.address)
+    expect(arrowOf(b)!.target.address).toBe(b.pointer!.raw)
     // A non-pointer node has no arrow.
     const m = rootByName(lens, 'm')! // int in caller frame
     expect(arrowOf(m)).toBeNull()

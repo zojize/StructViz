@@ -45,6 +45,9 @@ const geometry = computed<OverlayGeometry>(() => ({
 }))
 
 // Precedence: selected > lhs > rhs > changed > hover.
+// Hover / arrow reads go through `loc.address` (null-safe): addressless locs
+// (object producers) simply never highlight in the BYTE view — correct by
+// definition, since they have no bytes here.
 function kindFor(base: number, size: number): { kind: HighlightKind, boost: boolean } | null {
   const touches = (s: ReadonlySet<number>) => {
     for (let i = 0; i < size; i++) {
@@ -55,13 +58,16 @@ function kindFor(base: number, size: number): { kind: HighlightKind, boost: bool
   }
   const isSelected = props.selectedAddress !== null
     && props.selectedAddress >= base && props.selectedAddress < base + size
-  const isHover = hover.address.value !== null
-    && hover.address.value >= base && hover.address.value < base + size
+  const hoverAddr = hover.loc.value?.address ?? null
+  const isHover = hoverAddr !== null
+    && hoverAddr >= base && hoverAddr < base + size
   const arrow = hover.pointerArrow.value
-  const isArrowSource = arrow !== null
-    && arrow.source >= base && arrow.source < base + size
-  const isArrowTarget = arrow !== null
-    && arrow.target >= base && arrow.target < base + size
+  const sourceAddr = arrow?.source.address ?? null
+  const targetAddr = arrow?.target.address ?? null
+  const isArrowSource = sourceAddr !== null
+    && sourceAddr >= base && sourceAddr < base + size
+  const isArrowTarget = targetAddr !== null
+    && targetAddr >= base && targetAddr < base + size
   const isLhs = touches(props.lhs)
   const isRhs = touches(props.rhs)
   const isChanged = touches(props.changed)
@@ -104,8 +110,10 @@ const shapes = computed<OverlayShape[]>(() => {
   // every in-region byte falls through to the loose-byte pass below, same as
   // before when SPIM's allocation map was permanently empty.
   for (const root of adapter.value.values?.roots() ?? []) {
-    const base = root.loc.address!
-    if (base < props.regionStart || base >= props.regionEnd)
+    // Byte-view geometry needs a byte-backed root; addressless roots
+    // (object producers) have no perimeter here.
+    const base = root.loc.address
+    if (base === null || base < props.regionStart || base >= props.regionEnd)
       continue
     const pick = kindFor(base, root.size)
     if (!pick)

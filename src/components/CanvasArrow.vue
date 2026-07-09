@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Loc } from '~/composables/adapters/values'
 import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
 import { computed, shallowRef } from 'vue'
 
@@ -7,7 +8,9 @@ const props = defineProps<{
   fromSize: { w: number, h: number }
   toPos?: { x: number, y: number }
   toSize?: { w: number, h: number }
-  fieldAddress: number
+  /** Loc of the pointer field this arrow stems from — bounced back on hover
+   *  so the views can cross-highlight the field by its key. */
+  fieldLoc: Loc
   fromFieldY?: number
   isCycle?: boolean
   isDangling?: boolean
@@ -24,7 +27,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  hoverField: [address: number | null]
+  hoverField: [loc: Loc | null]
 }>()
 
 const ARROW_SIZE = 6
@@ -240,7 +243,7 @@ const strokeWidth = computed(() => hovered.value ? 2 : 1.5)
 
 function onEnter() {
   hovered.value = true
-  emit('hoverField', props.fieldAddress)
+  emit('hoverField', props.fieldLoc)
 }
 
 function onLeave() {

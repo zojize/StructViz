@@ -21,6 +21,21 @@ export interface Loc {
   readonly address: number | null
 }
 
+/**
+ * Mint the byte-producer Loc for a numeric address (`key = hex(address)`,
+ *  no 0x prefix). Every byte-view site that feeds a numeric address into the
+ *  highlight/arrow glue goes through this, so the byte grid and the value
+ *  tree stay in one key space by construction.
+ */
+export function byteLoc(address: number): Loc {
+  return { key: address.toString(16), address }
+}
+
+/** Loc identity: two Locs denote the same location iff their keys match. */
+export function sameLoc(a: Loc, b: Loc): boolean {
+  return a.key === b.key
+}
+
 export type Scalar
   = | { tag: 'int' | 'char', value: number }
     | { tag: 'float', value: number }
@@ -131,16 +146,15 @@ export interface ValuesLens {
 /**
  * Build a highlight-glue arrow from a pointer node.
  *
- * Staged migration (design §4): returns numeric `{ source, sourceSize, target }`
- *  from `loc.address` while the glue is still number-keyed. After the key
- *  migration this returns Loc-based arrows. Null when the node isn't a live
- *  pointer or has no resolvable target address (object producers, read error).
+ * Loc-native (design §4 migration complete): the arrow carries the pointer
+ *  leaf's own Loc and the pre-resolved target Loc, so addressless producers
+ *  participate with no numeric detour. Byte-view consumers that need
+ *  geometry (scroll-to-target) read `target.address` and skip when null.
+ *  Null when the node isn't a pointer or its pointer view is unreadable.
  */
 export function arrowOf(n: ValueNode): PointerArrow | null {
   const pointer = n.pointer
   if (!pointer)
     return null
-  if (n.loc.address == null || pointer.target.address == null)
-    return null
-  return { source: n.loc.address, sourceSize: n.size, target: pointer.target.address }
+  return { source: n.loc, sourceSize: n.size, target: pointer.target }
 }
