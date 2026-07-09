@@ -117,6 +117,35 @@ int main() {
 }
 `
 
+// Two plain scalar-pointer locals wired to point at EACH OTHER's own storage
+// cell. This interpreter never checks pointee-type compatibility on pointer
+// assignment (evaluate.ts's writeValue/processAssignment only care that the
+// RHS is shaped like a pointer, never that `p`'s `.to` matches `&q`'s
+// pointee) — so a cast-free, cast-unsupported subset is still enough to
+// build a genuine two-node cycle made entirely of scalar-pointer
+// allocations (as opposed to struct/array roots, which are cycle-safe
+// because their pointer FIELDS resolve lazily via children()).
+const PROG_POINTER_CYCLE = `
+int main() {
+  int *p;
+  int *q;
+  p = &q;
+  q = &p;
+  breakpoint();
+  return 0;
+}
+`
+
+/** Address of a local variable, read directly off the interpreter (bypasses the lens). */
+function envAddress(cpp: Harness['cpp'], name: string): number {
+  for (let i = cpp.context.envStack.length - 1; i >= 0; i--) {
+    const entry = cpp.context.envStack[i][name]
+    if (entry)
+      return entry.address
+  }
+  throw new Error(`envAddress: ${name} not found in envStack`)
+}
+
 // ── roots() ───────────────────────────────────────────────────────
 
 describe('cppValuesLens · roots', () => {
@@ -487,5 +516,91 @@ describe('cppValuesLens · memoization', () => {
     expect(after).not.toBeNull()
     expect(after).not.toBe(before) // version bump minted a fresh node
     expect(after!.display).toBe('43')
+  })
+})
+
+// ── pointer cycles (total-function regression) ────────────────────
+//
+// buildNode resolved a pointer's targetRoot EAGERLY (during construction),
+// but rootNode only writes rootCache AFTER buildNode returns. A chain made
+// entirely of scalar-pointer allocations that loops back on itself recursed
+// unboundedly: buildNode(A) called rootNode(B) before A was cached, and if
+// B pointed back at A, buildNode(B) called rootNode(A) while A's cache
+// entry still didn't exist. Struct/array roots never hit this because their
+// pointer FIELDS resolve lazily via children(), which only ever runs after
+// the enclosing root has already returned from rootNode (and is therefore
+// cached).
+//
+// Confirmed (pre-fix) failure mode: the recursion doesn't reliably surface
+// as an uncaught RangeError — resolvePointer's `catch { return null }`
+// around the memory read can itself swallow a stack-overflow triggered deep
+// in that read, so the eager version sometimes unwinds "successfully" but
+// hands back a SECOND, non-canonical node for one side of the cycle instead
+// of the one actually sitting in rootCache. Asserting on node IDENTITY
+// (below), not just "doesn't throw", is what catches that.
+
+describe('cppValuesLens · pointer cycles (total-function regression)', () => {
+  it('resolves a mutual scalar-pointer cycle without recursing unboundedly', () => {
+    const { cpp, adapter, lens } = makeHarness(PROG_POINTER_CYCLE)
+    stepToBreakpoint(adapter)
+    const addrP = envAddress(cpp, 'p')
+    const addrQ = envAddress(cpp, 'q')
+
+    // First lens touch is at() on the cyclic pair itself — pre-fix this
+    // recurses hundreds of frames deep resolving each side's targetRoot.
+    expect(() => {
+      const p = lens.at(addrP)!
+      expect(p.kind).toBe('pointer')
+      const q = p.pointer!.targetRoot!
+      expect(q).not.toBeNull()
+      expect(q.loc.address).toBe(addrQ)
+
+      // Walking back around the cycle must resolve to the SAME node
+      // identity, not a stub or a re-built copy.
+      const pBack = q.pointer!.targetRoot!
+      expect(pBack).not.toBeNull()
+      expect(pBack).toBe(p)
+
+      // Total-function sweep across the cyclic pair (and the rest of the
+      // forest) must still hold — including explicitly touching
+      // targetRoot, which is the property that used to blow the stack.
+      lens.roots()
+      lens.pointers()
+      lens.referrersOf(addrP)
+      lens.referrersOf(addrQ)
+      for (const root of lens.roots()) {
+        for (const node of [root, ...root.descendants()]) {
+          void node.display
+          void node.pointer?.targetRoot
+        }
+      }
+    }).not.toThrow()
+  })
+})
+
+// ── reset invalidation ─────────────────────────────────────────────
+
+describe('cppValuesLens · reset invalidation', () => {
+  it('does not serve stale node identity across reset()', () => {
+    const { adapter, lens } = makeHarness(PROG_MEMO)
+    stepToBreakpoint(adapter)
+    const x = rootByName(lens, 'x')!
+    const addr = x.loc.address!
+    const before = lens.at(addr)!
+    expect(before.display).toBe('42')
+
+    adapter.reset()
+    // Everything is torn down (allocations cleared) — the stale node must
+    // not be served, and the address no longer resolves to anything live.
+    expect(lens.at(addr)).toBeNull()
+
+    adapter.init()
+    stepToBreakpoint(adapter)
+    // Same program, same deterministic stack layout ⇒ same address, but a
+    // freshly-built node: previously-obtained identity is never reused.
+    const after = lens.at(addr)
+    expect(after).not.toBeNull()
+    expect(after).not.toBe(before)
+    expect(after!.display).toBe('42')
   })
 })

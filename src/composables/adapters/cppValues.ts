@@ -237,6 +237,22 @@ export function cppValuesLens(
     }
   }
 
+  /**
+   * targetRoot resolves LAZILY (memoized on first property access) instead
+   * of eagerly here. Eager resolution recursed unboundedly on a cycle made
+   * entirely of scalar-pointer allocations: rootNode(A) only writes
+   * rootCache AFTER buildNode(A) returns, but buildNode(A) used to call
+   * rootNode(B) synchronously as part of building A's OWN pointer field —
+   * before A was cached. If B pointed back at A, buildNode(B) would call
+   * rootNode(A) while A's cache entry still didn't exist, and so on with no
+   * base case. (Struct/array roots never hit this: their pointer FIELDS
+   * resolve lazily via children(), which always runs after the enclosing
+   * root has already returned from rootNode and is therefore cached.)
+   * Deferring resolution to first access guarantees the owning node has
+   * already been returned from its own rootNode call — and is therefore
+   * cached — by the time anything asks for targetRoot, so walking a cycle
+   * always closes the second time it visits a given allocation.
+   */
   function resolvePointer(address: number, ptrType: PointerType): { view: PointerView, display: string } | null {
     let raw: number
     try {
@@ -247,13 +263,25 @@ export function cppValuesLens(
     }
     const isNull = raw === NULL_ADDRESS
     const target: Loc = { key: raw.toString(16), address: raw }
-    let targetRoot: ValueNode | null = null
-    if (!isNull) {
-      const targetAlloc = findAllocContaining(raw)
-      if (targetAlloc)
-        targetRoot = rootNode(targetAlloc)
+
+    let targetRootResolved = false
+    let targetRootValue: ValueNode | null = null
+    const view: PointerView = {
+      target,
+      raw,
+      isNull,
+      get targetRoot() {
+        if (!targetRootResolved) {
+          targetRootResolved = true
+          if (!isNull) {
+            const targetAlloc = findAllocContaining(raw)
+            if (targetAlloc)
+              targetRootValue = rootNode(targetAlloc)
+          }
+        }
+        return targetRootValue
+      },
     }
-    const view: PointerView = { target, targetRoot, raw, isNull }
     return { view, display: isNull ? 'NULL' : `0x${raw.toString(16)}` }
   }
 
