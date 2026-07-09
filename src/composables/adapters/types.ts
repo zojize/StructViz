@@ -1,8 +1,6 @@
 // src/composables/adapters/types.ts
 import type { Ref } from 'vue'
-import type { LayoutNode } from '../interpreter/layout'
-import type { CppType, MemoryRegion } from '../interpreter/types'
-import type { ValuesLens } from './values'
+import type { Loc, ValuesLens } from './values'
 
 /** 1-based source location. column / length absent ⇒ whole-line highlight. */
 export interface SourceLocation {
@@ -147,34 +145,39 @@ interface BaseEvent {
 }
 
 export interface StepEvent extends BaseEvent { kind: 'step' }
+/**
+ * Language-neutral (design amendment, step 5 task B1): `loc` is the
+ *  allocation/object's own Loc (byte producers: `byteLoc(base)`; object
+ *  producers: their synthetic `#id` Loc), `null` when the producer can't
+ *  resolve one. `sizeBytes` is byte producers only (undefined for object
+ *  producers — "size" isn't honest vocabulary for a heap object).
+ */
 export interface AllocEvent extends BaseEvent {
   kind: 'alloc'
   id: number
-  region: MemoryRegion
-  layout: LayoutNode
-  base: number | null
-  name?: string
+  loc: Loc | null
+  label?: string
+  sizeBytes?: number
 }
 export interface FreeEvent extends BaseEvent {
   kind: 'free'
   id: number
-  reason: 'explicit' | 'scope-exit' | 'gc-zero-refcount' | 'gc-cycle' | 'register-overwrite'
+  reason: 'explicit' | 'scope-exit' | 'gc-zero-refcount' | 'gc-cycle' | 'register-overwrite' | 'gc-unreachable'
 }
 export interface WriteEvent extends BaseEvent {
   kind: 'write'
   target:
     | { kind: 'byte', address: number, length: number }
     | { kind: 'register', name: string }
-    | { kind: 'field', allocId: number, path: (string | number)[] }
-  type?: CppType
+    | { kind: 'field', loc: Loc, path: (string | number)[] }
 }
 export interface RefEvent extends BaseEvent {
   kind: 'ref'
   from:
     | { kind: 'byte', address: number }
     | { kind: 'register', name: string }
-    | { kind: 'field', allocId: number, path: (string | number)[] }
-  toAllocId: number | null
+    | { kind: 'field', loc: Loc, path: (string | number)[] }
+  to: Loc | null
 }
 export interface RefcountEvent extends BaseEvent {
   kind: 'refcount'

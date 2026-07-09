@@ -702,7 +702,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     if (disasm) {
       for (const name of parseRegisterOperands(disasm, GENERAL_REG_NAMES)) {
         if (!writes.includes(name))
-          emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, toAllocId: null } satisfies RefEvent)
+          emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, to: null } satisfies RefEvent)
       }
     }
     for (const name of writes)
