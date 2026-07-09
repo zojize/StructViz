@@ -12,19 +12,7 @@
       "layout": "array[5]"
     },
     {
-      "base": "0x0018",
-      "size": 4,
-      "region": "stack",
-      "layout": "scalar"
-    },
-    {
       "base": "0x001c",
-      "size": 4,
-      "region": "stack",
-      "layout": "scalar"
-    },
-    {
-      "base": "0x0020",
       "size": 4,
       "region": "stack",
       "layout": "scalar"
@@ -32,9 +20,7 @@
   ],
   "liveBytes": {
     "0x0004": "0a 00 00 00 14 00 00 00 1e 00 00 00 28 00 00 00 32 00 00 00",
-    "0x0018": "05 00 00 00",
-    "0x001c": "96 00 00 00",
-    "0x0020": "05 00 00 00"
+    "0x001c": "96 00 00 00"
   },
   "pointerEdges": []
 }
