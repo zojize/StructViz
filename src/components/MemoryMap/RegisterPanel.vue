@@ -40,23 +40,22 @@ interface Row {
 interface Section { key: string, rows: Row[] }
 
 /**
- * Registers grouped into sections in first-appearance order of
- * `registerInfo.group` (result → args → temps → saved → special for MIPS).
- * Falls back to a single flat section when the adapter declares register
- * names but no grouping metadata. The leading `version.value` read is the
- * reactive tap that re-runs this after every step so values re-read.
+ * Registers grouped into sections in first-appearance order of the register
+ * lens's `info` group (result → args → temps → saved → special for MIPS).
+ * Rendered only when the adapter exposes a register lens; the lens self-taps
+ * the adapter version, so reads re-run after every step with no manual tap.
  */
 const sections = computed<Section[]>(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
-  const { registerNames, registerInfo, memoryRegions } = adapter.value.state
-  if (!registerNames.length)
+  const registers = adapter.value.registers
+  if (!registers)
     return []
+  const registerInfo = registers.info
+  const regions = adapter.value.memory?.regions ?? []
   const { reads, writes } = lastStepRegisters.value
   const inRegion = (v: number) =>
-    memoryRegions.some(r => v >= r.base && v < r.base + r.size)
+    regions.some(r => v >= r.base && v < r.base + r.size)
   const makeRow = (name: string, purpose: string): Row => {
-    const v = adapter.value.query.readRegister(name)
+    const v = registers.read(name)
     const u = v >>> 0
     return {
       name,
@@ -69,8 +68,6 @@ const sections = computed<Section[]>(() => {
       jumpTarget: v !== 0 && inRegion(u) ? u : null,
     }
   }
-  if (!registerInfo.length)
-    return [{ key: '', rows: registerNames.map(n => makeRow(n, '')) }]
   const out: Section[] = []
   for (const info of registerInfo) {
     let section = out.find(s => s.key === info.group)
@@ -84,10 +81,9 @@ const sections = computed<Section[]>(() => {
 })
 
 /** PC chip shown in the pane header — hex-formatted, null when the active
- *  language has no PC concept (cpp) or execution hasn't started. */
+ *  language has no PC concept (cpp) or execution hasn't started. `state.pc`
+ *  self-taps the adapter version. */
 const pcHex = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
   const p = adapter.value.state.pc
   return p === null ? null : `0x${(p >>> 0).toString(16).padStart(8, '0')}`
 })

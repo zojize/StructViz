@@ -20,16 +20,19 @@ function treeOf(source: string) {
 }
 
 describe('cppAdapter', () => {
-  it('reports id, contract version, and features', () => {
+  it('reports id, contract version, and capability lenses', () => {
     const tree = treeOf('')
     const cpp = useCppInterpreter(tree)
     const adapter = useCppAdapter(cpp)
     expect(adapter.id).toBe('cpp')
-    expect(adapter.contractVersion).toBe(1)
-    expect(adapter.features.semanticClass).toBe('byte-addressable')
-    expect(adapter.features.byteLevelMemory).toBe(true)
-    expect(adapter.features.registers).toBe(false)
-    expect(adapter.features.sourceLocations).toBe(true)
+    expect(adapter.contractVersion).toBe(2)
+    // cpp exposes a byte memory lens with switchable endianness; no register
+    // file, no disassembly, and (until Tasks 3/5) no values/symbols.
+    expect(adapter.memory).not.toBeNull()
+    expect(adapter.memory!.endianness).toBe('switchable')
+    expect(adapter.registers).toBeNull()
+    expect(adapter.disassembly).toBeNull()
+    expect(adapter.symbols).toBeNull()
   })
 
   it('starts halted before init', () => {
@@ -105,11 +108,11 @@ describe('cppAdapter', () => {
     expect(adapter.recentEvents.value.length).toBe(0)
   })
 
-  it('exposes pc=null and empty registerInfo (no register file)', () => {
+  it('exposes pc=null and no register lens (no register file)', () => {
     const tree = treeOf('')
     const cpp = useCppInterpreter(tree)
     const adapter = useCppAdapter(cpp)
     expect(adapter.state.pc).toBeNull()
-    expect(adapter.state.registerInfo).toEqual([])
+    expect(adapter.registers).toBeNull()
   })
 })

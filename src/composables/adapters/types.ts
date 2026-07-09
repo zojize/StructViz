@@ -13,26 +13,10 @@ export interface SourceLocation {
   length?: number
 }
 
-export interface Frame {
-  id: number
-  fnName: string
-  callSite: SourceLocation | null
-}
-
 export interface AdapterError {
   kind: 'parse' | 'runtime' | 'unsupported'
   message: string
   at: SourceLocation | null
-}
-
-export interface AdapterFeatures {
-  semanticClass: 'byte-addressable' | 'reference-object'
-  byteLevelMemory: boolean
-  registers: boolean
-  refcount: boolean
-  taggedValues: boolean
-  breakpoints: boolean
-  sourceLocations: boolean
 }
 
 /**
@@ -72,11 +56,12 @@ export interface MemoryRegionView {
 }
 
 /**
- * Display grouping + tooltip metadata for one register, index-aligned
- *  with `AdapterState.registerNames`.
+ * Display grouping + tooltip metadata for one register, one entry per
+ *  register in `RegisterLens.info` (first-appearance `group` order defines
+ *  section order).
  */
 export interface RegisterInfo {
-  /** Canonical display name, e.g. '$t0'. Matches registerNames order. */
+  /** Canonical display name, e.g. '$t0'. */
   name: string
   /** Hardware register number (0-31) when applicable. */
   number?: number
@@ -86,35 +71,27 @@ export interface RegisterInfo {
   purpose: string
 }
 
+/**
+ * Core mandatory state (contract v2). Region/register metadata moved into
+ *  their capability lenses; `frames` was removed (no producers). `pc` stays
+ *  on core state per design §2.
+ *
+ *  `allocations` is a TRANSITIONAL survivor: the byte-overlay + pointer-
+ *  enumeration consumers still read it per-adapter (empty for register
+ *  machines, populated for cpp). It is absorbed by the values lens (Task 3)
+ *  and deleted from core state in Task 4.
+ */
 export interface AdapterState {
   halted: boolean
-  currentLocation: SourceLocation | null
-  stdout: string
-  error: AdapterError | null
-  frames: readonly Frame[]
-  allocations: ReadonlyMap<number, Allocation>
-  /**
-   * Active memory regions (pre-declared static regions plus any
-   *  auto-allocated ones). Ordering is significant: pre-declared regions
-   *  come first, in adapter-defined order.
-   */
-  memoryRegions: readonly MemoryRegionView[]
-  /**
-   * Register names declared by the adapter. Empty for languages without
-   *  a register file (cpp); MIPS variants list `$zero..$ra`. The UI uses
-   *  `length > 0` to gate the register column.
-   */
-  registerNames: readonly string[]
   /**
    * Program counter as an address, or null when the language has no PC
    *  concept (cpp) or execution hasn't started.
    */
   pc: number | null
-  /**
-   * Register metadata for grouped display, index-aligned with
-   *  registerNames. Empty for languages without a register file.
-   */
-  registerInfo: readonly RegisterInfo[]
+  currentLocation: SourceLocation | null
+  stdout: string
+  error: AdapterError | null
+  allocations: ReadonlyMap<number, Allocation>
 }
 
 export interface StepResult {
@@ -122,9 +99,47 @@ export interface StepResult {
   hitBreakpoint: boolean
 }
 
+// ---- Capability lenses (design §2.1) ----
+
 /**
- * Read-side query interface. Byte-backend adapters pass through to MemoryManager;
- *  others answer from their own state.
+ * Byte view, endianness. `readByte`/`isByteWritten` self-tap the adapter
+ *  version so callers track reactivity without a manual `version` read.
+ */
+export interface MemoryLens {
+  readonly regions: readonly MemoryRegionView[]
+  readByte: (address: number) => number | null
+  isByteWritten: (address: number) => boolean
+  /** 'switchable' shows the LE/BE toggle; fixed values show a static chip. */
+  readonly endianness: 'le' | 'be' | 'switchable'
+  setEndianness?: (e: 'le' | 'be') => void // present iff 'switchable'
+  readonly currentEndianness: 'le' | 'be'
+}
+
+/** Register pane. `info` is authoritative (names derive from `info[].name`). */
+export interface RegisterLens {
+  readonly info: readonly RegisterInfo[]
+  read: (name: string) => number
+}
+
+/** Disassembly pane + foreign-code zone widget. */
+export interface DisassemblyLens {
+  at: (address: number) => string | null
+  window: (pc: number, before: number, after: number) => Array<{ address: number, text: string }>
+}
+
+/** Editor bridge + byte labels. Ships with cpp (Task 5); MIPS follows vendor work. */
+export interface SymbolsLens {
+  /** Nearest symbol at/below `address` with its offset, e.g. { name: 'arr', offset: 4 }. */
+  nameAt: (address: number) => { name: string, offset: number } | null
+  addrOf: (name: string) => number | null
+}
+
+/**
+ * TRANSITIONAL read-side query surface. The typed reads (`findAllocation`,
+ *  `describeByte`, `readScalar`) are absorbed by the values lens (Task 3) and
+ *  this surface is dissolved in Task 4; `readByte`/`isByteWritten` mirror the
+ *  memory lens until their consumers migrate. Register + disassembly reads
+ *  moved onto their lenses.
  */
 export interface AdapterQuery {
   readByte: (address: number) => number | null
@@ -138,28 +153,12 @@ export interface AdapterQuery {
     leafBase: number
     leafSize: number
   } | null
-  readRegister: (name: string) => number
   /**
    * Read a scalar value (primitive or pointer) from memory. Throws on
    *  null pointer, OOB, or use-after-free. Adapters that don't expose
    *  a typed memory model may throw `unsupported`.
    */
   readScalar: (address: number, type: ScalarType) => number | boolean
-  /**
-   * Disassembly text for the instruction at `address`, or null when the
-   *  adapter doesn't expose disassembly at all (cpp). Used
-   *  by the foreign-code zone widget to show what the kernel exception
-   *  handler / startup trap is doing when execution leaves user code.
-   */
-  disassembleAt?: (address: number) => string | null
-  /**
-   * A window of `[address, text]` entries around `pc`: up to `before`
-   *  entries from sorted addresses < pc, the entry at pc (if present),
-   *  and up to `after` entries with addresses > pc. Useful for rendering
-   *  a few lines of context. Returns `null` for adapters without a
-   *  disassembly listing.
-   */
-  disassembleWindow?: (pc: number, before: number, after: number) => Array<{ address: number, text: string }> | null
 }
 
 interface BaseEvent {
@@ -204,21 +203,6 @@ export interface RefcountEvent extends BaseEvent {
   newValue: number
   reachedZero: boolean
 }
-export interface ScopeEvent extends BaseEvent {
-  kind: 'scope-enter' | 'scope-exit'
-  frameId: number
-}
-export interface CallEvent extends BaseEvent {
-  kind: 'call'
-  frameId: number
-  fnName: string
-  args?: { name: string, allocId?: number, value?: unknown }[]
-}
-export interface ReturnEvent extends BaseEvent {
-  kind: 'return'
-  frameId: number
-  value?: unknown
-}
 export interface StdoutEvent extends BaseEvent { kind: 'stdout', text: string }
 export interface HaltEvent extends BaseEvent {
   kind: 'halt'
@@ -233,20 +217,31 @@ export interface ErrorEvent extends BaseEvent {
 
 export type AdapterEvent
   = | StepEvent | AllocEvent | FreeEvent | WriteEvent | RefEvent
-    | RefcountEvent | ScopeEvent | CallEvent | ReturnEvent
-    | StdoutEvent | HaltEvent | ErrorEvent
+    | RefcountEvent | StdoutEvent | HaltEvent | ErrorEvent
 
-/** v1 contract version. Bumped on schema-breaking changes. */
-export const CONTRACT_VERSION = 1
+/** Contract version. Bumped on schema-breaking changes. */
+export const CONTRACT_VERSION = 2
 
 export interface AdapterHandle {
   readonly id: string
-  readonly contractVersion: number
-  readonly features: Readonly<AdapterFeatures>
+  readonly contractVersion: 2
+
+  // ---- core (mandatory) ----
   readonly state: Readonly<AdapterState>
   readonly version: Readonly<Ref<number>>
   readonly recentEvents: Readonly<Ref<readonly AdapterEvent[]>>
+
+  // ---- capability lenses (each nullable; null = capability absent) ----
+  readonly memory: MemoryLens | null
+  readonly registers: RegisterLens | null
+  readonly disassembly: DisassemblyLens | null
+  readonly symbols: SymbolsLens | null
+  // `values: ValuesLens | null` is added in Task 3 (its interface lives in
+  // the new adapters/values.ts module).
+
+  // ---- transitional (dissolved into the values lens in Task 4) ----
   readonly query: AdapterQuery
+
   init: () => void
   step: () => StepResult
   reset: () => void

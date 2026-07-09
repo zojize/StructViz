@@ -31,7 +31,7 @@ const adapter = useActiveAdapter()
  *  the "jump to" dropdown above the byte view; selecting one re-opens it.
  *  Auto-allocated regions start closed; pre-declared regions start open.
  */
-const allRegions = computed(() => adapter.value.state.memoryRegions)
+const allRegions = computed(() => adapter.value.memory?.regions ?? [])
 /** Region ids the user has explicitly closed (declared) or hasn't yet
  *  opened (auto). Persists across reactivity-induced re-renders so we
  *  don't flicker on each step. */
@@ -145,9 +145,9 @@ function onSplitEnd() {
 }
 
 // ---- Register column ----
-/** Whether the active language has a register file (declared via the
- *  adapter contract — non-empty registerNames). */
-const hasRegisters = computed(() => adapter.value.state.registerNames.length > 0)
+/** Whether the active adapter exposes a register lens (drives the register
+ *  pane; currently MIPS only). */
+const hasRegisters = computed(() => adapter.value.registers !== null)
 
 /** Open (if hidden) and scroll the column whose region contains `addr`.
  *  Wired to RegisterPanel's `jumpTo` — clicking a register that holds a

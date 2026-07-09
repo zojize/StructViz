@@ -121,15 +121,11 @@ const tree = computed(() => {
 // ---- Interpreter ----
 
 const cppInterp = useCppInterpreter(tree)
-const { setEndianness: cppSetEndianness, context, isActive } = cppInterp
+const { context, isActive } = cppInterp
 
-function setEndianness(e: 'le' | 'be') {
-  // SPIM is fixed little-endian; only cpp exposes an endianness toggle.
-  if (language.value === 'cpp')
-    cppSetEndianness(e)
-}
-
-provideCppInternals({ context, setEndianness })
+// Endianness moved onto the cpp adapter's memory lens (adapter.memory
+// .setEndianness); cppInternals is now just the transitional context seam.
+provideCppInternals({ context })
 
 // Adapter registry — runs in parallel with the legacy context provide
 // during migration. Components migrate to useActiveAdapter() one by one;
@@ -184,8 +180,10 @@ const memoryDiff = useMemoryDiff(
   previousSnapshot,
 ) satisfies { value: MemoryDiff }
 const changedAddresses = computed<ReadonlySet<number>>(() => {
-  // SPIM writes come from the adapter's event stream; the snapshot-diff
-  // machinery below only tracks the cpp arena.
+  // `language === 'mips'` here selects a change-tracking STRATEGY, not a viz
+  // feature: SPIM writes ride the adapter's event stream, while the cpp arena
+  // is tracked by the snapshot diff below. This stays keyed on language until
+  // the cpp adapter also emits byte write events (then both paths converge).
   if (language.value === 'mips') {
     // eslint-disable-next-line ts/no-unused-expressions
     activeAdapter.value.version.value
@@ -240,7 +238,7 @@ const selectedRawByte = computed(() => {
   // 4 individual byte reads; null if any byte in the word is unreadable
   // (out of the mapped address space).
   let word: { base: number, hex: string, int: number } | null = null
-  if (activeAdapter.value.state.registerNames.length > 0) {
+  if (activeAdapter.value.registers !== null) {
     const base = (addr & ~3) >>> 0
     let v = 0
     let ok = true
@@ -317,17 +315,11 @@ watch(
     }
     // In foreign code — render the zone widget anchored under the last
     // user line we visited.
-    const adapterPc = (() => {
-      try {
-        return activeAdapter.value.query.readRegister('$pc') >>> 0
-      }
-      catch {
-        return null
-      }
-    })()
+    const registers = activeAdapter.value.registers
+    const adapterPc = registers ? registers.read('$pc') >>> 0 : null
     if (adapterPc == null)
       return
-    const window = activeAdapter.value.query.disassembleWindow?.(adapterPc, 3, 3)
+    const window = activeAdapter.value.disassembly?.window(adapterPc, 3, 3)
     if (!window || window.length === 0) {
       editorRef.value?.hideForeignCodeZone()
       return
@@ -429,9 +421,10 @@ if (import.meta.env.DEV) {
       // eslint-disable-next-line ts/no-unused-expressions
       jsspimAdapter.version.value
       const hex = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}`
+      const regLens = jsspimAdapter.registers!
       const registers: Record<string, string> = {}
-      for (const name of jsspimAdapter.state.registerNames)
-        registers[name] = hex(jsspimAdapter.query.readRegister(name))
+      for (const name of regLens.info.map(i => i.name))
+        registers[name] = hex(regLens.read(name))
       // Non-zero bytes in the pre-declared .data window (0x10010000 +4KB):
       // captures every user-visible store while ignoring argv/env scatter.
       const data: Record<string, string> = {}
@@ -442,7 +435,7 @@ if (import.meta.env.DEV) {
       }
       return {
         halted: jsspimAdapter.state.halted,
-        pc: hex(jsspimAdapter.query.readRegister('$pc')),
+        pc: hex(regLens.read('$pc')),
         pausedAtLine: jsspimAdapter.state.currentLocation?.line ?? null,
         stdout: jsspimAdapter.state.stdout,
         registers,
@@ -813,13 +806,12 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :selected-byte-address="selectedByteAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"
         />
       </template>
       <template #data-structure-view>
-        <DisassemblyView v-if="isMipsLike" />
+        <DisassemblyView v-if="activeAdapter.disassembly" />
         <DataStructureView
           v-else
           :selected-address="selectedAddress"
@@ -861,13 +853,12 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :selected-byte-address="selectedByteAddress"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          :force-byte-view="isMipsLike"
           @select-cell="onMemoryMapSelectCell($event)"
           @select-byte-cell="onMemoryMapSelectByteCell($event)"
         />
       </template>
       <template #data-structure-view>
-        <DisassemblyView v-if="isMipsLike" />
+        <DisassemblyView v-if="activeAdapter.disassembly" />
         <DataStructureView
           v-else
           :selected-address="selectedAddress"

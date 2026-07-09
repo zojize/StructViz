@@ -6,12 +6,11 @@ import { useActiveAdapter } from '~/composables/adapters/registry'
 const adapter = useActiveAdapter()
 
 const rows = computed(() => {
-  // eslint-disable-next-line ts/no-unused-expressions
-  adapter.value.version.value
+  // `state.pc` and the disassembly lens both self-tap the adapter version.
   const pc = adapter.value.state.pc
   if (pc === null)
     return []
-  const win = adapter.value.query.disassembleWindow?.(pc >>> 0, 12, 12) ?? []
+  const win = adapter.value.disassembly?.window(pc >>> 0, 12, 12) ?? []
   return win.map(e => ({ ...e, current: e.address === (pc >>> 0) }))
 })
 

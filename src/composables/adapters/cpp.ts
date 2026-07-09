@@ -28,7 +28,9 @@ const CPP_REGIONS: readonly MemoryRegionView[] = Object.freeze([
  * useCppInterpreter instance. The caller constructs the composable and
  * passes it in; the adapter wraps it (does not own its lifecycle).
  *
- * v1 emits step + halt + error events.
+ * Capability lenses: `memory` (switchable endianness, byte view). No
+ * `registers`/`disassembly` (cpp isn't a register machine); `values`/
+ * `symbols` land in Tasks 3/5. Emits step + halt + error events.
  */
 export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): AdapterHandle {
   const ctx = cpp.context
@@ -48,19 +50,6 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
   // to control invalidation timing (post-step, post-init, post-reset).
   const version = ref(0)
 
-  // Frame ids assigned monotonically by adapter, indexed by callStack length.
-  // (Not strictly needed for v1 since we don't emit scope/call events, but
-  // the State exposes Frame[] for future consumers.)
-  const frames = computed(() => {
-    // eslint-disable-next-line ts/no-unused-expressions
-    ctx.memoryVersion
-    return ctx.callStack.map((_, i) => ({
-      id: i,
-      fnName: i === 0 ? 'main' : `frame${i}`,
-      callSite: null,
-    }))
-  })
-
   const currentLocation = computed(() => {
     // eslint-disable-next-line ts/no-unused-expressions
     ctx.memoryVersion
@@ -76,21 +65,33 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
 
   const adapterError = ref<AdapterState['error']>(null)
 
+  // Shared byte-read implementations. The transitional `query` exposes them
+  // untapped (its consumers add their own version tap); the memory lens wraps
+  // them with a self-tap per the reactivity rule (design §2.2).
+  function readByteImpl(addr: number): number | null {
+    const buf = ctx.memory.space.buffer
+    if (addr < 0 || addr >= buf.length)
+      return null
+    return buf[addr]
+  }
+  function isByteWrittenImpl(addr: number): boolean {
+    const written = ctx.memory.space.bytesWritten
+    if (!written || addr < 0 || addr >= written.length)
+      return false
+    return written[addr] === 1
+  }
+
   const state: AdapterState = {
     get halted() { return !cpp.isActive.value },
+    get pc() { return null },
     get currentLocation() { return currentLocation.value },
     get stdout() { return '' },
     get error() { return adapterError.value },
-    get frames() { return frames.value },
     get allocations() {
       // eslint-disable-next-line ts/no-unused-expressions
       ctx.memoryVersion
       return ctx.memory.space.allocations
     },
-    get memoryRegions() { return CPP_REGIONS },
-    get registerNames() { return [] },
-    get pc() { return null },
-    get registerInfo() { return [] as const },
   }
 
   function init(): void {
@@ -172,40 +173,43 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
   return {
     id: 'cpp',
     contractVersion: CONTRACT_VERSION,
-    features: {
-      semanticClass: 'byte-addressable',
-      byteLevelMemory: true,
-      registers: false,
-      refcount: false,
-      taggedValues: false,
-      breakpoints: true,
-      sourceLocations: true,
-    },
     state,
     version,
     recentEvents: eventLog,
-    query: {
+    memory: {
+      get regions() {
+        void version.value
+        return CPP_REGIONS
+      },
       readByte(addr) {
-        const buf = ctx.memory.space.buffer
-        if (addr < 0 || addr >= buf.length)
-          return null
-        return buf[addr]
+        void version.value
+        return readByteImpl(addr)
       },
       isByteWritten(addr) {
-        const written = ctx.memory.space.bytesWritten
-        if (!written || addr < 0 || addr >= written.length)
-          return false
-        return written[addr] === 1
+        void version.value
+        return isByteWrittenImpl(addr)
       },
+      endianness: 'switchable',
+      setEndianness(e) {
+        cpp.setEndianness(e)
+      },
+      get currentEndianness() {
+        void version.value
+        return ctx.endianness
+      },
+    },
+    registers: null,
+    disassembly: null,
+    symbols: null,
+    query: {
+      readByte: readByteImpl,
+      isByteWritten: isByteWrittenImpl,
       findAllocation(addr) {
         return ctx.memory.findAllocation(addr) ?? null
       },
       describeByte(addr) {
         const d = ctx.memory.describeByte(addr)
         return d ?? null
-      },
-      readRegister() {
-        throw new Error('cpp adapter has no register file')
       },
       readScalar(addr, type) {
         return ctx.memory.readScalar(addr, type)

@@ -338,15 +338,157 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     },
   }
 
+  // Shared read implementations. The transitional `query` exposes byte reads
+  // untapped (its consumers add their own version tap); the capability lenses
+  // wrap the same logic with a self-tap per the reactivity rule (design §2.2).
+  function readByteImpl(addr: number): number | null {
+    // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
+    // from 0x80000000. Read from the cached int32 views (refreshed once
+    // per step) and pick the right byte (little-endian, SPIM's default).
+    if (!moduleRef.value)
+      return null
+    if (addr >= DATA_SEG_START && addr < DATA_SEG_START + cachedData.length * 4) {
+      const wordIdx = (addr - DATA_SEG_START) >> 2
+      return (cachedData[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+    }
+    const stackBase = STACK_TOP - cachedStack.length * 4
+    if (addr >= stackBase && addr < STACK_TOP) {
+      const wordIdx = (addr - stackBase) >> 2
+      return (cachedStack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
+    }
+    return null
+  }
+  function isByteWrittenImpl(addr: number): boolean {
+    // Exact per-byte write status: writtenBytes is seeded from the
+    // assembled .data image and grown by the per-step diff in
+    // refreshMemoryCache, so a stored zero still reads as "written".
+    return writtenBytes.has(addr)
+  }
+  function readRegisterImpl(name: string): number {
+    const m = moduleRef.value
+    if (!m)
+      return 0
+    const idx = GENERAL_REG_NAMES.indexOf(name as typeof GENERAL_REG_NAMES[number])
+    if (idx >= 0)
+      return m.getGeneralRegVals()[idx]
+    if (name === '$pc' || name === 'PC')
+      return m.getSpecialRegVals()[0]
+    return 0
+  }
+
+  function computeMemoryRegions(): MemoryRegionView[] {
+    if (cachedRegionsVersion === version.value && cachedRegions)
+      return cachedRegions
+    const m = moduleRef.value
+    if (!m)
+      return []
+    const regions: MemoryRegionView[] = []
+
+    // Pre-declared .data column anchored at SPIM's user-data start
+    // (0x10010000). User-declared `.data` lands here; bytes below this
+    // (the static-data extension) and far above (argv strings, env,
+    // etc.) are auto-detected separately.
+    const preDeclStart = USER_DATA_START - DATA_SEG_START
+    const preDeclEnd = preDeclStart + PRE_DECLARED_DATA_SIZE
+    regions.push({
+      id: 'data',
+      base: USER_DATA_START,
+      size: PRE_DECLARED_DATA_SIZE,
+      label: '.data',
+    })
+
+    // Auto-detect non-zero clusters in the rest of the data segment.
+    // Scan in CHUNK_SIZE blocks; merge runs of non-empty chunks into a
+    // single region; pad each region's start by AUTO_PAD_BEFORE bytes
+    // for context. Skip the pre-declared range so it isn't reported
+    // twice.
+    const data = cachedData
+    const wPerChunk = CHUNK_SIZE / 4
+    // First non-zero offset of the current run — preserves the original
+    // origin label even after the run extends to absorb later clusters.
+    let runFirstContent = -1
+    let runEnd = -1
+    let autoIdx = 0
+    function commit() {
+      if (runFirstContent < 0)
+        return
+      const padded = Math.max(0, runFirstContent - AUTO_PAD_BEFORE)
+      regions.push({
+        id: `data-auto-${autoIdx++}`,
+        base: DATA_SEG_START + padded,
+        size: runEnd - padded,
+        // Label uses the un-padded origin (where the actual content
+        // lives) so the user can see where the cluster started even
+        // when merged with later clusters.
+        label: `.data+${(runFirstContent).toString(16)}`,
+        auto: true,
+        firstContentAddress: DATA_SEG_START + runFirstContent,
+      })
+      runFirstContent = runEnd = -1
+    }
+    for (let off = 0; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+      // Skip the range covered by the pre-declared .data column.
+      if (off >= preDeclStart && off < preDeclEnd) {
+        if (runFirstContent >= 0)
+          commit()
+        continue
+      }
+      const wOff = off / 4
+      let nz = false
+      for (let i = 0; i < wPerChunk; i++) {
+        if (data[wOff + i] !== 0) {
+          nz = true
+          break
+        }
+      }
+      if (nz) {
+        if (runFirstContent < 0)
+          runFirstContent = off
+        runEnd = off + CHUNK_SIZE
+      }
+      else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
+        commit()
+      }
+    }
+    commit()
+
+    // Stack: window from current $sp (aligned down to 16) up to the
+    // top of stack. Region size shifts each step as the program pushes
+    // / pops; UI can re-anchor scroll to base on each render.
+    // Stack: only declare a region when the user's code has actually
+    // moved $sp below its post-init baseline. SPIM populates argv
+    // pointers above the initial $sp as part of startup; checking
+    // for non-zero stack content alone would surface those for every
+    // program. Comparing against the baseline isolates real user
+    // pushes.
+    const sp = m.getGeneralRegVals()[29]
+    if (sp && initialSp && sp < initialSp) {
+      const base = sp & ~0xF
+      regions.push({
+        id: 'stack',
+        base,
+        size: STACK_TOP - base,
+        label: 'stack',
+      })
+    }
+
+    cachedRegions = regions
+    cachedRegionsVersion = version.value
+    return regions
+  }
+
   const state: AdapterState = {
     // While loading the wasm module the program isn't executable yet, but we
     // also can't expose halted=true (that would pause Run). Pretend we're
     // active for state.halted purposes; step() returns done:false to let the
     // host's Run interval keep ticking until load completes.
     get halted() { return halted.value && !loading.value },
+    get pc() {
+      void version.value
+      return pc.value
+    },
     get currentLocation() {
-      // eslint-disable-next-line ts/no-unused-expressions
-      version.value
+      void version.value
       const p = pc.value
       if (p === null)
         return null
@@ -355,116 +497,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     },
     get stdout() { return stdout.value },
     get error() { return adapterError.value },
-    get frames() { return [] },
     get allocations() { return new Map() },
-    get memoryRegions() {
-      // eslint-disable-next-line ts/no-unused-expressions
-      version.value
-      if (cachedRegionsVersion === version.value && cachedRegions)
-        return cachedRegions
-      const m = moduleRef.value
-      if (!m)
-        return []
-      const regions: MemoryRegionView[] = []
-
-      // Pre-declared .data column anchored at SPIM's user-data start
-      // (0x10010000). User-declared `.data` lands here; bytes below this
-      // (the static-data extension) and far above (argv strings, env,
-      // etc.) are auto-detected separately.
-      const preDeclStart = USER_DATA_START - DATA_SEG_START
-      const preDeclEnd = preDeclStart + PRE_DECLARED_DATA_SIZE
-      regions.push({
-        id: 'data',
-        base: USER_DATA_START,
-        size: PRE_DECLARED_DATA_SIZE,
-        label: '.data',
-      })
-
-      // Auto-detect non-zero clusters in the rest of the data segment.
-      // Scan in CHUNK_SIZE blocks; merge runs of non-empty chunks into a
-      // single region; pad each region's start by AUTO_PAD_BEFORE bytes
-      // for context. Skip the pre-declared range so it isn't reported
-      // twice.
-      const data = cachedData
-      const wPerChunk = CHUNK_SIZE / 4
-      // First non-zero offset of the current run — preserves the original
-      // origin label even after the run extends to absorb later clusters.
-      let runFirstContent = -1
-      let runEnd = -1
-      let autoIdx = 0
-      function commit() {
-        if (runFirstContent < 0)
-          return
-        const padded = Math.max(0, runFirstContent - AUTO_PAD_BEFORE)
-        regions.push({
-          id: `data-auto-${autoIdx++}`,
-          base: DATA_SEG_START + padded,
-          size: runEnd - padded,
-          // Label uses the un-padded origin (where the actual content
-          // lives) so the user can see where the cluster started even
-          // when merged with later clusters.
-          label: `.data+${(runFirstContent).toString(16)}`,
-          auto: true,
-          firstContentAddress: DATA_SEG_START + runFirstContent,
-        })
-        runFirstContent = runEnd = -1
-      }
-      for (let off = 0; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
-        // Skip the range covered by the pre-declared .data column.
-        if (off >= preDeclStart && off < preDeclEnd) {
-          if (runFirstContent >= 0)
-            commit()
-          continue
-        }
-        const wOff = off / 4
-        let nz = false
-        for (let i = 0; i < wPerChunk; i++) {
-          if (data[wOff + i] !== 0) {
-            nz = true
-            break
-          }
-        }
-        if (nz) {
-          if (runFirstContent < 0)
-            runFirstContent = off
-          runEnd = off + CHUNK_SIZE
-        }
-        else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
-          commit()
-        }
-      }
-      commit()
-
-      // Stack: window from current $sp (aligned down to 16) up to the
-      // top of stack. Region size shifts each step as the program pushes
-      // / pops; UI can re-anchor scroll to base on each render.
-      // Stack: only declare a region when the user's code has actually
-      // moved $sp below its post-init baseline. SPIM populates argv
-      // pointers above the initial $sp as part of startup; checking
-      // for non-zero stack content alone would surface those for every
-      // program. Comparing against the baseline isolates real user
-      // pushes.
-      const sp = m.getGeneralRegVals()[29]
-      if (sp && initialSp && sp < initialSp) {
-        const base = sp & ~0xF
-        regions.push({
-          id: 'stack',
-          base,
-          size: STACK_TOP - base,
-          label: 'stack',
-        })
-      }
-
-      cachedRegions = regions
-      cachedRegionsVersion = version.value
-      return regions
-    },
-    get registerNames() { return GENERAL_REG_NAMES as unknown as readonly string[] },
-    get pc() {
-      void version.value
-      return pc.value
-    },
-    get registerInfo() { return MIPS_REGISTER_INFO },
   }
 
   /**
@@ -738,64 +771,45 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
   return {
     id: 'mips-spim',
     contractVersion: CONTRACT_VERSION,
-    features: {
-      semanticClass: 'byte-addressable',
-      byteLevelMemory: true,
-      registers: true,
-      refcount: false,
-      taggedValues: false,
-      breakpoints: true,
-      sourceLocations: false,
-    },
     state,
     version,
     recentEvents: eventLog,
-    query: {
+    memory: {
+      get regions() {
+        void version.value
+        return computeMemoryRegions()
+      },
       readByte(addr) {
-        // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
-        // from 0x80000000. Read from the cached int32 views (refreshed once
-        // per step) and pick the right byte (little-endian, SPIM's default).
-        if (!moduleRef.value)
-          return null
-        if (addr >= DATA_SEG_START && addr < DATA_SEG_START + cachedData.length * 4) {
-          const wordIdx = (addr - DATA_SEG_START) >> 2
-          return (cachedData[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
-        }
-        const stackBase = STACK_TOP - cachedStack.length * 4
-        if (addr >= stackBase && addr < STACK_TOP) {
-          const wordIdx = (addr - stackBase) >> 2
-          return (cachedStack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
-        }
-        return null
+        void version.value
+        return readByteImpl(addr)
       },
       isByteWritten(addr) {
-        // Exact per-byte write status: writtenBytes is seeded from the
-        // assembled .data image and grown by the per-step diff in
-        // refreshMemoryCache, so a stored zero still reads as "written".
-        return writtenBytes.has(addr)
+        void version.value
+        return isByteWrittenImpl(addr)
       },
-      findAllocation() { return null },
-      describeByte() { return null },
-      readRegister(name) {
-        const m = moduleRef.value
-        if (!m)
-          return 0
-        const idx = GENERAL_REG_NAMES.indexOf(name as typeof GENERAL_REG_NAMES[number])
-        if (idx >= 0)
-          return m.getGeneralRegVals()[idx]
-        if (name === '$pc' || name === 'PC')
-          return m.getSpecialRegVals()[0]
-        return 0
+      // SPIM memory is fixed little-endian; no byte-swap toggle.
+      endianness: 'le',
+      currentEndianness: 'le',
+    },
+    registers: {
+      get info() {
+        void version.value
+        return MIPS_REGISTER_INFO
       },
-      readScalar() {
-        throw new Error('jsspim adapter: readScalar not implemented (no typed memory model)')
+      read(name) {
+        void version.value
+        return readRegisterImpl(name)
       },
-      disassembleAt(address) {
+    },
+    disassembly: {
+      at(address) {
+        void version.value
         return pcToDisasm.get(address >>> 0) ?? null
       },
-      disassembleWindow(targetPc, before, after) {
+      window(targetPc, before, after) {
+        void version.value
         if (disasmList.length === 0)
-          return null
+          return []
         // Binary-search the target. `disasmList` is sorted by pc.
         const target = targetPc >>> 0
         let lo = 0
@@ -810,6 +824,16 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         const startIdx = Math.max(0, lo - before)
         const endIdx = Math.min(disasmList.length, lo + (disasmList[lo]?.pc === target ? 1 : 0) + after)
         return disasmList.slice(startIdx, endIdx).map(e => ({ address: e.pc, text: e.text }))
+      },
+    },
+    symbols: null,
+    query: {
+      readByte: readByteImpl,
+      isByteWritten: isByteWrittenImpl,
+      findAllocation() { return null },
+      describeByte() { return null },
+      readScalar() {
+        throw new Error('jsspim adapter: readScalar not implemented (no typed memory model)')
       },
     },
     init,

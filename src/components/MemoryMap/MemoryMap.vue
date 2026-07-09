@@ -2,7 +2,6 @@
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
-import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
@@ -19,12 +18,6 @@ const props = defineProps<{
   /** Precise byte clicked in Bytes view — lets a struct field pointer pin
    *  its arrow even though the owning selection is the whole struct. */
   selectedByteAddress?: number | null
-  /** When true, hide the Allocations tab and lock to byte mode. The register
-   *  column lives inside byte view, and languages without C-style allocations
-   *  (e.g. MIPS) have nothing to show in allocation mode — byte view is the
-   *  only meaningful default. The user's cpp mode preference in localStorage
-   *  is preserved across the switch. */
-  forceByteView?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,20 +25,34 @@ const emit = defineEmits<{
   selectByteCell: [address: number]
 }>()
 
-// Persist view preference across sessions. When `forceByteView` is set the
-// stored preference is ignored and writes are blocked, so toggling between
-// languages keeps the cpp mode without the MIPS visit clobbering it.
+const hover = useHoverHighlight()
+const adapter = useActiveAdapter()
+
+// Allocations tab + pointer-arrow affordances are the typed-value views.
+// End state (Task 4): gated on `adapter.values !== null`. Until the values
+// lens lands, `disassembly === null` is its exact per-adapter proxy — cpp and
+// the future object-graph producer expose no disassembly, register machines
+// (SPIM) do — and, unlike the always-provided cppInternals seam, it stays
+// reactive to runtime language switches via the adapter shallowRef.
+const hasValueViews = computed(() => adapter.value.disassembly === null)
+// LE/BE toggle only for adapters whose endianness is switchable (the cpp
+// arena, via the memory lens); fixed-endianness backends show a static chip.
+const canToggleEndianness = computed(() => adapter.value.memory?.endianness === 'switchable')
+
+// Persist view preference across sessions. When the adapter has no typed
+// value views (register machines) the stored preference is ignored and
+// writes are blocked, so toggling between languages keeps the cpp mode
+// without the MIPS visit clobbering it.
 const modeStorage = useLocalStorage<'allocation' | 'byte'>('viz-list.memory-map-mode', 'allocation')
 const mode = computed<'allocation' | 'byte'>({
-  get: () => props.forceByteView ? 'byte' : modeStorage.value,
+  get: () => hasValueViews.value ? modeStorage.value : 'byte',
   set: (v) => {
-    if (!props.forceByteView)
+    if (hasValueViews.value)
       modeStorage.value = v
   },
 })
 const showAllArrows = useLocalStorage('viz-list.show-all-pointer-arrows', false)
 
-const hover = useHoverHighlight()
 // Pinned arrows come from `selectedAddress` which is owned by the parent and
 // outlives a view toggle. Gate their visibility through a local flag so a
 // view switch dismisses the pinned arrow without closing the detail panel;
@@ -75,19 +82,12 @@ watch(
 // KeepAlive-cached views that may still have DOM attached elsewhere.
 const viewHost = useTemplateRef<HTMLElement>('view-host')
 
-// useCppInternals is kept for context.endianness and setEndianness;
-// adapter.version replaces the memoryVersion reactive tap. Endianness is a
-// byte-backend concern and stays on the transitional escape hatch.
-const internals = useCppInternals()
-const adapter = useActiveAdapter()
-// Toggling triggers a live byte-swap of every scalar in the arena, keeping
-// stored values semantically consistent across the switch. Guarded (not
-// asserted) even though the LE/BE button only renders for cpp (!forceByteView)
-// — internals is the nullable transitional seam.
+// Endianness toggle drives a live byte-swap of every scalar in the arena via
+// the memory lens. Only rendered when switchable (cpp); a no-op guard keeps
+// it safe if the lens or its optional setter is absent.
 function toggleEndianness() {
-  if (!internals)
-    return
-  internals.setEndianness(internals.context.endianness === 'le' ? 'be' : 'le')
+  const mem = adapter.value.memory
+  mem?.setEndianness?.(mem.currentEndianness === 'le' ? 'be' : 'le')
 }
 
 /** Enumerate arrows for every live pointer in the address space. Used by
@@ -163,7 +163,7 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
            adjacent LE/BE toggle (which has a 1px border) — prevents a 2px
            height jump in the toolbar when switching to Bytes mode. -->
       <button
-        v-if="!forceByteView"
+        v-if="hasValueViews"
         type="button"
         class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
         :class="mode === 'allocation' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
@@ -173,7 +173,7 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         Allocations
       </button>
       <button
-        v-if="!forceByteView"
+        v-if="hasValueViews"
         type="button"
         class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
         :class="mode === 'byte' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
@@ -184,39 +184,37 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
       </button>
       <!-- Padding to push the toggle buttons to the right -->
       <div class="flex-1" />
-      <!-- Endianness toggle — only shown in Bytes mode. A real LE/BE toggle
-           only makes sense for the cpp arena (setEndianness is routed
-           cpp-only in index.vue); SPIM memory is fixed little-endian, so a
-           byte-swap is impossible there. -->
+      <!-- Endianness toggle — only shown in Bytes mode, and only when the
+           memory lens reports switchable endianness (the cpp arena). Fixed-
+           endianness backends (SPIM: little-endian) can't byte-swap. -->
       <button
-        v-if="mode === 'byte' && !forceByteView"
+        v-if="mode === 'byte' && canToggleEndianness"
         type="button"
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono hover:bg-gray-500/12"
-        :title="`Switch to ${internals?.context.endianness === 'le' ? 'big' : 'little'}-endian (live byte-swaps every scalar)`"
+        :title="`Switch to ${adapter.memory?.currentEndianness === 'le' ? 'big' : 'little'}-endian (live byte-swaps every scalar)`"
         @click="toggleEndianness"
       >
-        {{ internals?.context.endianness === 'le' ? 'LE' : 'BE' }}
+        {{ adapter.memory?.currentEndianness === 'le' ? 'LE' : 'BE' }}
       </button>
-      <!-- MIPS (forceByteView): non-interactive chip with the same visual
-           footprint as the real toggle above, so the toolbar doesn't jump
-           between languages. -->
+      <!-- Fixed-endianness backends: non-interactive chip with the same
+           visual footprint as the real toggle above, so the toolbar doesn't
+           jump between languages. -->
       <span
-        v-else-if="forceByteView"
+        v-else-if="mode === 'byte'"
         class="cursor-default border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono"
         title="SPIM memory is little-endian (fixed)"
       >
-        LE
+        {{ (adapter.memory?.currentEndianness ?? 'le').toUpperCase() }}
       </span>
       <!-- Toggle: draw every live pointer's arrow permanently. Independent of
            hover/selection; "primary" arrows still render on top in blue.
-           Pointer enumeration (enumerateAllPointers) walks adapter
-           allocations, which is an allocation-based concept — SPIM never
-           populates state.allocations, so the toggle would always be a
-           no-op in MIPS mode. Hidden there; MIPS register→memory arrows are
-           a designed follow-up (hover arrows from the register panel), at
-           which point this toggle returns for MIPS. -->
+           Pointer enumeration (enumerateAllPointers) walks the adapter's live
+           allocations, an allocation-based concept — register machines never
+           populate them, so the toggle would be a no-op there. Hidden when the
+           adapter has no typed value views; register→memory arrows are a
+           designed follow-up (hover arrows from the register panel). -->
       <button
-        v-if="!forceByteView"
+        v-if="hasValueViews"
         type="button"
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono transition-colors hover:bg-gray-500/12"
         :class="showAllArrows ? 'bg-blue-500/10 text-blue-600 dark:text-blue-300' : ''"
