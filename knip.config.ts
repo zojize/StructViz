@@ -15,6 +15,12 @@ const config: KnipConfig = {
     'src/composables/interpreter/types.ts', // exports used by interpreter modules
     'src/composables/adapters/jsspim-helpers.ts', // helpers surface grown across tasks; not all exports consumed yet
   ],
+  // Exported types/interfaces referenced only in their defining file are part
+  // of the module's public type surface, not dead code (knip >=6.25 reports them).
+  ignoreExportsUsedInFile: {
+    interface: true,
+    type: true,
+  },
   ignoreDependencies: [
     // UnoCSS icon sets used via presetIcons
     '@iconify-json/*',
@@ -27,8 +33,6 @@ const config: KnipConfig = {
     'tree-sitter-cpp',
     // Virtual module from UnoCSS
     'uno.css',
-    // No tests yet, but needed when tests are added
-    '@vue/test-utils',
   ],
 }
 
