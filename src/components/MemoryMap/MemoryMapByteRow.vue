@@ -20,16 +20,14 @@ defineEmits<{
 const adapter = useActiveAdapter()
 
 /** Per-cell info for each of the bytesPerRow slots in the row. Byte value +
- *  written status come from the memory-side query; typed shape (kind /
- *  padding / allocation boundary) from the values lens; dead/freed status
- *  from the memory lens's `isByteDead` (the values lens excludes dead
- *  storage by design, so death is a memory concern, not a values one). The
- *  lens's `at()` and `memory.isByteDead` self-tap the adapter version;
- *  `query` reads don't, so keep an explicit version tap so the row
- *  re-renders each step for MIPS too (values null). */
+ *  written status come from the memory lens; typed shape (kind / padding /
+ *  allocation boundary) from the values lens; dead/freed status from the
+ *  memory lens's `isByteDead` (the values lens excludes dead storage by
+ *  design, so death is a memory concern, not a values one). All three lens
+ *  reads self-tap the adapter version (design §2.2), so no manual tap is
+ *  needed here — the row still re-renders each step for MIPS (values null;
+ *  memory.readByte/isByteWritten keep tapping). */
 const cells = computed(() => {
-  void adapter.value.version.value
-  const q = adapter.value.query
   const values = adapter.value.values
   const memory = adapter.value.memory
   return Array.from({ length: props.bytesPerRow }, (_, i) => {
@@ -52,12 +50,12 @@ const cells = computed(() => {
       addr,
       inBuffer: true,
       isNull: false,
-      byte: q.readByte(addr) ?? 0,
+      byte: memory?.readByte(addr) ?? 0,
       hasAllocation: node !== null,
       isPadding,
       isDead: memory?.isByteDead(addr) ?? false,
       isBoundary: node != null && node.root.loc.address === addr,
-      isLive: q.isByteWritten(addr),
+      isLive: memory?.isByteWritten(addr) ?? false,
       kind: node && !isPadding ? node.kind : null,
       wordStart,
     }

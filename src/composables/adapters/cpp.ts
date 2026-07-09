@@ -68,9 +68,8 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
 
   const adapterError = ref<AdapterState['error']>(null)
 
-  // Shared byte-read implementations. The transitional `query` exposes them
-  // untapped (its consumers add their own version tap); the memory lens wraps
-  // them with a self-tap per the reactivity rule (design §2.2).
+  // Shared byte-read implementations, wrapped by the memory lens below with
+  // a self-tap per the reactivity rule (design §2.2).
   function readByteImpl(addr: number): number | null {
     const buf = ctx.memory.space.buffer
     if (addr < 0 || addr >= buf.length)
@@ -274,10 +273,6 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       },
     },
     values: valuesLens,
-    query: {
-      readByte: readByteImpl,
-      isByteWritten: isByteWrittenImpl,
-    },
     init,
     step,
     reset,

@@ -222,15 +222,14 @@ const selectedByteDetail = computed(() => {
  * live allocation backing it (MIPS sw target, dead-allocation byte, or
  * uninitialized byte the user clicked to inspect). Always non-null when a
  * byte is selected; the detail pane uses it as the fallback when there's no
- * typed FieldTable to render.
+ * typed FieldTable to render. memory.readByte/isByteWritten self-tap the
+ * adapter version — no separate tap needed here.
  */
 const selectedRawByte = computed(() => {
   const addr = selectedByteAddress.value
   if (addr === null)
     return null
-  // eslint-disable-next-line ts/no-unused-expressions
-  activeAdapter.value.version.value
-  const q = activeAdapter.value.query
+  const memory = activeAdapter.value.memory
   // Word value: register machines only (MIPS) — the cpp arena has its own
   // typed FieldTable path for multi-byte values. Little-endian assembly from
   // 4 individual byte reads; null if any byte in the word is unreadable
@@ -241,7 +240,7 @@ const selectedRawByte = computed(() => {
     let v = 0
     let ok = true
     for (let i = 0; i < 4; i++) {
-      const b = q.readByte(base + i)
+      const b = memory?.readByte(base + i) ?? null
       if (b === null) {
         ok = false
         break
@@ -253,8 +252,8 @@ const selectedRawByte = computed(() => {
   }
   return {
     address: addr,
-    byte: q.readByte(addr) ?? 0,
-    isWritten: q.isByteWritten(addr),
+    byte: memory?.readByte(addr) ?? 0,
+    isWritten: memory?.isByteWritten(addr) ?? false,
     word,
     // symbols self-taps the adapter version — no separate tap needed here.
     symbol: activeAdapter.value.symbols?.nameAt(addr) ?? null,
@@ -417,8 +416,6 @@ if (import.meta.env.DEV) {
     isRunning: () => running.value,
     isActive: () => !jsspimAdapter.state.halted,
     snapshot() {
-      // eslint-disable-next-line ts/no-unused-expressions
-      jsspimAdapter.version.value
       const hex = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}`
       const regLens = jsspimAdapter.registers!
       const registers: Record<string, string> = {}
@@ -426,9 +423,12 @@ if (import.meta.env.DEV) {
         registers[name] = hex(regLens.read(name))
       // Non-zero bytes in the pre-declared .data window (0x10010000 +4KB):
       // captures every user-visible store while ignoring argv/env scatter.
+      // memory.readByte self-taps the adapter version — no separate tap
+      // needed here.
       const data: Record<string, string> = {}
+      const memory = jsspimAdapter.memory
       for (let a = 0x10010000; a < 0x10010000 + 4096; a++) {
-        const b = jsspimAdapter.query.readByte(a)
+        const b = memory?.readByte(a)
         if (b)
           data[`0x${a.toString(16)}`] = b.toString(16).padStart(2, '0')
       }

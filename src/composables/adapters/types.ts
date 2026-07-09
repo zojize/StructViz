@@ -116,8 +116,14 @@ export interface MemoryLens {
   readonly currentEndianness: 'le' | 'be'
 }
 
-/** Register pane. `info` is authoritative (names derive from `info[].name`). */
+/** Register pane. */
 export interface RegisterLens {
+  /**
+   * Authoritative register list (display names derive from `info[].name`).
+   * Non-empty by contract — an adapter with a register file must describe
+   * it; the register pane renders sections directly from this and has no
+   * empty-state.
+   */
   readonly info: readonly RegisterInfo[]
   read: (name: string) => number
 }
@@ -133,17 +139,6 @@ export interface SymbolsLens {
   /** Nearest symbol at/below `address` with its offset, e.g. { name: 'arr', offset: 4 }. */
   nameAt: (address: number) => { name: string, offset: number } | null
   addrOf: (name: string) => number | null
-}
-
-/**
- * TRANSITIONAL byte-read surface. The v1 typed-value reads were absorbed by
- *  the values lens and deleted in Task 4; only the raw byte reads remain,
- *  mirroring the memory lens for the handful of number-view consumers (byte
- *  cells, raw-byte detail, the MIPS snapshot hook) not yet on `memory.*`.
- */
-export interface AdapterQuery {
-  readByte: (address: number) => number | null
-  isByteWritten: (address: number) => boolean
 }
 
 interface BaseEvent {
@@ -223,9 +218,6 @@ export interface AdapterHandle {
   readonly symbols: SymbolsLens | null
   /** DS view, FieldTable, pointer arrows. null = capability absent (jsspim). */
   readonly values: ValuesLens | null
-
-  // ---- transitional (dissolved into the values lens in Task 4) ----
-  readonly query: AdapterQuery
 
   init: () => void
   step: () => StepResult

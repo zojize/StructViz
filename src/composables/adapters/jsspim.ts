@@ -338,9 +338,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     },
   }
 
-  // Shared read implementations. The transitional `query` exposes byte reads
-  // untapped (its consumers add their own version tap); the capability lenses
-  // wrap the same logic with a self-tap per the reactivity rule (design §2.2).
+  // Shared read implementations, wrapped by the capability lenses below with
+  // a self-tap per the reactivity rule (design §2.2).
   function readByteImpl(addr: number): number | null {
     // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
     // from 0x80000000. Read from the cached int32 views (refreshed once
@@ -838,10 +837,6 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
     // No typed memory model — the DS view, FieldTable, and pointer arrows
     // stay dark for MIPS (design §3.1: jsspim opts out of the values lens).
     values: null,
-    query: {
-      readByte: readByteImpl,
-      isByteWritten: isByteWrittenImpl,
-    },
     init,
     step,
     reset,
