@@ -828,6 +828,12 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle {
         return disasmList.slice(startIdx, endIdx).map(e => ({ address: e.pc, text: e.text }))
       },
     },
+    // No symbol table crosses the wasm boundary: JsSpimModule (the
+    // Emscripten surface this adapter wraps, declared above) exposes
+    // registers/memory/disassembly but nothing like SPIM's internal label
+    // table, so there's no source to build nameAt/addrOf from. MIPS symbols
+    // ship once that vendor work exposes SPIM's symbol table (design §1
+    // non-goals, §3.1).
     symbols: null,
     // No typed memory model — the DS view, FieldTable, and pointer arrows
     // stay dark for MIPS (design §3.1: jsspim opts out of the values lens).

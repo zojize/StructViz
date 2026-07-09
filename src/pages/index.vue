@@ -249,7 +249,14 @@ const selectedRawByte = computed(() => {
     if (ok)
       word = { base, hex: `0x${(v >>> 0).toString(16).padStart(8, '0')}`, int: v | 0 }
   }
-  return { address: addr, byte: q.readByte(addr) ?? 0, isWritten: q.isByteWritten(addr), word }
+  return {
+    address: addr,
+    byte: q.readByte(addr) ?? 0,
+    isWritten: q.isByteWritten(addr),
+    word,
+    // symbols self-taps the adapter version — no separate tap needed here.
+    symbol: activeAdapter.value.symbols?.nameAt(addr) ?? null,
+  }
 })
 /** Root value node for the selected address (its enclosing allocation), or
  *  null when nothing live owns it / the language has no values lens (MIPS).

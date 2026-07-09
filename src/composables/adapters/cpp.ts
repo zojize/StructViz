@@ -30,8 +30,10 @@ const CPP_REGIONS: readonly MemoryRegionView[] = Object.freeze([
  * passes it in; the adapter wraps it (does not own its lifecycle).
  *
  * Capability lenses: `memory` (switchable endianness, byte view). No
- * `registers`/`disassembly` (cpp isn't a register machine); `values`/
- * `symbols` land in Tasks 3/5. Emits step + halt + error events.
+ * `registers`/`disassembly` (cpp isn't a register machine); `values`
+ * (Task 3) and `symbols` (Task 5, narrows `values.roots()` rather than
+ * re-walking envStack/globalEnv) round out the object/name views. Emits
+ * step + halt + error events.
  */
 export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): AdapterHandle {
   const ctx = cpp.context
@@ -103,6 +105,44 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
         return true
     }
     return false
+  }
+
+  /**
+   * Values lens — constructed once and shared by both the `values` return
+   *  field and the symbols lens below (which narrows its `roots()` output
+   *  instead of re-deriving allocation/size lookups from envStack itself).
+   */
+  const valuesLens = cppValuesLens(cpp, version)
+
+  /**
+   * Symbols lens (design §2.1) — built over `values.roots()` rather than
+   *  re-walking envStack/globalEnv + findAllocation directly. roots() already
+   *  does that exact walk (dead-allocation exclusion, sub-cell exclusion,
+   *  innermost-first ordering, address + size resolution) to build ValueNode
+   *  trees; reusing it avoids duplicating that layout math a second time.
+   *  Two adjustments narrow roots() down to "in scope for naming":
+   *   - 'caller' frame roots (dimmed, still shown in the DS view) are
+   *     excluded — naming a caller's variable is exactly what 'in-scope'
+   *     rules out here, even though the allocation itself is still live.
+   *   - heap roots are excluded too, but for free: they're anonymous
+   *     (varName null), so the varName filter drops them without a
+   *     separate scope check.
+   */
+  function inScopeSymbolRoots() {
+    return valuesLens.roots().filter(r => r.scope !== 'caller' && r.varName != null)
+  }
+
+  function nameAtImpl(address: number): { name: string, offset: number } | null {
+    for (const root of inScopeSymbolRoots()) {
+      const base = root.loc.address
+      if (base != null && address >= base && address < base + root.size)
+        return { name: root.varName!, offset: address - base }
+    }
+    return null
+  }
+
+  function addrOfImpl(name: string): number | null {
+    return inScopeSymbolRoots().find(r => r.varName === name)?.loc.address ?? null
   }
 
   const state: AdapterState = {
@@ -223,8 +263,17 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     },
     registers: null,
     disassembly: null,
-    symbols: null,
-    values: cppValuesLens(cpp, version),
+    symbols: {
+      nameAt(address) {
+        void version.value
+        return nameAtImpl(address)
+      },
+      addrOf(name) {
+        void version.value
+        return addrOfImpl(name)
+      },
+    },
+    values: valuesLens,
     query: {
       readByte: readByteImpl,
       isByteWritten: isByteWrittenImpl,

@@ -27,6 +27,10 @@ defineProps<{
     /** Containing 4-byte word (register machines only); null when any byte
      *  in the word is unreadable or the active adapter has no registers. */
     word: { base: number, hex: string, int: number } | null
+    /** Nearest in-scope symbol owning this address (cpp only, from the
+     *  symbols lens); null when none — MIPS, a heap byte, or a byte outside
+     *  any declared variable. */
+    symbol: { name: string, offset: number } | null
   } | null
   changedAddresses: ReadonlySet<number>
 }>()
@@ -35,6 +39,11 @@ const emit = defineEmits<{
   navigate: [address: number]
   close: []
 }>()
+
+/** "arr" at offset 0, "arr+4" otherwise. */
+function formatSymbol(symbol: { name: string, offset: number }): string {
+  return symbol.offset === 0 ? symbol.name : `${symbol.name}+${symbol.offset}`
+}
 </script>
 
 <template>
@@ -69,6 +78,14 @@ const emit = defineEmits<{
         <dd class="text-orange-600 font-semibold dark:text-orange-300">
           0x{{ selectedRawByte.address.toString(16).padStart(4, '0') }}
         </dd>
+        <template v-if="selectedRawByte.symbol">
+          <dt class="text-gray-500 dark:text-gray-400">
+            symbol
+          </dt>
+          <dd class="text-gray-700 dark:text-gray-300">
+            {{ formatSymbol(selectedRawByte.symbol) }}
+          </dd>
+        </template>
         <dt class="text-gray-500 dark:text-gray-400">
           raw byte
         </dt>

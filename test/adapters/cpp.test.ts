@@ -26,13 +26,15 @@ describe('cppAdapter', () => {
     const adapter = useCppAdapter(cpp)
     expect(adapter.id).toBe('cpp')
     expect(adapter.contractVersion).toBe(2)
-    // cpp exposes a byte memory lens with switchable endianness; no register
-    // file, no disassembly, and (until Tasks 3/5) no values/symbols.
+    // cpp exposes a byte memory lens with switchable endianness, a values
+    // lens (Task 3), and a symbols lens (Task 5); no register file, no
+    // disassembly (cpp isn't a register machine).
     expect(adapter.memory).not.toBeNull()
     expect(adapter.memory!.endianness).toBe('switchable')
     expect(adapter.registers).toBeNull()
     expect(adapter.disassembly).toBeNull()
-    expect(adapter.symbols).toBeNull()
+    expect(adapter.values).not.toBeNull()
+    expect(adapter.symbols).not.toBeNull()
   })
 
   it('starts halted before init', () => {
