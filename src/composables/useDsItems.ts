@@ -1,9 +1,9 @@
-import type { CppType, InterpreterContext } from '~/composables/interpreter/types'
+import type { CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatType } from '~/composables/interpreter/helpers'
 import { layoutToType } from '~/composables/interpreter/layout'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 
 export interface DataItem {
   address: number
@@ -40,7 +40,10 @@ function classifyType(type: CppType): DataItem['kind'] {
  *  out — only top-level allocations get their own card.
  */
 export function useDsItems() {
-  const context: Readonly<InterpreterContext> = useInterpreterContext()
+  // useCppInternals is the transitional escape hatch for cpp-specific state
+  // (envStack, callStack, memory.space) that isn't part of the adapter
+  // contract yet. Null only when the active language has no cpp interpreter.
+  const internals = useCppInternals()
   const adapter = useActiveAdapter()
 
   /**
@@ -51,7 +54,9 @@ export function useDsItems() {
     const sub = new Set<number>()
     // eslint-disable-next-line ts/no-unused-expressions
     adapter.value.version.value
-    for (const alloc of context.memory.space.allocations.values()) {
+    if (!internals)
+      return sub
+    for (const alloc of internals.context.memory.space.allocations.values()) {
       if (alloc.dead)
         continue
       if (alloc.layout.kind === 'struct' || alloc.layout.kind === 'array') {
@@ -63,6 +68,9 @@ export function useDsItems() {
   })
 
   const standaloneItems = computed((): DataItem[] => {
+    if (!internals)
+      return []
+
     const items: DataItem[] = []
     const subCells = subCellAddresses.value
     const seen = new Set<number>()
@@ -84,14 +92,14 @@ export function useDsItems() {
       })
     }
 
-    for (let i = context.envStack.length - 1; i >= 0; i--) {
-      const env = context.envStack[i]
+    for (let i = internals.context.envStack.length - 1; i >= 0; i--) {
+      const env = internals.context.envStack[i]
       for (const [name, entry] of Object.entries(env))
         addItem(name, entry.address, entry.type, false, name)
     }
 
-    for (let ci = context.callStack.length - 1; ci >= 0; ci--) {
-      const savedEnvs = context.callStack[ci].env
+    for (let ci = internals.context.callStack.length - 1; ci >= 0; ci--) {
+      const savedEnvs = internals.context.callStack[ci].env
       for (let i = savedEnvs.length - 1; i >= 0; i--) {
         const env = savedEnvs[i]
         for (const [name, entry] of Object.entries(env))
@@ -101,7 +109,7 @@ export function useDsItems() {
 
     // eslint-disable-next-line ts/no-unused-expressions
     adapter.value.version.value
-    for (const alloc of context.memory.space.allocations.values()) {
+    for (const alloc of internals.context.memory.space.allocations.values()) {
       if (alloc.dead || alloc.region !== 'heap')
         continue
       const type = layoutToType(alloc)

@@ -19,13 +19,13 @@ import MobileLayout from '~/components/MobileLayout.vue'
 import MonacoEditor from '~/components/MonacoEditor.vue'
 import Terminal from '~/components/Terminal.vue'
 import { useCppAdapter } from '~/composables/adapters/cpp'
+import { provideCppInternals } from '~/composables/adapters/cppInternals'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
 import { layoutToType } from '~/composables/interpreter/layout'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
-import { provideInterpreterContext } from '~/composables/useInterpreterContext'
 import { snapshotSpace, useMemoryDiff } from '~/composables/useMemoryDiff'
 import { usePointerGraph } from '~/composables/usePointerGraph'
 import { useStatementAddresses } from '~/composables/useStatementAddresses'
@@ -129,7 +129,7 @@ function setEndianness(e: 'le' | 'be') {
     cppSetEndianness(e)
 }
 
-provideInterpreterContext(context, setEndianness)
+provideCppInternals({ context, setEndianness })
 
 // Adapter registry — runs in parallel with the legacy context provide
 // during migration. Components migrate to useActiveAdapter() one by one;

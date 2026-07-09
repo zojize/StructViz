@@ -2,10 +2,10 @@
 import type { CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatType } from '~/composables/interpreter/helpers'
 import { fieldNodeToType } from '~/composables/interpreter/layout'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 
 const props = defineProps<{
   /** Base address of the memory location to render */
@@ -26,9 +26,9 @@ const emit = defineEmits<{
   hoverNode: [address: number | null]
 }>()
 
-// useInterpreterContext is kept for cpp-specific structLayouts (no v1
-// contract equivalent). Memory reads route through the adapter.
-const context = useInterpreterContext()
+// useCppInternals is kept for cpp-specific structLayouts (no adapter lens
+// equivalent yet). Memory reads route through the adapter.
+const internals = useCppInternals()
 const adapter = useActiveAdapter()
 
 // ---- Computed data ----
@@ -84,7 +84,7 @@ const structFields = computed((): FieldEntry[] => {
     return []
   // eslint-disable-next-line ts/no-unused-expressions
   adapter.value.version.value // reactive dependency — re-evaluate each step
-  const layout = context.structLayouts[structName.value]
+  const layout = internals?.context.structLayouts[structName.value]
   if (!layout || layout.kind !== 'struct')
     return []
   const entries: FieldEntry[] = []
@@ -96,7 +96,7 @@ const structFields = computed((): FieldEntry[] => {
       const subscript = `${prefix}[${i}]`
       // Nested array: recurse
       if (typeof elemType === 'object' && elemType.type === 'array') {
-        const innerLayout = layout.kind === 'struct' ? null : null // placeholder — use field node
+        const innerLayout = layout?.kind === 'struct' ? null : null // placeholder — use field node
         void innerLayout
         // For nested arrays, recurse using the element type
         const innerStride = Math.floor(stride / elemType.size) || 1

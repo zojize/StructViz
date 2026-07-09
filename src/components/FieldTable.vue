@@ -3,11 +3,11 @@ import type { CppType } from '~/composables/interpreter/types'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType } from '~/composables/interpreter/helpers'
 import { fieldNodeToType } from '~/composables/interpreter/layout'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import { useMemoryDecoder } from '~/composables/useMemoryDecoder'
 
 const props = defineProps<{
@@ -30,13 +30,16 @@ const emit = defineEmits<{
   navigate: [address: number]
 }>()
 
-// useInterpreterContext is kept for cpp-specific structLayouts and the
-// memory.space allocation iteration (no v1 contract equivalents).
-// Memory reads route through the adapter.
-const context = useInterpreterContext()
+// useCppInternals is kept for cpp-specific structLayouts and the
+// memory.space allocation iteration (no adapter lens equivalents yet).
+// Memory reads route through the adapter. FieldTable only renders once
+// DetailPanel resolved a live allocation (v-if="selectedAlloc && selectedType"),
+// which the jsspim adapter's findAllocation() always reports null — so
+// internals is guaranteed present on this path.
+const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
-const { decode } = useMemoryDecoder(() => context.memory)
+const { decode } = useMemoryDecoder(() => internals!.context.memory)
 
 const alloc = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
@@ -78,9 +81,11 @@ interface RefEntry {
 const referencedBy = computed((): RefEntry[] => {
   // eslint-disable-next-line ts/no-unused-expressions
   adapter.value.version.value // reactive dependency
+  if (!internals)
+    return []
   const targetAddr = props.address
   const refs: RefEntry[] = []
-  for (const a of context.memory.space.allocations.values()) {
+  for (const a of internals.context.memory.space.allocations.values()) {
     if (a.dead)
       continue
     if (a.layout.kind !== 'scalar')
@@ -105,7 +110,7 @@ const fields = computed((): FieldRow[] => {
     return []
   // eslint-disable-next-line ts/no-unused-expressions
   adapter.value.version.value // reactive dependency
-  const layout = context.structLayouts[structName.value]
+  const layout = internals?.context.structLayouts[structName.value]
   if (!layout || layout.kind !== 'struct')
     return []
   const rows: FieldRow[] = []

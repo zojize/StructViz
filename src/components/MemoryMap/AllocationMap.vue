@@ -6,12 +6,12 @@ import { computed, useTemplateRef, watch } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, formatType, isPointerValue } from '~/composables/interpreter/helpers'
 import { fieldNodeToType, layoutToType } from '~/composables/interpreter/layout'
 import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 
 const props = defineProps<{
   changedAddresses: ReadonlySet<number>
@@ -27,11 +27,12 @@ const emit = defineEmits<{
   selectCell: [address: number]
 }>()
 
-// AllocationMap retains the legacy useInterpreterContext for cpp-specific
-// envStack / callStack / globalEnv / structLayouts, none of which exist on
-// the v1 contract. Typed memory reads route through the adapter.
+// AllocationMap retains the transitional cppInternals escape hatch for
+// cpp-specific envStack / callStack / globalEnv / structLayouts, none of
+// which exist on the adapter contract yet. Typed memory reads route
+// through the adapter.
 const adapter = useActiveAdapter()
-const context = useInterpreterContext()
+const internals = useCppInternals()
 const hover = useHoverHighlight()
 
 // ---- Synthetic cell type (mirrors the shim in MemoryCell.vue) ----
@@ -85,7 +86,7 @@ function getFieldValues(address: number, alloc: Allocation): Map<string, { type:
   if (alloc.layout.kind !== 'struct')
     return undefined
   const structName = alloc.layout.structName
-  const layout = context.structLayouts[structName]
+  const layout = internals?.context.structLayouts[structName]
   if (!layout || layout.kind !== 'struct')
     return undefined
   const map = new Map<string, { type: CppType, value: CppValue, address: number }>()
@@ -224,11 +225,13 @@ const stackEntries = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
   adapter.value.version.value // reactive dependency
   const entries: StackEntry[] = []
-  const envLen = context.envStack.length
+  if (!internals)
+    return entries
+  const envLen = internals.context.envStack.length
 
   // All envStack entries are in the current function — never dim them
   for (let i = envLen - 1; i >= 0; i--) {
-    const env = context.envStack[i]
+    const env = internals.context.envStack[i]
     for (const [name, entry] of Object.entries(env)) {
       const alloc = adapter.value.query.findAllocation(entry.address)
       if (!alloc || alloc.dead)
@@ -245,8 +248,8 @@ const stackEntries = computed(() => {
     }
   }
 
-  for (let ci = context.callStack.length - 1; ci >= 0; ci--) {
-    const savedEnvs = context.callStack[ci].env
+  for (let ci = internals.context.callStack.length - 1; ci >= 0; ci--) {
+    const savedEnvs = internals.context.callStack[ci].env
     for (let i = savedEnvs.length - 1; i >= 0; i--) {
       const env = savedEnvs[i]
       for (const [name, entry] of Object.entries(env)) {
@@ -266,7 +269,7 @@ const stackEntries = computed(() => {
     }
   }
 
-  for (const [name, entry] of Object.entries(context.globalEnv)) {
+  for (const [name, entry] of Object.entries(internals.context.globalEnv)) {
     const alloc = adapter.value.query.findAllocation(entry.address)
     if (!alloc || alloc.dead)
       continue
@@ -295,10 +298,12 @@ const heapEntries = computed(() => {
   // eslint-disable-next-line ts/no-unused-expressions
   adapter.value.version.value // reactive dependency
   const entries: HeapEntry[] = []
+  if (!internals)
+    return entries
   const subAllocationBases = new Set<number>()
 
   // First pass: collect all sub-allocation base addresses (struct fields and array elements)
-  for (const alloc of context.memory.space.allocations.values()) {
+  for (const alloc of internals.context.memory.space.allocations.values()) {
     if (alloc.dead || alloc.region !== 'heap')
       continue
     const l = alloc.layout
@@ -314,7 +319,7 @@ const heapEntries = computed(() => {
   }
 
   // Second pass: add all top-level heap allocations
-  for (const alloc of context.memory.space.allocations.values()) {
+  for (const alloc of internals.context.memory.space.allocations.values()) {
     if (alloc.dead || alloc.region !== 'heap')
       continue
     if (subAllocationBases.has(alloc.base))

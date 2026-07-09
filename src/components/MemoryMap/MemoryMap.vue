@@ -2,10 +2,10 @@
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext, useSetEndianness } from '~/composables/useInterpreterContext'
 import AllocationMap from './AllocationMap.vue'
 import ArrowOverlay from './ArrowOverlay.vue'
 import ByteMap from './ByteMap.vue'
@@ -75,16 +75,19 @@ watch(
 // KeepAlive-cached views that may still have DOM attached elsewhere.
 const viewHost = useTemplateRef<HTMLElement>('view-host')
 
-// useInterpreterContext is kept for context.endianness and useSetEndianness;
+// useCppInternals is kept for context.endianness and setEndianness;
 // adapter.version replaces the memoryVersion reactive tap. Endianness is a
-// byte-backend concern and stays on the legacy injection.
-const context = useInterpreterContext()
-const setEndianness = useSetEndianness()
+// byte-backend concern and stays on the transitional escape hatch.
+const internals = useCppInternals()
 const adapter = useActiveAdapter()
 // Toggling triggers a live byte-swap of every scalar in the arena, keeping
-// stored values semantically consistent across the switch.
+// stored values semantically consistent across the switch. Guarded (not
+// asserted) even though the LE/BE button only renders for cpp (!forceByteView)
+// — internals is the nullable transitional seam.
 function toggleEndianness() {
-  setEndianness(context.endianness === 'le' ? 'be' : 'le')
+  if (!internals)
+    return
+  internals.setEndianness(internals.context.endianness === 'le' ? 'be' : 'le')
 }
 
 /** Enumerate arrows for every live pointer in the address space. Used by
@@ -189,10 +192,10 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         v-if="mode === 'byte' && !forceByteView"
         type="button"
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono hover:bg-gray-500/12"
-        :title="`Switch to ${context.endianness === 'le' ? 'big' : 'little'}-endian (live byte-swaps every scalar)`"
+        :title="`Switch to ${internals?.context.endianness === 'le' ? 'big' : 'little'}-endian (live byte-swaps every scalar)`"
         @click="toggleEndianness"
       >
-        {{ context.endianness === 'le' ? 'LE' : 'BE' }}
+        {{ internals?.context.endianness === 'le' ? 'LE' : 'BE' }}
       </button>
       <!-- MIPS (forceByteView): non-interactive chip with the same visual
            footprint as the real toggle above, so the toolbar doesn't jump

@@ -4,11 +4,11 @@ import type { DataItem } from '~/composables/useDsItems'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
+import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
 import { formatAddr, resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useDsItems } from '~/composables/useDsItems'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
-import { useInterpreterContext } from '~/composables/useInterpreterContext'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { usePlacementEngine } from '~/composables/usePlacementEngine'
 import { usePointerGraph } from '~/composables/usePointerGraph'
@@ -29,13 +29,15 @@ const emit = defineEmits<{
  *  nudges don't thrash the pointer back and forth. */
 const RELOCATION_HYSTERESIS = 40
 
-// useInterpreterContext is kept for cpp-specific state (envStack,
-// structLayouts, currentNode) that isn't part of v1 of the adapter
-// contract. memoryVersion + findAllocation route through the adapter.
-const context = useInterpreterContext()
+// useCppInternals is the transitional escape hatch for cpp-specific state
+// (envStack, structLayouts, currentNode) that isn't part of the adapter
+// contract yet. memoryVersion + findAllocation route through the adapter.
+// DataStructureView only mounts for cpp (index.vue renders DisassemblyView
+// for MIPS instead), so internals is always present here.
+const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
-const pointerGraph = usePointerGraph(context)
+const pointerGraph = usePointerGraph(internals!.context)
 
 const { standaloneItems } = useDsItems()
 
@@ -147,7 +149,7 @@ const treePlacement = useTreePlacement({
   placement,
   pointerGraph,
   addressToKey,
-  structMeta: context.structMeta,
+  structMeta: internals?.context.structMeta,
 })
 
 /** Resolve a pointer item's target allocation base, or null if the pointer
@@ -348,7 +350,7 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
 
   function targetAnchor(toAddr: number): ArrowAnchor | undefined {
     const node = graph.nodes.get(toAddr)
-    return node ? context.structMeta[node.structName]?.arrowAnchor : undefined
+    return node ? internals?.context.structMeta[node.structName]?.arrowAnchor : undefined
   }
 
   interface EdgeIn { fromAddress: number, toAddress: number, fromFieldAddress: number, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
