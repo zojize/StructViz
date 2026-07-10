@@ -5,6 +5,11 @@ import { useTemplateRef } from 'vue'
 defineProps<{
   terminalVisible: boolean
   showDetail: boolean
+  /** Whether the active producer has a byte view. When false (the JS
+   *  object-graph producer), the memory-map pane isn't mounted at all — the DS
+   *  view takes the full column and the zero-region ByteMap (source of a
+   *  Splitpanes "could not resize" warning) never renders. */
+  hasMemory: boolean
 }>()
 
 const editorSlot = useTemplateRef<HTMLDivElement>('editor-slot')
@@ -28,15 +33,17 @@ defineExpose({ editorSlot })
       <slot name="error-toast" />
     </Pane>
 
-    <!-- Right: Visualization -->
+    <!-- Right: Visualization. The memory-map pane only mounts for byte
+         producers; addressless producers (JS) give the DS view the full
+         column. -->
     <Pane :size="50" :min-size="20" class="h-full" data-testid="viz-panel">
       <Splitpanes horizontal class="h-full">
-        <Pane :size="50" :min-size="15">
+        <Pane v-if="hasMemory" :size="50" :min-size="15">
           <div class="h-full overflow-hidden panel-border">
             <slot name="memory-map" />
           </div>
         </Pane>
-        <Pane :size="50" :min-size="15">
+        <Pane :size="hasMemory ? 50 : 100" :min-size="15">
           <Splitpanes class="h-full">
             <Pane :min-size="30">
               <div class="h-full overflow-hidden panel-border">

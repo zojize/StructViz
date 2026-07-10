@@ -109,6 +109,17 @@ function targetOf(n: ValueNode): Loc {
   return n.pointer?.target ?? byteLoc(NULL_ADDRESS)
 }
 
+/** Value-text color by scalar kind — string reads as a literal (teal),
+ *  undefined as absence (muted italic); other scalars keep the number color.
+ *  Mirrors DSValue.primitiveClass for the rows FieldTable renders inline. */
+function valueClass(n: ValueNode): string {
+  if (n.kind === 'undefined')
+    return 'text-gray-400 italic dark:text-gray-500'
+  if (n.kind === 'string')
+    return 'text-teal-600 font-bold dark:text-teal-300'
+  return 'text-orange-600 font-bold dark:text-orange-300'
+}
+
 /** Referenced-by chip hover: light up the referring pointer's field row and
  *  its owning card across the views. */
 function onRefHover(loc: Loc | null) {
@@ -241,14 +252,14 @@ function onRefHover(loc: Loc | null) {
               :loc="targetOf(field.node)"
               @navigate="onNavigate"
             />
-            <span v-else class="text-orange-600 font-bold dark:text-orange-300">{{ field.node.display }}</span>
+            <span v-else :class="valueClass(field.node)">{{ field.node.display }}</span>
           </div>
         </div>
       </template>
     </div>
     <div v-else class="rounded bg-gray-100 px-3 py-2 text-xs font-mono dark:bg-gray-800">
       <span class="text-[10px] text-gray-600">{{ node.typeLabel }}</span>
-      <span class="ml-2 text-orange-600 font-bold dark:text-orange-300">{{ node.display }}</span>
+      <span class="ml-2" :class="valueClass(node)">{{ node.display }}</span>
     </div>
 
     <!-- Referenced by -->

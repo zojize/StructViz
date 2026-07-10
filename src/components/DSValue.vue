@@ -35,6 +35,18 @@ const isPointer = computed(() => props.node.kind === 'pointer')
 const isArray = computed(() => props.node.kind === 'array')
 const isStruct = computed(() => props.node.kind === 'struct')
 
+/** Value-text color by scalar kind (object-language producers add string /
+ *  undefined; cpp scalars stay orange). String reads as a literal (teal),
+ *  undefined as absence (muted italic); everything else keeps the number
+ *  color. Kept in sync with FieldTable's inline scalar rows. */
+const primitiveClass = computed(() => {
+  if (props.node.kind === 'undefined')
+    return 'text-gray-400 italic dark:text-gray-500'
+  if (props.node.kind === 'string')
+    return 'text-teal-600 font-semibold dark:text-teal-300'
+  return 'text-orange-600 font-semibold dark:text-orange-300'
+})
+
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */
 const pointerTarget = computed(() => props.node.pointer?.target ?? byteLoc(NULL_ADDRESS))
 
@@ -61,7 +73,7 @@ function isRhs(n: ValueNode): boolean {
 
 <template>
   <!-- Primitive value -->
-  <span v-if="isPrimitive" class="text-orange-600 font-semibold dark:text-orange-300">
+  <span v-if="isPrimitive" :class="primitiveClass">
     {{ node.display }}
   </span>
 

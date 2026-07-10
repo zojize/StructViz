@@ -2,7 +2,6 @@ import type { ShallowRef } from 'vue'
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { AdapterHandle } from '~/composables/adapters/types'
 import type { Loc } from '~/composables/adapters/values'
-import type { InterpreterContext } from '~/composables/interpreter/types'
 import type { HoverHighlight } from '~/composables/useHoverHighlight'
 import { watch } from 'vue'
 
@@ -23,17 +22,20 @@ interface EditorLike {
  * roots have `varName: null`, and an unowned/dead location yields no node —
  * both clear the highlight. MIPS (no values lens) always clears.
  *
- * `context` survives ONLY to supply `currentNode` as the AST scope for
- * highlightVariable (the values lens carries no syntax node). Its burn-down
- * owner is a future editor/scope lens.
+ * `scopeNode()` supplies the current-language AST node used as the def-use
+ * scope for highlightVariable (the values lens carries no syntax node). cpp
+ * passes its interpreter `currentNode`; JS passes the node reconstructed from
+ * its parse tree at the paused location — WITHOUT it, JS fell back to a regex
+ * that matched a variable name INSIDE string literals. Its burn-down owner is
+ * a future editor/scope lens.
  */
 export function useEditorHighlightBridge(opts: {
   hover: HoverHighlight
-  context: Readonly<InterpreterContext>
+  scopeNode: () => SyntaxNode | undefined
   adapter: Readonly<ShallowRef<AdapterHandle>>
   editorRef: Readonly<ShallowRef<EditorLike | null>>
 }): void {
-  const { hover, context, adapter, editorRef } = opts
+  const { hover, scopeNode, adapter, editorRef } = opts
 
   // Deliberately NOT symbols.nameAt (despite the design doc's original §5
   // table): nameAt structurally excludes caller frames, so hovering a dimmed
@@ -49,6 +51,6 @@ export function useEditorHighlightBridge(opts: {
       editorRef.value?.highlightVariable(null)
       return
     }
-    editorRef.value?.highlightVariable(nameFor(loc), context.currentNode)
+    editorRef.value?.highlightVariable(nameFor(loc), scopeNode())
   })
 }

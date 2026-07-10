@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
 import type { AdapterHandle } from '~/composables/adapters/types'
 import type { Loc } from '~/composables/adapters/values'
@@ -209,6 +210,12 @@ watch(language, (lang) => {
 })
 provideAdapterRegistry(activeAdapter)
 
+/** Whether the active producer has a byte view (memory lens). The JS
+ *  object-graph producer has none, so the layouts don't mount the memory-map
+ *  pane for it — the DS view takes the full column, and the zero-region ByteMap
+ *  (which triggered a Splitpanes "could not resize" warning) never mounts. */
+const hasMemory = computed(() => activeAdapter.value.memory !== null)
+
 /** True when the active language has live execution (not halted / pre-init).
  *  SPIM and the JS stub have no underlying composable, so we read adapter
  *  state directly; cpp falls through to the interpreter's isActive ref. */
@@ -260,8 +267,9 @@ const changedAddresses = computed<ReadonlySet<number>>(() => {
     // null), so there are no byte addresses to flash. Field-level change
     // highlights would ride the adapter's write events, but no view consumes
     // field writes yet (useStepHighlights covers register/byte only) — so the
-    // honest changed-set for JS is empty.
-    return new Set<number>()
+    // honest changed-set for JS is empty. `readonly()` mirrors the cpp branch
+    // below (both hand back an immutable set; the MIPS branch's is already so).
+    return readonly(new Set<number>())
   }
   const set = new Set<number>()
   for (const { start, end } of memoryDiff.value.changedRanges) {
@@ -367,10 +375,32 @@ const selectedNode = computed(() => {
 // round-tripping hover state through props/emits.
 const hover = provideHoverHighlight()
 
+// The JS tree-sitter node at the paused location — reconstructed from the
+// reactive parse tree + the adapter's current line/col, NOT leaked from the
+// interpreter. Supplies the editor bridge (and error highlight) an AST scope so
+// the JS variable highlight uses def-use analysis (which structurally excludes
+// string literals) instead of the whole-model regex that matched a variable
+// name INSIDE `"…"` strings.
+const jsScopeNode = computed<SyntaxNode | undefined>(() => {
+  if (language.value !== 'javascript')
+    return undefined
+  const loc = activeAdapter.value.state.currentLocation
+  const t = jsTree.value
+  if (!loc || !t)
+    return undefined
+  return t.rootNode.descendantForPosition({ row: loc.line - 1, column: (loc.column ?? 1) - 1 }) ?? undefined
+})
+
 // Editor variable-highlighting derives from the hover store: any view that
 // sets hover.loc lights up the owning in-scope variable in the code.
-// Replaces the old per-view name-string emit chain.
-useEditorHighlightBridge({ hover, context, adapter: activeAdapter, editorRef })
+// Replaces the old per-view name-string emit chain. The scope node is the
+// active language's paused AST node (cpp interpreter node; JS reconstructed).
+useEditorHighlightBridge({
+  hover,
+  scopeNode: () => language.value === 'javascript' ? jsScopeNode.value : context.currentNode,
+  adapter: activeAdapter,
+  editorRef,
+})
 
 const executionError = shallowRef<{ message: string, line?: number } | null>(null)
 
@@ -381,6 +411,24 @@ watch(() => context.currentNode, (node) => {
     return
   editorRef.value?.highlightCurrentNode(node)
 })
+
+// JS current-line highlight. The object-graph producer has no foreign code
+// (unlike SPIM's trap handler) and no cpp syntax node in this scope, so drive a
+// whole-line highlight off the adapter's currentLocation — the same
+// highlightCurrentLine path MIPS uses. Skipped once halted so a runtime error's
+// red editor highlight isn't overwritten (and the final line rests like cpp's).
+watch(
+  () => language.value === 'javascript'
+    ? [activeAdapter.value.state.currentLocation?.line, activeAdapter.value.version.value] as const
+    : undefined,
+  (val) => {
+    if (!val || language.value !== 'javascript')
+      return
+    const [line] = val
+    if (line != null && !activeAdapter.value.state.halted)
+      editorRef.value?.highlightCurrentLine(line)
+  },
+)
 
 // JsSpim line highlight — and foreign-code zone widget when execution
 // leaves user code (kernel exception handler, startup trap handler).
@@ -449,6 +497,25 @@ function escapeHtml(s: string): string {
 const speedMs = useLocalStorage('sim-speed', 200)
 const { resume, pause, isActive: running } = useIntervalFn(handleStep, speedMs, { immediate: false, immediateCallback: true })
 watch(running, r => editorRef.value?.setReadOnly(r))
+
+// Runtime/parse errors → ErrorToast, not terminal-only. Every producer
+// (cpp/jsspim/js) catches internally and reports on `state.error` rather than
+// throwing to runStep, so drive the toast + editor red-highlight off the
+// adapter's error channel. Fires when an error appears; handleStep/handleRun/
+// handleReset/the language switch clear `executionError` before the next action,
+// and init() clears `state.error`, so a fresh error re-triggers the watch.
+watch(() => activeAdapter.value.state.error, (err) => {
+  if (!err)
+    return
+  executionError.value = { message: err.message, line: err.at?.line }
+  // Editor red-highlight at the paused node (cpp interpreter node / JS
+  // reconstructed node). MIPS drives its own line/zone highlight and has no
+  // node here, so it draws no squiggle — the toast still shows.
+  const node = language.value === 'javascript' ? jsScopeNode.value : context.currentNode
+  if (node)
+    editorRef.value?.highlightError(node, err.message)
+  pause()
+})
 
 // ---- E2E snapshot hook (dev only — runtime-gated) ----
 // Exposes the canonical "what do the three views show" state for Playwright
@@ -904,6 +971,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       v-if="isMobile"
       ref="mobile-layout"
       v-model:mobile-tab="mobileTab"
+      :has-memory="hasMemory"
       :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
       <template #error-toast>
@@ -946,6 +1014,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       ref="desktop-layout"
       :class="isMobile && 'hidden!'"
       :terminal-visible="terminalVisible"
+      :has-memory="hasMemory"
       :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
       <template #terminal>

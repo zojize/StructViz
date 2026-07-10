@@ -605,6 +605,10 @@ const kindColors: Partial<Record<ValueNode['kind'], string>> = {
   float: 'border-amber-400 dark:border-amber-500',
   char: 'border-purple-400 dark:border-purple-500',
   bool: 'border-rose-400 dark:border-rose-500',
+  // string / undefined are object-language (JS) scalar kinds — a bare
+  // `let s = "hi"` / `let u = undefined` root card was previously untinted.
+  string: 'border-teal-400 dark:border-teal-500',
+  undefined: 'border-gray-300 dark:border-gray-600',
   pointer: 'border-green-400 dark:border-green-500',
   struct: 'border-cyan-400 dark:border-cyan-500',
   array: 'border-orange-400 dark:border-orange-500',
@@ -615,6 +619,8 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
   float: 'bg-amber-500/5',
   char: 'bg-purple-500/5',
   bool: 'bg-rose-500/5',
+  string: 'bg-teal-500/5',
+  undefined: 'bg-gray-500/5',
   pointer: 'bg-green-500/5',
   struct: 'bg-cyan-500/5',
   array: 'bg-orange-500/5',

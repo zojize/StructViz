@@ -41,10 +41,14 @@ export function collectVariableIdentifiers(root: SyntaxNode, variableName: strin
   return ids
 }
 
-/** Find the nearest enclosing `function_definition` node, or the tree root. */
+/**
+ * Find the nearest enclosing function node, or the tree root. Handles both
+ * cpp (`function_definition`) and JS (`function_declaration`) so the AST
+ * def-use variable highlight scopes correctly in either grammar.
+ */
 export function findEnclosingFunction(node: SyntaxNode): SyntaxNode {
   let fn: SyntaxNode | null = node
-  while (fn && fn.type !== 'function_definition')
+  while (fn && fn.type !== 'function_definition' && fn.type !== 'function_declaration')
     fn = fn.parent
   return fn ?? node.tree.rootNode
 }

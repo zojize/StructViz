@@ -178,9 +178,11 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
       </button>
       <!-- Fixed-endianness backends: non-interactive chip with the same
            visual footprint as the real toggle above, so the toolbar doesn't
-           jump between languages. -->
+           jump between languages. Only when the producer HAS a byte view — an
+           addressless producer (JS) has no endianness to chip (and normally
+           doesn't mount this pane at all). -->
       <span
-        v-else-if="mode === 'byte'"
+        v-else-if="mode === 'byte' && adapter.memory"
         class="cursor-default border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono"
         title="SPIM memory is little-endian (fixed)"
       >
