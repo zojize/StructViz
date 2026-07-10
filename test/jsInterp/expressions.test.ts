@@ -150,6 +150,62 @@ describe('object and array literals (incl. nested)', () => {
   })
 })
 
+describe('object shorthand properties ({ x } → { x: x })', () => {
+  it('desugars a shorthand property to the binding value', () => {
+    const res = run(parser, 'let x = 1; let y = 2; let o = { x, y };')
+    expect(res.error).toBeNull()
+    expect(toPlain(res.context, getVar(res.context, 'o'))).toEqual({ x: 1, y: 2 })
+  })
+
+  it('mixes shorthand and longhand in one literal', () => {
+    const res = run(parser, 'let a = 10; let o = { a, b: 20, c: a + 5 };')
+    expect(toPlain(res.context, getVar(res.context, 'o'))).toEqual({ a: 10, b: 20, c: 15 })
+  })
+
+  it('carries a heap ref through shorthand (same object identity)', () => {
+    const res = run(parser, 'let inner = { v: 1 }; let o = { inner };')
+    expect(res.error).toBeNull()
+    // o.inner IS inner (same ref materializes to the same nested object)
+    expect(getVar(res.context, 'o')).toEqual({ ref: expect.any(Number) })
+    expect(toPlain(res.context, getVar(res.context, 'o'))).toEqual({ inner: { v: 1 } })
+  })
+
+  it('a shorthand read hits the TDZ when the binding is still uninitialized', () => {
+    const res = run(parser, 'let o = { a };\nlet a = 1;')
+    expect(res.error).not.toBeNull()
+    expect(res.error!.message).toContain('before initialization')
+    expect(res.error!.message).toContain('a')
+    expect(res.error!.line).toBe(1)
+  })
+
+  it('a shorthand for an undeclared name is a reference error', () => {
+    const res = run(parser, 'let o = { missing };')
+    expect(res.error!.message).toContain('missing is not defined')
+  })
+})
+
+describe('cyclic stringification stays bounded (no stack overflow)', () => {
+  it('stringifies a self-referential array as "" (matching real JS Array.join)', () => {
+    const res = run(parser, 'let a = []; a.push(a); let s = a + "";')
+    expect(res.error).toBeNull()
+    expect(getVar(res.context, 's')).toBe('')
+  })
+
+  it('stringifies a mutually-referential pair of arrays without overflowing', () => {
+    // a = [1, b], b = [2, a]. a+"" → "1," + ("2," + "") → "1,2,"
+    const res = run(parser, 'let a = [1]; let b = [2, a]; a.push(b); let s = a + "";')
+    expect(res.error).toBeNull()
+    expect(getVar(res.context, 's')).toBe('1,2,')
+  })
+
+  it('still stringifies a shared-but-acyclic array normally (path guard, not visited-forever)', () => {
+    const res = run(parser, 'let shared = [7]; let a = [shared, shared]; let s = a + "";')
+    expect(res.error).toBeNull()
+    // both slots stringify — the guard only trips on a true ancestor cycle
+    expect(getVar(res.context, 's')).toBe('7,7')
+  })
+})
+
 describe('member and index reads', () => {
   it('reads a property with dot notation', () => {
     expect(evalExpr('({ a: 7 }).a')).toBe(7)

@@ -2,7 +2,7 @@
 // Parses source with the checked-in tree-sitter-javascript grammar, drives the
 // generator to completion, and exposes small readers so the four area specs
 // (expressions / statements / functions / programs) stay declarative.
-import type { JsContext, JsInterpreterError, JsValue } from '~/composables/jsInterp/types'
+import type { InterpEvent, JsContext, JsInterpreterError, JsValue } from '~/composables/jsInterp/types'
 import { Language, Parser } from 'web-tree-sitter'
 import { createJsInterpreter } from '~/composables/jsInterp'
 
@@ -56,6 +56,61 @@ export function run(parser: Parser, code: string): RunResult {
     error = e as JsInterpreterError
   }
   return { context: interp.context, stdout: interp.context.stdout, error, steps }
+}
+
+/** One completed step: its event batch + observable GC / heap state. */
+export interface StepSnapshot {
+  /** Copy of context.events for THIS step (allocs/writes/refs, then frees). */
+  events: InterpEvent[]
+  /** Ids freed this step (from the step's `free` events), in emit order. */
+  collected: number[]
+  /** Ids allocated this step (from the step's `alloc` events), in emit order. */
+  allocated: number[]
+  /** Live heap ids AFTER this step's sweep, ascending. */
+  heapIds: number[]
+  /** 1-based line of currentNode after the step, or null. */
+  line: number | null
+}
+
+export interface StepRunResult {
+  context: JsContext
+  snapshots: StepSnapshot[]
+  error: JsInterpreterError | null
+}
+
+/**
+ * Drive the interpreter ONE step at a time, snapshotting the per-step event
+ * batch, the ids allocated/collected that step, and the surviving heap ids.
+ * This is the lens the GC + event-ordering specs read: it exposes exactly what
+ * the (next task's) adapter will drain after each `step()`.
+ */
+export function runSteps(parser: Parser, code: string): StepRunResult {
+  const tree = parser.parse(code)!
+  const interp = createJsInterpreter()
+  const snapshots: StepSnapshot[] = []
+  let error: JsInterpreterError | null = null
+  try {
+    interp.init(tree)
+    let steps = 0
+    while (!interp.context.halted && steps < MAX_STEPS) {
+      interp.step()
+      steps++
+      const events = [...interp.context.events]
+      snapshots.push({
+        events,
+        collected: events.filter(e => e.kind === 'free').map(e => (e as { id: number }).id),
+        allocated: events.filter(e => e.kind === 'alloc').map(e => (e as { id: number }).id),
+        heapIds: [...interp.context.heap.objects.keys()].sort((a, b) => a - b),
+        line: interp.context.currentNode ? interp.context.currentNode.startPosition.row + 1 : null,
+      })
+    }
+    if (steps >= MAX_STEPS)
+      throw new Error(`Step cap (${MAX_STEPS}) exceeded — probable infinite loop`)
+  }
+  catch (e) {
+    error = e as JsInterpreterError
+  }
+  return { context: interp.context, snapshots, error }
 }
 
 /** Read a top-level (global-scope) binding's current value, or undefined. */

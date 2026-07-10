@@ -48,7 +48,7 @@ export function jsToNumber(v: JsValue): number {
  * in `obj + number` (that stays numeric → NaN); only an actual string operand
  * triggers concatenation (see applyBinary).
  */
-export function jsToString(v: JsValue, heap: JsHeap): string {
+export function jsToString(v: JsValue, heap: JsHeap, seen: Set<number> = new Set()): string {
   if (v === null)
     return 'null'
   if (isJsUndefined(v))
@@ -56,13 +56,22 @@ export function jsToString(v: JsValue, heap: JsHeap): string {
   if (isRef(v)) {
     const obj = heap.get(v.ref)
     if (obj?.kind === 'array') {
+      // Cycle guard: a self-referential array (`a.push(a)`) would otherwise
+      // recurse forever. `seen` tracks the ancestor chain (add on enter,
+      // remove on exit, so shared-but-acyclic elements still stringify); a
+      // repeat visit renders as '' — exactly what real JS Array.join does for
+      // a circular element. Keeps every stringification bounded.
+      if (seen.has(v.ref))
+        return ''
+      seen.add(v.ref)
       const n = arrayLength(obj)
       const parts: string[] = []
       for (let i = 0; i < n; i++) {
         const el = obj.props.get(String(i))
         // JS Array.toString renders null/undefined holes as empty string.
-        parts.push(el === undefined || el === null || isJsUndefined(el) ? '' : jsToString(el, heap))
+        parts.push(el === undefined || el === null || isJsUndefined(el) ? '' : jsToString(el, heap, seen))
       }
+      seen.delete(v.ref)
       return parts.join(',')
     }
     return '[object Object]'

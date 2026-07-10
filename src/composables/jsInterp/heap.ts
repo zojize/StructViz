@@ -1,13 +1,19 @@
-import type { JsHeap, JsHeapObject, JsValue } from './types'
-import { isJsUndefined, UNDEFINED } from './types'
+import type { InterpEvent, JsHeap, JsHeapObject, JsValue } from './types'
+import { heapLoc, isJsUndefined, UNDEFINED } from './types'
 
 /**
  * Create an identity-keyed heap. Objects and arrays are allocated with a
  * monotonic id (never reused, so a stale ref reads as "collected" rather than
  * aliasing a fresh object). `objects` is exposed for the adapter/GC to iterate;
  * everything else goes through the small method surface.
+ *
+ * `alloc` is the single allocation funnel, so it is also where the neutral
+ * `alloc` event is emitted (id / `#id` loc / Object|Array label). The
+ * monotonic `nextId` counter lives here and is NEVER decremented — the GC
+ * sweep deletes from `objects` but leaves `nextId` untouched, so a collected
+ * id is never handed out again.
  */
-export function createHeap(): JsHeap {
+export function createHeap(emit: (event: InterpEvent) => void): JsHeap {
   const objects = new Map<number, JsHeapObject>()
   let nextId = 1
 
@@ -20,6 +26,7 @@ export function createHeap(): JsHeap {
       if (kind === 'array')
         obj.props.set('length', 0)
       objects.set(id, obj)
+      emit({ kind: 'alloc', id, loc: heapLoc(id), label: kind === 'array' ? 'Array' : 'Object' })
       return obj
     },
   }

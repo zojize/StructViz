@@ -1,7 +1,10 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
-import type { Completion, JsBinding, JsContext, JsScope, JsValue } from './types'
+import type { Completion, JsBinding, JsContext, JsHeapObject, JsScope, JsValue } from './types'
 import { arrayLength, arrayPop, arrayPush, getProp, setElement } from './heap'
 import {
+  bindingLoc,
+  heapLoc,
+  isRef,
   JsConstAssignError,
   JsInterpreterError,
   JsNotAFunctionError,
@@ -13,10 +16,15 @@ import {
 import { applyBinary, applyUnary, formatLogArgs, isTruthy, jsToNumber, jsToString } from './values'
 
 /**
- * Recursion guard — deep enough for teaching recursion, low enough that true
- *  infinite recursion errors out well before the host's step cap.
+ * Recursion guard — deep enough for teaching recursion (the deepest fixture,
+ *  `sumTo(100)`, recurses ~100 frames), low enough that the guard fires and
+ *  throws a `JsInterpreterError` (with a source line) BEFORE the host's native
+ *  JS stack overflows in the generator-delegation chain. Empirically the
+ *  native `RangeError` surfaced around ~489 interpreter frames under the test
+ *  runner, so 200 leaves a comfortable margin while still allowing genuine
+ *  deep recursion.
  */
-const MAX_CALL_DEPTH = 512
+const MAX_CALL_DEPTH = 200
 
 /**
  * Friendly names for out-of-subset constructs, so errors NAME what was
@@ -65,27 +73,68 @@ function innermostScope(context: JsContext): JsScope {
   return frame.scopes[frame.scopes.length - 1]
 }
 
+interface ResolvedBinding {
+  binding: JsBinding
+  /** Frame that OWNS the binding — its `f<frameId>:<name>` loc for events. */
+  frameId: number
+}
+
 /**
  * Resolve `name` under the flat teaching scope model: current frame's scopes
  * (innermost→outermost), then the GLOBAL frame's scopes — never the caller's.
  * A callee therefore sees its own locals + globals but not the caller's locals.
+ * Carries the owning frame's id so read/write events can mint the binding loc.
  */
-function resolveBinding(context: JsContext, name: string): JsBinding | null {
+function resolveBinding(context: JsContext, name: string): ResolvedBinding | null {
   const top = currentFrame(context)
   for (let i = top.scopes.length - 1; i >= 0; i--) {
     const b = top.scopes[i].get(name)
     if (b)
-      return b
+      return { binding: b, frameId: top.frameId }
   }
   const global = context.frames[0]
   if (global !== top) {
     for (let i = global.scopes.length - 1; i >= 0; i--) {
       const b = global.scopes[i].get(name)
       if (b)
-        return b
+        return { binding: b, frameId: global.frameId }
     }
   }
   return null
+}
+
+/**
+ * Read a binding by name: resolve, enforce TDZ, and — when the value is an
+ * object ref — record a `ref` event from the binding's loc (`f<frameId>:<name>`)
+ * to the referenced object (`#id`). Shared by the plain identifier read and
+ * object-literal shorthand (`{ x }` desugars to `{ x: x }`).
+ */
+function readBinding(context: JsContext, name: string, node: SyntaxNode): JsValue {
+  const r = resolveBinding(context, name)
+  if (!r)
+    throw new JsReferenceError(name, node)
+  if (!r.binding.initialized)
+    throw new JsTDZError(name, node)
+  const value = r.binding.value
+  if (isRef(value))
+    context.emit({ kind: 'ref', from: { kind: 'field', loc: bindingLoc(r.frameId, name), path: [] }, to: heapLoc(value.ref) })
+  return value
+}
+
+/** Path element for a heap prop: numeric for array indices, string otherwise. */
+function propPathElement(obj: JsHeapObject, key: string): string | number {
+  return obj.kind === 'array' && /^\d+$/.test(key) ? Number(key) : key
+}
+
+/**
+ * Emit a `ref` event when a property/index read of an OBJECT yields another
+ * object ref: from = the containing object's loc + path to the read field,
+ * to = the referenced object. No-op unless both the receiver and the value are
+ * refs (so `string.length`, missing props, scalar reads emit nothing).
+ */
+function emitRefRead(context: JsContext, receiver: JsValue, path: (string | number)[], value: JsValue): void {
+  if (isRef(receiver) && isRef(value))
+    context.emit({ kind: 'ref', from: { kind: 'field', loc: heapLoc(receiver.ref), path }, to: heapLoc(value.ref) })
 }
 
 /**
@@ -151,8 +200,8 @@ function parseStringLiteral(node: SyntaxNode): string {
 // ── lvalue ────────────────────────────────────────────────────────
 
 type LValue
-  = | { kind: 'binding', name: string, binding: JsBinding }
-    | { kind: 'prop', obj: import('./types').JsHeapObject, key: string }
+  = | { kind: 'binding', name: string, binding: JsBinding, frameId: number }
+    | { kind: 'prop', obj: JsHeapObject, key: string }
 
 function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
   if (typeof index === 'number')
@@ -165,10 +214,10 @@ function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
 function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
   switch (node.type) {
     case 'identifier': {
-      const binding = resolveBinding(context, node.text)
-      if (!binding)
+      const r = resolveBinding(context, node.text)
+      if (!r)
         throw new JsReferenceError(node.text, node)
-      return { kind: 'binding', name: node.text, binding }
+      return { kind: 'binding', name: node.text, binding: r.binding, frameId: r.frameId }
     }
     case 'member_expression': {
       const objectNode = node.childForFieldName('object')!
@@ -201,13 +250,14 @@ function expectObject(v: JsValue, node: SyntaxNode, label: string, context: JsCo
   throw new JsInterpreterError(`Cannot create property '${label}' on ${typeof v}`, node, 'type')
 }
 
-function writeLValue(target: LValue, value: JsValue, node: SyntaxNode): void {
+function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: JsContext): void {
   if (target.kind === 'binding') {
     if (!target.binding.initialized)
       throw new JsTDZError(target.name, node)
     if (target.binding.kind === 'const')
       throw new JsConstAssignError(target.name, node)
     target.binding.value = value
+    context.emit({ kind: 'write', target: { kind: 'field', loc: bindingLoc(target.frameId, target.name), path: [] } })
     return
   }
   const { obj, key } = target
@@ -215,6 +265,7 @@ function writeLValue(target: LValue, value: JsValue, node: SyntaxNode): void {
     setElement(obj, Number(key), value)
   else
     obj.props.set(key, value)
+  context.emit({ kind: 'write', target: { kind: 'field', loc: heapLoc(obj.id), path: [propPathElement(obj, key)] } })
 }
 
 function readLValue(target: LValue, node: SyntaxNode): JsValue {
@@ -243,14 +294,8 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return null
     case 'undefined':
       return UNDEFINED
-    case 'identifier': {
-      const binding = resolveBinding(context, node.text)
-      if (!binding)
-        throw new JsReferenceError(node.text, node)
-      if (!binding.initialized)
-        throw new JsTDZError(node.text, node)
-      return binding.value
-    }
+    case 'identifier':
+      return readBinding(context, node.text, node)
     case 'parenthesized_expression':
       return yield* evalExpr(node.namedChildren[0], context)
     case 'binary_expression': {
@@ -285,7 +330,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       const target = yield* resolveLValue(argNode, context)
       const old = jsToNumber(readLValue(target, node))
       const next = op === '++' ? old + 1 : old - 1
-      writeLValue(target, next, node)
+      writeLValue(target, next, node, context)
       return isPostfix ? old : next
     }
     case 'ternary_expression': {
@@ -298,7 +343,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     case 'assignment_expression': {
       const target = yield* resolveLValue(node.childForFieldName('left')!, context)
       const value = yield* evalExpr(node.childForFieldName('right')!, context)
-      writeLValue(target, value, node)
+      writeLValue(target, value, node, context)
       return value
     }
     case 'augmented_assignment_expression': {
@@ -310,18 +355,26 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       const current = readLValue(target, node)
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
       const result = applyBinary(base, current, rhs, heap)
-      writeLValue(target, result, node)
+      writeLValue(target, result, node, context)
       return result
     }
     case 'object': {
       const obj = heap.alloc('object')
-      for (const pair of node.namedChildren) {
-        if (pair.type !== 'pair')
-          throw new JsUnsupportedError(`object ${friendly(pair)}`, pair)
-        const keyNode = pair.childForFieldName('key')!
-        const key = keyNode.type === 'string' ? parseStringLiteral(keyNode) : keyNode.text
-        const value = yield* evalExpr(pair.childForFieldName('value')!, context)
-        obj.props.set(key, value)
+      for (const prop of node.namedChildren) {
+        if (prop.type === 'pair') {
+          const keyNode = prop.childForFieldName('key')!
+          const key = keyNode.type === 'string' ? parseStringLiteral(keyNode) : keyNode.text
+          const value = yield* evalExpr(prop.childForFieldName('value')!, context)
+          obj.props.set(key, value)
+        }
+        else if (prop.type === 'shorthand_property_identifier') {
+          // `{ x }` desugars to `{ x: x }`: read the binding named x (TDZ /
+          // reference checks + ref-read event via readBinding) and store it.
+          obj.props.set(prop.text, readBinding(context, prop.text, prop))
+        }
+        else {
+          throw new JsUnsupportedError(`object ${friendly(prop)}`, prop)
+        }
       }
       return { ref: obj.id }
     }
@@ -339,12 +392,17 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       const objectNode = node.childForFieldName('object')!
       const property = node.childForFieldName('property')!.text
       const target = yield* evalExpr(objectNode, context)
-      return readMember(target, property, node, heap)
+      const value = readMember(target, property, node, heap)
+      emitRefRead(context, target, [property], value)
+      return value
     }
     case 'subscript_expression': {
       const target = yield* evalExpr(node.childForFieldName('object')!, context)
       const index = yield* evalExpr(node.childForFieldName('index')!, context)
-      return readIndex(target, index, node, heap)
+      const value = readIndex(target, index, node, heap)
+      if (isRef(target))
+        emitRefRead(context, target, [propPathElement(heap.get(target.ref)!, propKeyOf(index, heap))], value)
+      return value
     }
     case 'call_expression':
       return yield* evalCall(node, context)
@@ -397,7 +455,9 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       const args: JsValue[] = []
       for (const a of argNodes)
         args.push(yield* evalExpr(a, context))
-      context.stdout += `${formatLogArgs(args, context.heap)}\n`
+      const line = `${formatLogArgs(args, context.heap)}\n`
+      context.stdout += line
+      context.emit({ kind: 'stdout', text: line })
       return UNDEFINED
     }
     // Array methods: only .push / .pop are in the subset.
@@ -429,8 +489,7 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   const fn = context.functions[name]
   if (!fn) {
     // Distinguish "declared but not a function" from "not defined".
-    const binding = resolveBinding(context, name)
-    if (binding)
+    if (resolveBinding(context, name))
       throw new JsNotAFunctionError(name, node)
     throw new JsReferenceError(name, node)
   }
@@ -486,6 +545,7 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
         const binding = innermostScope(context).get(name)!
         binding.value = value
         binding.initialized = true
+        context.emit({ kind: 'write', target: { kind: 'field', loc: bindingLoc(currentFrame(context).frameId, name), path: [] } })
       }
       setCurrentNode(context, node)
       yield
@@ -612,6 +672,7 @@ function* execFor(node: SyntaxNode, context: JsContext): Generator<void, Complet
           const binding = loopScope.get(name)!
           binding.value = valueNode ? yield* evalExpr(valueNode, context) : UNDEFINED
           binding.initialized = true
+          context.emit({ kind: 'write', target: { kind: 'field', loc: bindingLoc(frame.frameId, name), path: [] } })
         }
       }
       else {

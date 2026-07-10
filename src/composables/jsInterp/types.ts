@@ -82,6 +82,78 @@ export type Completion
     | { type: 'break' }
     | { type: 'continue' }
 
+// ── Interpreter event log ─────────────────────────────────────────
+//
+// Per-step batch of neutral events the interpreter records during evaluation,
+// drained by Task 6's adapter and re-emitted 1:1 into its AdapterEvent ring.
+// These are deliberately self-contained (jsInterp is the lower layer, adapters
+// wrap it) but their field names line up with the adapter's payloads so the
+// map is trivial: each InterpEvent → one AdapterEvent by adding { seq, at:null }.
+//
+// `JsLoc` is structurally a subset of the adapter's `Loc` ({ key, address:null }),
+// so Task 6 can hand these straight through without a transform.
+
+/** A synthetic location key. `address` is always null — JS values have no byte address. */
+export interface JsLoc {
+  key: string
+  address: null
+}
+
+/** Heap object/array Loc: `#<id>`. */
+export function heapLoc(id: number): JsLoc {
+  return { key: `#${id}`, address: null }
+}
+
+/** Current-scope binding Loc: `f<frameId>:<name>` (global frame is id 0). */
+export function bindingLoc(frameId: number, name: string): JsLoc {
+  return { key: `f${frameId}:${name}`, address: null }
+}
+
+/**
+ * A field target = the CONTAINING location's Loc + a path to the written/read
+ * field (mirrors ValueNode.path / the adapter's WriteEvent field variant). A
+ * binding is its own location, so its path is empty (`[]`); an object property
+ * carries the object's `#id` loc + `[prop]`.
+ */
+export interface JsFieldTarget {
+  kind: 'field'
+  loc: JsLoc
+  path: (string | number)[]
+}
+
+/** Heap allocation (object/array literal creation) — from the heap.alloc funnel. */
+export interface InterpAllocEvent {
+  kind: 'alloc'
+  id: number
+  loc: JsLoc
+  label: 'Object' | 'Array'
+}
+/** A binding or property/index write (assignment or declaration init). */
+export interface InterpWriteEvent {
+  kind: 'write'
+  target: JsFieldTarget
+}
+/** A read (binding/property/index) that yielded an object reference. */
+export interface InterpRefEvent {
+  kind: 'ref'
+  from: JsFieldTarget
+  to: JsLoc | null
+}
+/** A heap object reclaimed by the per-step mark-and-sweep collector. */
+export interface InterpFreeEvent {
+  kind: 'free'
+  id: number
+  reason: 'gc-unreachable'
+}
+/** One `console.log(...)` line (the text already includes its trailing newline). */
+export interface InterpStdoutEvent {
+  kind: 'stdout'
+  text: string
+}
+export type InterpEvent
+  = | InterpAllocEvent | InterpWriteEvent | InterpRefEvent
+    | InterpFreeEvent | InterpStdoutEvent
+
 // ── Interpreter context ───────────────────────────────────────────
 //
 // UI-independent: no Vue here. Task 6's adapter wraps this and layers a
@@ -109,6 +181,16 @@ export interface JsContext {
   stepCount: number
   /** Next frame id to hand out (monotonic; global frame took 0). */
   nextFrameId: number
+  /**
+   * The CURRENT step's event batch. `step()` clears it (in place) before
+   * running the statement, evaluation appends alloc/write/ref/stdout in
+   * occurrence order, then GC appends `free` events — so after `step()`
+   * returns this holds exactly one step's events in emit order. Task 6's
+   * adapter reads it as a per-step batch and re-emits 1:1.
+   */
+  events: InterpEvent[]
+  /** Append one event to the current batch (used by evaluate / heap / gc). */
+  emit: (event: InterpEvent) => void
 }
 
 // ── Errors ────────────────────────────────────────────────────────

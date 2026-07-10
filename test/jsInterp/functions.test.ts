@@ -1,5 +1,6 @@
 import type { Parser } from 'web-tree-sitter'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { JsInterpreterError } from '~/composables/jsInterp/types'
 import { getJsParser, getVar, run, toPlain } from './harness'
 
 let parser: Parser
@@ -154,6 +155,30 @@ describe('objects passed by reference', () => {
     `)
     expect(res.error).toBeNull()
     expect(toPlain(res.context, getVar(res.context, 'state'))).toEqual({ count: 2 })
+  })
+})
+
+describe('recursion depth guard', () => {
+  it('throws a JsInterpreterError WITH a line before a native RangeError on runaway recursion', () => {
+    // Unbounded recursion. The interpreter's MAX_CALL_DEPTH guard must fire
+    // first, producing a teachable error carrying the source line — NOT the
+    // host engine's bare RangeError (no line, no interpreter context).
+    const res = run(parser, 'function r(n) { return r(n + 1); }\nr(0);')
+    expect(res.error).not.toBeNull()
+    expect(res.error).toBeInstanceOf(JsInterpreterError)
+    expect(res.error!.message).toContain('call stack')
+    expect(typeof res.error!.line).toBe('number')
+    expect(res.error!.line).toBeGreaterThan(0)
+  })
+
+  it('still allows genuinely deep (but finite) teaching recursion', () => {
+    // sumTo(100) recurses ~100 frames — comfortably under the guard.
+    const res = run(parser, `
+      function sumTo(n) { if (n === 0) return 0; return n + sumTo(n - 1); }
+      let s = sumTo(100);
+    `)
+    expect(res.error).toBeNull()
+    expect(getVar(res.context, 's')).toBe(5050)
   })
 })
 

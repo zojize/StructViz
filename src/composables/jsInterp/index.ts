@@ -1,18 +1,21 @@
 import type { Tree } from 'web-tree-sitter'
-import type { JsContext, JsFrame, JsScope } from './types'
+import type { InterpEvent, JsContext, JsFrame, JsScope } from './types'
 import { hoistScope, runProgram } from './evaluate'
+import { collectGarbage } from './gc'
 import { createHeap } from './heap'
 
 // Barrel the type surface for consumers (Task 6's adapter, tests). Runtime
 // helpers/errors/UNDEFINED live in ./types and are imported from there directly
 // until a consumer needs them re-exported here.
 export type {
+  InterpEvent,
   JsBinding,
   JsContext,
   JsFrame,
   JsFunctionDef,
   JsHeap,
   JsHeapObject,
+  JsLoc,
   JsScope,
   JsValue,
 } from './types'
@@ -45,16 +48,25 @@ function freshGlobalFrame(): { frame: JsFrame, scope: JsScope } {
  */
 export function createJsInterpreter(): JsInterpreter {
   const { frame, scope } = freshGlobalFrame()
+  // The event batch is a stable array cleared IN PLACE each step (never
+  // reassigned), so the `emit` closure — shared with the heap's alloc funnel —
+  // always targets the live batch across steps and resets.
+  const events: InterpEvent[] = []
+  const emit = (event: InterpEvent): void => {
+    events.push(event)
+  }
   const context: JsContext = {
     functions: {},
     frames: [frame],
     globals: scope,
-    heap: createHeap(),
+    heap: createHeap(emit),
     currentNode: undefined,
     stdout: '',
     halted: true,
     stepCount: 0,
     nextFrameId: 1,
+    events,
+    emit,
   }
   let gen: Generator<void, void> | undefined
 
@@ -63,12 +75,13 @@ export function createJsInterpreter(): JsInterpreter {
     context.functions = {}
     context.frames = [next.frame]
     context.globals = next.scope
-    context.heap = createHeap()
+    context.heap = createHeap(emit)
     context.currentNode = undefined
     context.stdout = ''
     context.halted = true
     context.stepCount = 0
     context.nextFrameId = 1
+    context.events.length = 0
     gen = undefined
   }
 
@@ -88,8 +101,19 @@ export function createJsInterpreter(): JsInterpreter {
       context.halted = true
       return { done: true }
     }
+    // Fresh per-step event batch (cleared in place so the shared `emit`
+    // closure keeps targeting it). Evaluation appends alloc/write/ref/stdout
+    // during gen.next(), in occurrence order.
+    context.events.length = 0
     const res = gen.next()
     context.stepCount++
+    // Mark-and-sweep at the COMPLETED-statement boundary: mid-statement
+    // temporaries are already unwound (the expression evaluator returned up
+    // the JS stack before this yield), so nothing live is collected. Frees
+    // are appended AFTER the statement's events and BEFORE the step boundary,
+    // mirroring jsspim's per-step ordering.
+    for (const id of collectGarbage(context))
+      context.emit({ kind: 'free', id, reason: 'gc-unreachable' })
     if (res.done) {
       context.halted = true
       return { done: true }
