@@ -9,12 +9,20 @@ import { isRef } from './types'
  * nothing else) is collected — the property a refcount collector cannot get
  * without a separate cycle detector.
  *
- * Roots = every binding in every scope of every live call frame, INCLUDING
- * the global frame. (There is no separate "operand stack" to scan: the GC
- * only runs at a statement boundary, where the expression evaluator has fully
- * unwound, so every value still in play is reachable from some binding or
- * from another reachable object's props. Temporaries created mid-statement
- * are therefore never collectable — by construction, not by luck.)
+ * Roots = every binding in every scope of every live call frame (INCLUDING the
+ * global frame), PLUS the in-flight roots in `context.pendingRoots`. The GC
+ * runs AT a `yield`, which is not always a fully-unwound statement boundary:
+ * the evaluator can be paused with a value already evaluated but not yet stored
+ * in a binding or a reachable object — held only on the JS/generator stack (a
+ * factory's return value awaiting its completion; accumulated call arguments
+ * while a sibling argument's call yields; a literal under construction while a
+ * nested call yields; a binary LHS awaiting its RHS). Those airborne values are
+ * NOT reachable from any binding, so the evaluator registers them in
+ * `pendingRoots` for exactly the span they are airborne; scanning both sources
+ * makes "a value in play is never swept" true structurally, not by luck. A
+ * temporary that is genuinely dead at the yield (e.g. a discarded `({a:1}).a`
+ * receiver, or an `if (makeObj())` condition) is registered nowhere and is
+ * correctly collected.
  *
  * Returns the ids swept this step (ascending). index.ts turns each into a
  * `free` event with reason 'gc-unreachable'. Never throws.
@@ -39,6 +47,18 @@ export function collectGarbage(context: JsContext): number[] {
         if (isRef(binding.value))
           reach(binding.value.ref)
       }
+    }
+  }
+
+  // Also seed from in-flight roots: values that are evaluated but not yet held
+  // by any binding or reachable object — airborne on the JS/generator stack
+  // across the yield we are collecting at (return values, accumulated call
+  // arguments, literals under construction, a binary LHS). Without these a
+  // fresh object would be swept before the caller could bind it.
+  for (const holder of context.pendingRoots) {
+    for (const value of holder) {
+      if (isRef(value))
+        reach(value.ref)
     }
   }
 

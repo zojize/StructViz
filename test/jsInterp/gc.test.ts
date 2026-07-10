@@ -7,7 +7,7 @@
 import type { Parser } from 'web-tree-sitter'
 import type { InterpEvent, JsRef } from '~/composables/jsInterp/types'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { getJsParser, getVar, runSteps } from './harness'
+import { getJsParser, getVar, runSteps, toPlain } from './harness'
 
 let parser: Parser
 beforeAll(async () => {
@@ -246,5 +246,69 @@ a = null;`)
     // exactly ONE write — the binding of o — never one per literal property.
     expect(writes).toHaveLength(1)
     expect(writes[0].target.kind === 'field' && writes[0].target.loc.key).toBe('f0:o')
+  })
+})
+
+// The collector runs AT a `yield`, and a `yield` is not always a fully-unwound
+// statement boundary — the evaluator can be paused holding a value that has
+// been evaluated but not yet stored in any binding or reachable object (a
+// return value awaiting its completion, accumulated call arguments, a literal
+// under construction). Those airborne values are registered in
+// `context.pendingRoots` and must survive the sweep; a genuinely dead temporary
+// must still be collected. (Regression: without the in-flight roots the core
+// factory / linked-list pattern collapsed — the caller received a dangling ref
+// and the heap emptied.)
+describe('in-flight values survive GC across a yield (returns / arguments / literals)', () => {
+  it('a factory returning a FRESH OBJECT survives — the whole linked list is intact', () => {
+    // Each `return { value, next }` is airborne across the return yield (bound
+    // to nothing). Pre-fix, GC swept it there and every node dangled.
+    const { context, snapshots } = runSteps(parser, `function node(v, next) { return { value: v, next: next }; }
+let head = node(1, node(2, node(3, null)));`)
+    expect(toPlain(context, getVar(context, 'head'))).toEqual({
+      value: 1,
+      next: { value: 2, next: { value: 3, next: null } },
+    })
+    expect(context.heap.objects.size).toBe(3)
+    // Nothing was ever collected — no node was reclaimed mid-flight.
+    expect(snapshots.flatMap(s => s.collected)).toEqual([])
+  })
+
+  it('a factory returning a FRESH ARRAY survives', () => {
+    const { context, snapshots } = runSteps(parser, `function pair(a, b) { return [a, b]; }
+let p = pair(1, pair(2, 3));`)
+    expect(toPlain(context, getVar(context, 'p'))).toEqual([1, [2, 3]])
+    expect(context.heap.objects.size).toBe(2)
+    expect(snapshots.flatMap(s => s.collected)).toEqual([])
+  })
+
+  it('a fresh-literal argument survives while a SIBLING argument\'s call yields', () => {
+    // `{ v: 42 }` is evaluated and parked in the arg accumulator, then `g()`
+    // runs a statement (a yield). Pre-fix the parked object was swept there, so
+    // `use` returned a dangling ref.
+    const { context } = runSteps(parser, `function use(a, b) { return a; }
+function g() { let t = 1; return t; }
+let r = use({ v: 42 }, g());`)
+    expect(toPlain(context, getVar(context, 'r'))).toEqual({ v: 42 })
+    expect(context.heap.objects.size).toBe(1)
+  })
+
+  it('an object LITERAL UNDER CONSTRUCTION survives a nested yielding call', () => {
+    // The outer `{ x: ... }` is allocated but bound to nothing while
+    // `makeObj()` executes a statement (a yield). Pre-fix the half-built outer
+    // object was swept, then its `x` was set on a dead object.
+    const { context } = runSteps(parser, `function makeObj() { let inner = { v: 7 }; return inner; }
+let a = { x: makeObj() };`)
+    expect(toPlain(context, getVar(context, 'a'))).toEqual({ x: { v: 7 } })
+    expect(context.heap.objects.size).toBe(2)
+  })
+
+  it('control — binding the object BEFORE returning it still works (the pre-fix hole was unbound values only)', () => {
+    // `o` is a live binding across the return yield, so this survived even
+    // before the fix — proving the hole was specifically UNBOUND in-flight
+    // values, not returns in general. Must stay green.
+    const { context } = runSteps(parser, `function make() { let o = { v: 1 }; return o; }
+let x = make();`)
+    expect(toPlain(context, getVar(context, 'x'))).toEqual({ v: 1 })
+    expect(context.heap.objects.size).toBe(1)
   })
 })

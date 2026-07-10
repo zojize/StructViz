@@ -203,6 +203,18 @@ type LValue
   = | { kind: 'binding', name: string, binding: JsBinding, frameId: number }
     | { kind: 'prop', obj: JsHeapObject, key: string }
 
+/**
+ * The heap values inside an LValue that must stay GC-rooted while a subsequent
+ * RHS expression is evaluated (the RHS may contain a yielding call). A binding
+ * target roots itself — its scope entry is already a GC root — so it
+ * contributes nothing; a property target contributes its container object, so a
+ * write target whose last OTHER reference the RHS happens to drop is not swept
+ * before the write lands. See `JsContext.pendingRoots`.
+ */
+function lvalueRoots(target: LValue): JsValue[] {
+  return target.kind === 'prop' ? [{ ref: target.obj.id }] : []
+}
+
 function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
   if (typeof index === 'number')
     return String(index)
@@ -229,7 +241,11 @@ function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, L
     case 'subscript_expression': {
       const objectNode = node.childForFieldName('object')!
       const target = yield* evalExpr(objectNode, context)
+      // `target` is airborne while the index expression evaluates (it may
+      // yield): root a fresh receiver (`makeArr()[g()] = 1`) until the index lands.
+      context.pendingRoots.push([target])
       const indexValue = yield* evalExpr(node.childForFieldName('index')!, context)
+      context.pendingRoots.pop()
       const obj = expectObject(target, node, objectNode.text, context)
       return { kind: 'prop', obj, key: propKeyOf(indexValue, context.heap) }
     }
@@ -313,7 +329,13 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       if (op === '&' || op === '|' || op === '^' || op === '<<' || op === '>>' || op === '>>>' || op === '??')
         throw new JsUnsupportedError(`${op} operator`, node)
       const lhs = yield* evalExpr(node.childForFieldName('left')!, context)
+      // `lhs` is airborne while the RHS evaluates; if the RHS contains a call it
+      // yields, so root a fresh-object LHS (`makeObj() + g()`) until the op runs.
+      // (&& / || are handled above and always DISCARD the airborne operand, so
+      // they need no rooting.)
+      context.pendingRoots.push([lhs])
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
+      context.pendingRoots.pop()
       return applyBinary(op, lhs, rhs, heap)
     }
     case 'unary_expression': {
@@ -342,7 +364,11 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     }
     case 'assignment_expression': {
       const target = yield* resolveLValue(node.childForFieldName('left')!, context)
+      // Root the write target's container across the RHS (a binding target
+      // roots itself; see lvalueRoots) so a yielding RHS can't sweep it first.
+      context.pendingRoots.push(lvalueRoots(target))
       const value = yield* evalExpr(node.childForFieldName('right')!, context)
+      context.pendingRoots.pop()
       writeLValue(target, value, node, context)
       return value
     }
@@ -353,13 +379,24 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
         throw new JsUnsupportedError(`${op} operator`, node)
       const target = yield* resolveLValue(node.childForFieldName('left')!, context)
       const current = readLValue(target, node)
+      // Root the target's container AND the current value across the RHS: the
+      // op consumes `current` after the (possibly yielding) RHS, so a fresh ref
+      // read out of the target must not be swept mid-flight.
+      context.pendingRoots.push([...lvalueRoots(target), current])
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
+      context.pendingRoots.pop()
       const result = applyBinary(base, current, rhs, heap)
       writeLValue(target, result, node, context)
       return result
     }
     case 'object': {
       const obj = heap.alloc('object')
+      const self: JsValue = { ref: obj.id }
+      // Root the object under construction: a nested property value may yield
+      // (`{ x: makeObj() }`), and until this literal is bound it is reachable
+      // from no root. Rooting it also protects the props already set (they trace
+      // from it), so a partly-built graph survives a mid-construction yield.
+      context.pendingRoots.push([self])
       for (const prop of node.namedChildren) {
         if (prop.type === 'pair') {
           const keyNode = prop.childForFieldName('key')!
@@ -373,20 +410,30 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
           obj.props.set(prop.text, readBinding(context, prop.text, prop))
         }
         else {
+          context.pendingRoots.pop()
           throw new JsUnsupportedError(`object ${friendly(prop)}`, prop)
         }
       }
-      return { ref: obj.id }
+      context.pendingRoots.pop()
+      return self
     }
     case 'array': {
       const arr = heap.alloc('array')
+      const self: JsValue = { ref: arr.id }
+      // Root the array under construction — same reasoning as the object case:
+      // an element expression may yield (`[{ v: 1 }, g()]`) with the array (and
+      // its earlier elements) reachable from no binding yet.
+      context.pendingRoots.push([self])
       let i = 0
       for (const el of node.namedChildren) {
-        if (el.type === 'spread_element')
+        if (el.type === 'spread_element') {
+          context.pendingRoots.pop()
           throw new JsUnsupportedError('spread (...) element', el)
+        }
         setElement(arr, i++, yield* evalExpr(el, context))
       }
-      return { ref: arr.id }
+      context.pendingRoots.pop()
+      return self
     }
     case 'member_expression': {
       const objectNode = node.childForFieldName('object')!
@@ -398,7 +445,11 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     }
     case 'subscript_expression': {
       const target = yield* evalExpr(node.childForFieldName('object')!, context)
+      // `target` is airborne while the index evaluates (it may yield); root a
+      // fresh receiver (`makeArr()[g()]`) so the read below sees a live object.
+      context.pendingRoots.push([target])
       const index = yield* evalExpr(node.childForFieldName('index')!, context)
+      context.pendingRoots.pop()
       const value = readIndex(target, index, node, heap)
       if (isRef(target))
         emitRefRead(context, target, [propPathElement(heap.get(target.ref)!, propKeyOf(index, heap))], value)
@@ -452,9 +503,13 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     if (objectNode.type === 'identifier' && objectNode.text === 'console') {
       if (method !== 'log')
         throw new JsUnsupportedError(`console.${method}`, node)
+      // Root the accumulator: an already-evaluated fresh argument (`{ v: 1 }`)
+      // must not be swept while a LATER argument's call yields.
       const args: JsValue[] = []
+      context.pendingRoots.push(args)
       for (const a of argNodes)
         args.push(yield* evalExpr(a, context))
+      context.pendingRoots.pop()
       const line = `${formatLogArgs(args, context.heap)}\n`
       context.stdout += line
       context.emit({ kind: 'stdout', text: line })
@@ -468,8 +523,13 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     if (obj.kind === 'array' && (method === 'push' || method === 'pop')) {
       if (method === 'push') {
         let len = arrayLength(obj)
+        // Root the receiver across the arg evaluations: a fresh array
+        // (`[1].push(g())`) would otherwise be swept while an arg call yields.
+        // The pushed values land in `obj`, so they trace from the receiver.
+        context.pendingRoots.push([receiver])
         for (const a of argNodes)
           len = arrayPush(obj, yield* evalExpr(a, context))
+        context.pendingRoots.pop()
         return len
       }
       return arrayPop(obj)
@@ -498,16 +558,24 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     throw new JsInterpreterError('Maximum call stack size exceeded', node, 'runtime')
 
   // Evaluate arguments in the CALLER's scope, then bind to params in a fresh
-  // frame. Extra args are dropped; missing params bind to undefined.
+  // frame. Extra args are dropped; missing params bind to undefined. Root the
+  // accumulator: an already-evaluated fresh argument (`use({ v: 1 }, g())`)
+  // must not be swept while a LATER argument's call yields — it is held only
+  // here until the params below root it.
   const argVals: JsValue[] = []
+  context.pendingRoots.push(argVals)
   for (const a of argNodes)
     argVals.push(yield* evalExpr(a, context))
 
   const paramScope: JsScope = new Map()
   for (let i = 0; i < fn.params.length; i++)
-    paramScope.set(fn.params[i], { kind: 'let', value: argVals[i] ?? UNDEFINED, initialized: true })
+    // Default ONLY a MISSING argument (arity check) to undefined — an
+    // explicitly-passed `null` must stay `null` (a nullish `??` here would
+    // coerce `node(3, null)`'s terminator to undefined).
+    paramScope.set(fn.params[i], { kind: 'let', value: i < argVals.length ? argVals[i] : UNDEFINED, initialized: true })
 
   context.frames.push({ frameId: context.nextFrameId++, name, scopes: [paramScope] })
+  context.pendingRoots.pop() // args are now rooted via the param bindings
   const completion = yield* execBlock(fn.body, context)
   context.frames.pop()
   return completion?.type === 'return' ? completion.value : UNDEFINED
@@ -625,7 +693,14 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
       const expr = node.namedChildren[0]
       const value = expr ? yield* evalExpr(expr, context) : UNDEFINED
       setCurrentNode(context, node)
+      // `value` is airborne: evaluated but not yet bound anywhere, held only on
+      // this generator frame across the yield below — at which the per-step GC
+      // runs. Root it so a freshly-returned object (`return { value, next }` in
+      // a factory) is not swept before the caller binds it (else the caller
+      // receives a dangling ref and the heap empties).
+      context.pendingRoots.push([value])
       yield
+      context.pendingRoots.pop()
       return { type: 'return', value }
     }
 

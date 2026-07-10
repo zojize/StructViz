@@ -67,6 +67,7 @@ export function createJsInterpreter(): JsInterpreter {
     nextFrameId: 1,
     events,
     emit,
+    pendingRoots: [],
   }
   let gen: Generator<void, void> | undefined
 
@@ -82,6 +83,7 @@ export function createJsInterpreter(): JsInterpreter {
     context.stepCount = 0
     context.nextFrameId = 1
     context.events.length = 0
+    context.pendingRoots.length = 0
     gen = undefined
   }
 

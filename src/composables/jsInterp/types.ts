@@ -191,6 +191,23 @@ export interface JsContext {
   events: InterpEvent[]
   /** Append one event to the current batch (used by evaluate / heap / gc). */
   emit: (event: InterpEvent) => void
+  /**
+   * In-flight GC roots: values already evaluated but not yet landed in a
+   * binding or a reachable heap object — held only on the JS/generator stack
+   * across a `yield`. The per-step collector runs AT a yield, so without these
+   * a fresh value that is airborne at that moment (a return value awaiting its
+   * completion; accumulated call arguments while a sibling argument's call
+   * yields; a literal under construction while a nested call yields; a binary
+   * LHS awaiting its RHS) would be swept before the caller can root it — e.g.
+   * `return { value, next }` in a factory, which the caller then receives as a
+   * dangling ref. The evaluator pushes a holder ARRAY at each such site and
+   * pops it once the values land; `gc.ts` marks from every holder IN ADDITION
+   * to frame bindings. Persists across steps (a push before a yield is popped
+   * on the next step's resume) and is emptied by balanced pops; reset() clears
+   * it. Each entry is a live array the evaluator may keep appending to (the
+   * argument accumulator), so GC always sees the current contents.
+   */
+  pendingRoots: JsValue[][]
 }
 
 // ── Errors ────────────────────────────────────────────────────────
