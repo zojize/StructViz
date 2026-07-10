@@ -15,11 +15,13 @@ interface UseMonacoEditorOptions {
   code: Ref<string>
   /**
    * Source language for syntax highlighting. Defaults to 'cpp'. Switching
-   *  this (e.g. cpp ⇄ mips on the LanguageSwitcher) re-tokenizes the
-   *  existing model in place via `setModelLanguage` rather than recreating
-   *  the editor.
+   *  this (e.g. cpp ⇄ mips ⇄ javascript on the LanguageSwitcher) re-tokenizes
+   *  the existing model in place via `setModelLanguage` rather than
+   *  recreating the editor. 'javascript' is one of Monaco's built-in
+   *  languages (like 'cpp') — no custom tokenizer registration needed
+   *  (contrast 'mips', which requires `registerMipsLanguage()` above).
    */
-  language?: Ref<'cpp' | 'mips'>
+  language?: Ref<'cpp' | 'mips' | 'javascript'>
 }
 
 /**
@@ -48,7 +50,7 @@ export function findEnclosingFunction(node: SyntaxNode): SyntaxNode {
 }
 
 export function useMonacoEditor(options: UseMonacoEditorOptions) {
-  const { container, prefixCode = ref(''), code, language = ref<'cpp' | 'mips'>('cpp') } = options
+  const { container, prefixCode = ref(''), code, language = ref<'cpp' | 'mips' | 'javascript'>('cpp') } = options
 
   const editor = shallowRef<monaco.editor.IStandaloneCodeEditor>()
   const decorations = shallowRef<monaco.editor.IEditorDecorationsCollection>()

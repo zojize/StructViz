@@ -4,6 +4,7 @@
   "scripts": {
     "build": "vite build",
     "build:tree-sitter-cpp": "tree-sitter build --wasm node_modules/tree-sitter-cpp -o public/tree-sitter-cpp.wasm",
+    "build:tree-sitter-javascript": "tree-sitter build --wasm node_modules/tree-sitter-javascript -o public/tree-sitter-javascript.wasm",
     "dev": "vite --port 3333 --open",
     "lint": "eslint .",
     "typecheck": "vue-tsc",
@@ -48,6 +49,7 @@
     "taze": "^19.14.1",
     "tree-sitter-cli": "^0.26.10",
     "tree-sitter-cpp": "^0.23.4",
+    "tree-sitter-javascript": "^0.25.0",
     "typescript": "^6.0.3",
     "unocss": "^66.7.5",
     "unplugin-vue-macros": "^2.14.5",

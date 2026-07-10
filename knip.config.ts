@@ -31,6 +31,7 @@ const config: KnipConfig = {
     '@vue-macros/volar',
     // Used in build script
     'tree-sitter-cpp',
+    'tree-sitter-javascript',
     // Virtual module from UnoCSS
     'uno.css',
   ],

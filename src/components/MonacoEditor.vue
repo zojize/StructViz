@@ -8,7 +8,7 @@ const props = defineProps<{
    *  layout slot is yet available). */
   target?: HTMLElement | null
   /** Source language for syntax highlighting. Defaults to 'cpp'. */
-  lang?: 'cpp' | 'mips'
+  lang?: 'cpp' | 'mips' | 'javascript'
 }>()
 
 const code = defineModel<string>('code', { required: true })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
-import type { AdapterHandle } from '~/composables/adapters/types'
+import type { AdapterEvent, AdapterHandle } from '~/composables/adapters/types'
 import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
@@ -22,6 +22,7 @@ import { useCppAdapter } from '~/composables/adapters/cpp'
 import { provideCppInternals } from '~/composables/adapters/cppInternals'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
+import { CONTRACT_VERSION } from '~/composables/adapters/types'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -54,6 +55,12 @@ const mipsTemplates = Object.fromEntries(Object.entries(
 const mipsTemplateNames = Object.keys(mipsTemplates)
 const selectedMipsTemplate = useLocalStorage('selected-mips-template', 'sum-1-to-n')
 
+const jsTemplates = Object.fromEntries(Object.entries(
+  import.meta.glob('~/templates/javascript/*.js', { eager: true, import: 'default', query: '?raw' }),
+).map(([path, code]) => [path.match(/([^/]+)\.js$/)![1], code] as [string, string]))
+const jsTemplateNames = Object.keys(jsTemplates)
+const selectedJsTemplate = useLocalStorage('selected-js-template', 'blank')
+
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 
 // Legacy migration: 'mips-spim' merged into 'mips' when the hand-written
@@ -69,9 +76,15 @@ if (selectedMipsTemplate.value === 'array-sum-spim')
 
 const isMipsLike = computed(() => language.value === 'mips')
 const selectedTemplateName = computed({
-  get: () => isMipsLike.value ? selectedMipsTemplate.value : selectedCppTemplate.value,
+  get: () => {
+    if (language.value === 'javascript')
+      return selectedJsTemplate.value
+    return isMipsLike.value ? selectedMipsTemplate.value : selectedCppTemplate.value
+  },
   set: (v) => {
-    if (isMipsLike.value)
+    if (language.value === 'javascript')
+      selectedJsTemplate.value = v
+    else if (isMipsLike.value)
       selectedMipsTemplate.value = v
     else selectedCppTemplate.value = v
   },
@@ -80,6 +93,8 @@ const selectedTemplateName = computed({
 function templateSourceFor(lang: AppLanguage, name: string): string {
   if (lang === 'mips')
     return mipsTemplates[name] ?? ''
+  if (lang === 'javascript')
+    return jsTemplates[name] ?? ''
   return templates[name] ?? ''
 }
 
@@ -107,12 +122,36 @@ Parser.init().then(() => Language.load('tree-sitter-cpp.wasm')).then((language) 
   parser.value = p
 })
 
+// JS grammar loads alongside cpp — same Parser.init()/Language.load() flow,
+// its own Parser instance so cpp parsing is unaffected. Task 4 (B3) wires
+// the resulting tree into an interpreter; today `jsTree` (below) only
+// proves the grammar parses user code (feeds the step button's data-ready,
+// mirroring what `tree` already does for cpp) — no adapter consumes it yet.
+const jsParser = shallowRef<Parser>(undefined!)
+const jsLanguage = shallowRef<Language>()
+Parser.init().then(() => Language.load('tree-sitter-javascript.wasm')).then((language) => {
+  const p = new Parser()
+  p.setLanguage(language)
+  jsLanguage.value = language
+  jsParser.value = p
+})
+
 const tree = computed(() => {
   // Tree-sitter is a cpp-only concern; MIPS has no syntax tree (SPIM drives
   // line highlighting from disassembly annotations instead).
   if (language.value !== 'cpp' || !parser.value)
     return undefined
   const result = parser.value.parse(code.value)
+  return result ? markRaw(result) : undefined
+})
+
+const jsTree = computed(() => {
+  // Parse only when javascript is active — mirrors `tree`'s cpp-only gate
+  // above so switching languages never runs the wrong grammar over the
+  // wrong source.
+  if (language.value !== 'javascript' || !jsParser.value)
+    return undefined
+  const result = jsParser.value.parse(code.value)
   return result ? markRaw(result) : undefined
 })
 
@@ -136,8 +175,39 @@ provideCppInternals({ context })
 // state the step button advances (not a separate copy).
 const cppAdapter = useCppAdapter(cppInterp)
 const jsspimAdapter = useJsSpimAdapter(code)
+/**
+ * JavaScript has no interpreter yet (Task 4/B3) and no adapter yet
+ * (Task 6/B5). Of the two least-code inert options (special-case
+ * handleStep/handleRun/activeIsActive to no-op, or a stub AdapterHandle),
+ * this stub wins: wiring it through the normal pickAdapter/activeAdapter
+ * path means every other call site (handleStep, handleRun, runStep, the
+ * viz panes reading `activeAdapter.value.*`) keeps working unmodified —
+ * halted:true + no-op init/step already make stepping/running inert, and
+ * all-null lenses make every viz pane honestly empty, with zero added
+ * per-language branches beyond activeIsActive below.
+ */
+const jsAdapter: AdapterHandle = {
+  id: 'javascript',
+  contractVersion: CONTRACT_VERSION,
+  state: { halted: true, pc: null, currentLocation: null, stdout: '', error: null },
+  version: shallowRef(0),
+  recentEvents: shallowRef<AdapterEvent[]>([]),
+  memory: null,
+  registers: null,
+  disassembly: null,
+  symbols: null,
+  values: null,
+  init: () => {},
+  step: () => ({ done: true, hitBreakpoint: false }),
+  reset: () => {},
+  dispose: () => {},
+}
 function pickAdapter(lang: AppLanguage): AdapterHandle {
-  return lang === 'mips' ? jsspimAdapter : cppAdapter
+  if (lang === 'mips')
+    return jsspimAdapter
+  if (lang === 'javascript')
+    return jsAdapter
+  return cppAdapter
 }
 const activeAdapter = shallowRef<AdapterHandle>(pickAdapter(language.value))
 watch(language, (lang) => {
@@ -146,10 +216,14 @@ watch(language, (lang) => {
 provideAdapterRegistry(activeAdapter)
 
 /** True when the active language has live execution (not halted / pre-init).
- *  SPIM has no underlying composable, so we read adapter state directly; cpp
- *  falls through to the interpreter's isActive ref. */
+ *  SPIM and the JS stub have no underlying composable, so we read adapter
+ *  state directly; cpp falls through to the interpreter's isActive ref. */
 function activeIsActive(): boolean {
-  return language.value === 'mips' ? !jsspimAdapter.state.halted : cppInterp.isActive.value
+  if (language.value === 'mips')
+    return !jsspimAdapter.state.halted
+  if (language.value === 'javascript')
+    return !jsAdapter.state.halted
+  return cppInterp.isActive.value
 }
 
 /** Reset execution state through the active adapter. cppAdapter.reset()
@@ -467,6 +541,15 @@ watch(selectedMipsTemplate, (name) => {
     editorRef.value?.setTemplateCode(tmpl)
 })
 
+watch(selectedJsTemplate, (name) => {
+  if (language.value !== 'javascript')
+    return
+  pause()
+  const tmpl = jsTemplates[name]
+  if (tmpl)
+    editorRef.value?.setTemplateCode(tmpl)
+})
+
 watch(language, (lang) => {
   pause()
   // Cross-language state that doesn't auto-reset: foreign-code zone (only
@@ -510,6 +593,8 @@ const CPP_TEMPLATE_CATEGORIES: ReadonlyArray<{ title: string, match: (name: stri
 const templateSections = computed<Array<{ title: string | null, names: string[] }>>(() => {
   if (isMipsLike.value)
     return [{ title: null, names: mipsTemplateNames }]
+  if (language.value === 'javascript')
+    return [{ title: null, names: jsTemplateNames }]
 
   const remaining = new Set(cppTemplateNames)
   const sections: Array<{ title: string | null, names: string[] }> = []
@@ -774,7 +859,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
           <button v-else data-testid="btn-run" class="icon-btn" title="Run" @click="handleRun()">
             <div class="i-carbon-play-filled" />
           </button>
-          <button data-testid="btn-step" :data-step="context.memoryVersion" :data-ready="!!tree" class="icon-btn" title="Step" @click="handleStep()">
+          <button data-testid="btn-step" :data-step="context.memoryVersion" :data-ready="language === 'javascript' ? !!jsTree : !!tree" class="icon-btn" title="Step" @click="handleStep()">
             <div class="i-carbon-skip-forward-filled" />
           </button>
         </div>
@@ -888,7 +973,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
          set), the editor renders here instead of becoming a stray
          flex-child of the page. -->
     <div class="hidden">
-      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" :lang="isMipsLike ? 'mips' : 'cpp'" />
+      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" :lang="isMipsLike ? 'mips' : language === 'javascript' ? 'javascript' : 'cpp'" />
     </div>
   </div>
 
