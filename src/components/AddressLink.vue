@@ -14,6 +14,13 @@ const props = defineProps<{
    *  start a curve from the underline's center. Optional because
    *  AddressLink is also used in contexts where no arrow applies. */
   sourceLoc?: Loc
+  /** Producer's own null verdict for this pointer target (PointerView.isNull).
+   *  Object producers mint null targets as an addressless Loc (`address:
+   *  null`, `key: 'null'`) — they never fabricate NULL_ADDRESS — so the
+   *  byte-address fallback below can't see it; this is how that verdict
+   *  reaches the view. Undefined when the caller isn't rendering a resolved
+   *  pointer target (e.g. a plain referrer loc), falling back below. */
+  isNull?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -21,10 +28,12 @@ const emit = defineEmits<{
   hover: [loc: Loc | null]
 }>()
 
-// Byte-NULL detection is a byte-producer concept (`address === 0`); object
-// producers never mint a null-target link (PointerView.isNull is handled
-// upstream), so their addressless locs simply render their key.
-const isNull = computed(() => props.loc.address === NULL_ADDRESS)
+// Byte producers mint NULL as `address === 0` (NULL_ADDRESS) and never pass
+// `isNull` explicitly, so the fallback below still catches them. Object
+// producers mint null targets as an addressless Loc instead — they never
+// fabricate numeric addresses — so they DO mint null-target links, and the
+// prop is how their PointerView.isNull verdict reaches this view.
+const isNull = computed(() => props.isNull ?? (props.loc.address === NULL_ADDRESS))
 const label = computed(() => isNull.value ? 'NULL' : formatLoc(props.loc))
 
 // Inject optionally — AddressLink is used outside MemoryMap too (Monaco side

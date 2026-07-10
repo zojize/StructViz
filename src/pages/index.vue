@@ -217,8 +217,8 @@ provideAdapterRegistry(activeAdapter)
 const hasMemory = computed(() => activeAdapter.value.memory !== null)
 
 /** True when the active language has live execution (not halted / pre-init).
- *  SPIM and the JS stub have no underlying composable, so we read adapter
- *  state directly; cpp falls through to the interpreter's isActive ref. */
+ *  MIPS and JS both read their adapter's `state.halted` directly; cpp falls
+ *  through to the interpreter's isActive ref. */
 function activeIsActive(): boolean {
   if (language.value === 'mips')
     return !jsspimAdapter.state.halted
@@ -839,30 +839,20 @@ function handlePause() {
 }
 
 function runStep() {
-  try {
-    // Only the cpp arena is snapshot-diffed; MIPS change tracking rides the
-    // adapter's write-event stream (see changedAddresses).
-    if (language.value === 'cpp')
-      previousSnapshot.value = snapshotSpace(context.memory.space)
-    // Drive execution through the adapter so its event log (recentEvents) is
-    // populated for downstream consumers (e.g. useStepHighlights). The
-    // adapter wraps the underlying composable's step, so legacy state stays
-    // in sync; we just gain the event emission.
-    const result = activeAdapter.value.step()
-    if (result.done || result.hitBreakpoint)
-      pause()
-  }
-  catch (e) {
-    const err = e as Error
-    console.error(err, context.currentNode)
-    executionError.value = {
-      message: err.message || 'Runtime error',
-      line: context.currentNode ? context.currentNode.startPosition.row + 1 : undefined,
-    }
-    if (context.currentNode)
-      editorRef.value?.highlightError(context.currentNode, err.message || 'Error')
+  // Only the cpp arena is snapshot-diffed; MIPS change tracking rides the
+  // adapter's write-event stream (see changedAddresses).
+  if (language.value === 'cpp')
+    previousSnapshot.value = snapshotSpace(context.memory.space)
+  // Drive execution through the adapter so its event log (recentEvents) is
+  // populated for downstream consumers (e.g. useStepHighlights). The adapter
+  // wraps the underlying composable's step, so legacy state stays in sync;
+  // we just gain the event emission. No try/catch here: every producer
+  // (cpp/jsspim/js) catches its own runtime errors internally and reports
+  // them via `state.error` instead of throwing, which the adapter error
+  // watch turns into the ErrorToast + editor highlight.
+  const result = activeAdapter.value.step()
+  if (result.done || result.hitBreakpoint)
     pause()
-  }
 }
 
 function handleStep() {

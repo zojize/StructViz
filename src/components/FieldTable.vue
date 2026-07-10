@@ -250,6 +250,7 @@ function onRefHover(loc: Loc | null) {
             <AddressLink
               v-if="field.node.kind === 'pointer'"
               :loc="targetOf(field.node)"
+              :is-null="field.node.pointer?.isNull"
               @navigate="onNavigate"
             />
             <span v-else :class="valueClass(field.node)">{{ field.node.display }}</span>

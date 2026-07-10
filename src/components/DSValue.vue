@@ -81,6 +81,7 @@ function isRhs(n: ValueNode): boolean {
   <AddressLink
     v-else-if="isPointer"
     :loc="pointerTarget"
+    :is-null="node.pointer?.isNull"
     @navigate="emit('navigate', $event)"
     @hover="emit('hoverNode', $event)"
   />
