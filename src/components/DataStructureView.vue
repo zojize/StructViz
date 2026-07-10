@@ -14,13 +14,15 @@ import { usePointerGraph } from '~/composables/usePointerGraph'
 import { useTreePlacement } from '~/composables/useTreePlacement'
 
 const props = defineProps<{
-  selectedAddress?: number | null
+  /** Selected root loc (Loc-keyed, design §4). Byte producers pass byteLoc;
+   *  the JS producer passes a card's synthetic `#id`/`f<id>:<name>` Loc. */
+  selectedLoc?: Loc | null
   statementLhsAddresses?: ReadonlySet<number>
   statementRhsAddresses?: ReadonlySet<number>
 }>()
 
 const emit = defineEmits<{
-  selectNode: [address: number]
+  selectNode: [loc: Loc]
 }>()
 
 /** Hysteresis threshold for pointer-card relocation: only move a placed
@@ -52,10 +54,10 @@ function isNodeHighlighted(loc: Loc): boolean {
   return hover.loc.value?.key === loc.key
 }
 
-/** Selection stays numeric (byte-view selection state, design §4); compare
- *  via `loc.address` with a null guard so addressless locs never match. */
+/** Selection is Loc-keyed (design §4 / step-5 T7): compare on `loc.key`, so an
+ *  addressless JS card selects exactly like a byte-backed cpp allocation. */
 function isNodeSelected(loc: Loc): boolean {
-  return loc.address !== null && props.selectedAddress === loc.address
+  return props.selectedLoc != null && props.selectedLoc.key === loc.key
 }
 
 function isStatementLhs(loc: Loc): boolean {
@@ -546,11 +548,13 @@ function autoScaleToFit() {
   panOffset.y = ch / 2 - z * cy
 }
 
-// Auto-pan to selected node
-watch(() => props.selectedAddress, (addr) => {
-  if (addr === null)
+// Auto-pan to selected node. The testid is keyed on `loc.key` (not address) so
+// the addressless JS producer pans too; querySelector takes the key verbatim in
+// the quoted attribute selector (`#`, `:`, `.` are literal inside the quotes).
+watch(() => props.selectedLoc, (loc) => {
+  if (loc == null)
     return
-  panToElement(`[data-testid="ds-node-${addr}"], [data-testid="ds-item-${addr}"]`)
+  panToElement(`[data-testid="ds-item-${loc.key}"]`)
 })
 
 // ---- Pointer-arrow hover wiring ----
@@ -580,11 +584,11 @@ function onItemLeave() {
   hover.setHover(null, null)
 }
 
-/** DSValue's navigate bubbles a target Loc; selection is byte-view numeric
- *  state, so only byte-backed targets select (null-address locs are inert). */
+/** Card click / DSValue navigate bubbles a target Loc up as the selection.
+ *  Loc-keyed (design §4): an addressless JS target (`#id`) selects just like a
+ *  byte-backed cpp allocation — the host resolves it via `values.at(Loc)`. */
 function onNavigate(loc: Loc) {
-  if (loc.address !== null)
-    emit('selectNode', loc.address)
+  emit('selectNode', loc)
 }
 
 /** True when a CanvasArrow hover is pointing at the pointer this card holds
@@ -680,7 +684,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       <div
         v-for="node in roots"
         :key="node.loc.key"
-        :data-testid="`ds-item-${node.loc.address}`"
+        :data-testid="`ds-item-${node.loc.key}`"
         :data-drag-key="`item-${node.loc.key}`"
         :data-place-key="`item-${node.loc.key}`"
         class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"

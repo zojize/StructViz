@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type { ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/composables/adapters/values'
 import FieldTable from '~/components/FieldTable.vue'
 import { formatSymbol } from '~/composables/interpreter/helpers'
 
 defineProps<{
-  selectedAddress: number | null
-  /** Root value node for the selected address; null when the click landed
+  /** Root value node for the selected location; null when the click landed
    *  outside any live allocation (raw bytes case) or the language has no
    *  values lens (MIPS). */
   selectedNode: ValueNode | null
@@ -40,7 +39,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
-  navigate: [address: number]
+  navigate: [loc: Loc]
   close: []
 }>()
 </script>

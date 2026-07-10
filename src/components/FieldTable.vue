@@ -28,7 +28,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  navigate: [address: number]
+  navigate: [loc: Loc]
 }>()
 
 const adapter = useActiveAdapter()
@@ -97,11 +97,11 @@ const referencedBy = computed((): Loc[] =>
   (adapter.value.values?.referrersOf(props.node.loc) ?? []).map(r => r.loc),
 )
 
-/** AddressLink navigation bubbles a Loc; the detail-panel navigate channel
- *  is byte-view numeric selection state, so only byte-backed locs emit. */
+/** AddressLink / DSValue navigation bubbles a Loc straight up as the new
+ *  selection (Loc-keyed navigate channel, design §4). An addressless JS target
+ *  (`#id` heap card) navigates just like a byte-backed cpp allocation. */
 function onNavigate(loc: Loc) {
-  if (loc.address !== null)
-    emit('navigate', loc.address)
+  emit('navigate', loc)
 }
 
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
 import type { AdapterHandle } from '~/composables/adapters/types'
+import type { Loc } from '~/composables/adapters/values'
 import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
@@ -23,6 +24,7 @@ import { provideCppInternals } from '~/composables/adapters/cppInternals'
 import { useJsAdapter } from '~/composables/adapters/js'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
+import { byteLoc } from '~/composables/adapters/values'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -269,9 +271,23 @@ const changedAddresses = computed<ReadonlySet<number>>(() => {
   return readonly(set)
 })
 const { lhsAddresses, rhsAddresses } = useStatementAddresses(context, isActive)
-const selectedAddress = shallowRef<number | null>(null)
-/** Byte address selected via a click in the ByteMap view (null when using AllocationMap). */
-const selectedByteAddress = shallowRef<number | null>(null)
+/**
+ * Host selection is Loc-keyed (design §4 / step-5 T7). `selectedLoc` is the
+ * selected allocation/object ROOT: byte producers store `byteLoc(base)`, the
+ * JS object-graph producer stores the card's synthetic `#id`/`f<id>:<name>`
+ * Loc. `selectedByteLoc` is the byte-precise ByteMap click (byte producers
+ * only — JS has no byte grid, so it is never set there). The two numeric
+ * computeds derive the addresses the byte-view internals (MemoryMap ring,
+ * pinned arrow, raw-byte detail) still speak; they are null for an addressless
+ * (JS) selection — which is exactly why a JS card click now resolves through
+ * `selectedLoc` (`values.at(Loc)`) instead of an address that was always null.
+ */
+const selectedLoc = shallowRef<Loc | null>(null)
+const selectedByteLoc = shallowRef<Loc | null>(null)
+/** Numeric selection views for byte-view-internal geometry (null for JS). */
+const selectedAddress = computed(() => selectedLoc.value?.address ?? null)
+/** Byte address selected via a click in the ByteMap view (null for AllocationMap / JS). */
+const selectedByteAddress = computed(() => selectedByteLoc.value?.address ?? null)
 /** Byte-level detail for the selected byte address, computed for FieldTable. */
 const selectedByteDetail = computed(() => {
   const addr = selectedByteAddress.value
@@ -337,9 +353,13 @@ const selectedRawByte = computed(() => {
  *  null when nothing live owns it / the language has no values lens (MIPS).
  *  values.at self-taps the adapter version. */
 const selectedNode = computed(() => {
-  if (selectedAddress.value === null)
+  const loc = selectedLoc.value
+  if (loc === null)
     return null
-  return activeAdapter.value.values?.at(selectedAddress.value)?.root ?? null
+  // Loc overload of at(): resolves for byte producers (byteLoc) AND the
+  // addressless JS producer — the whole reason selection migrated off raw
+  // addresses (a JS card's at(number) was always null → FieldTable never opened).
+  return activeAdapter.value.values?.at(loc)?.root ?? null
 })
 
 // Provide the shared hover-highlight store. Descendants (MemoryMap,
@@ -641,8 +661,8 @@ function saveToUrl() {
 // ---- Actions ----
 
 function clearSelection() {
-  selectedAddress.value = null
-  selectedByteAddress.value = null
+  selectedLoc.value = null
+  selectedByteLoc.value = null
 }
 
 /** Handle a click on an allocation cell in AllocationMap (toggle selection). */
@@ -652,8 +672,8 @@ function onMemoryMapSelectCell(addr: number) {
     clearSelection()
     return
   }
-  selectedByteAddress.value = null
-  selectedAddress.value = selectedAddress.value === addr ? null : addr
+  selectedByteLoc.value = null
+  selectedLoc.value = selectedLoc.value?.address === addr ? null : byteLoc(addr)
 }
 
 /** Handle a click on a raw byte cell in ByteMap. Any byte is selectable —
@@ -662,15 +682,16 @@ function onMemoryMapSelectCell(addr: number) {
  *  raw value, written/uninitialized status), so opening the detail panel
  *  for them is honest. Re-clicking the selected byte deselects it. */
 function onMemoryMapSelectByteCell(addr: number) {
-  if (selectedByteAddress.value === addr) {
+  if (selectedByteLoc.value?.address === addr) {
     clearSelection()
     return
   }
-  // Owning allocation base (the leaf's root), or null when the byte sits
-  // outside any live allocation (MIPS sw target, dead/uninitialized byte).
+  // Owning allocation root loc (already byteLoc-shaped for byte producers), or
+  // null when the byte sits outside any live allocation (MIPS sw target,
+  // dead/uninitialized byte).
   const root = activeAdapter.value.values?.at(addr)?.root
-  selectedByteAddress.value = addr
-  selectedAddress.value = root?.loc.address ?? null
+  selectedByteLoc.value = byteLoc(addr)
+  selectedLoc.value = root?.loc ?? null
 }
 
 function handleReset() {
@@ -883,7 +904,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       v-if="isMobile"
       ref="mobile-layout"
       v-model:mobile-tab="mobileTab"
-      :show-detail="(selectedByteAddress !== null || selectedAddress !== null) && !running"
+      :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
       <template #error-toast>
         <ErrorToast :error="executionError" @close="executionError = null" />
@@ -903,20 +924,19 @@ const editorTarget = computed<HTMLElement | null>(() => {
         <DisassemblyView v-if="activeAdapter.disassembly" />
         <DataStructureView
           v-else
-          :selected-address="selectedAddress"
+          :selected-loc="selectedLoc"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          @select-node="selectedAddress = $event"
+          @select-node="selectedLoc = $event"
         />
       </template>
       <template #detail-panel>
         <DetailPanel
-          :selected-address="selectedAddress"
           :selected-node="selectedNode"
           :selected-byte-detail="selectedByteDetail"
           :selected-raw-byte="selectedRawByte"
           :changed-addresses="changedAddresses"
-          @navigate="selectedAddress = $event"
+          @navigate="selectedLoc = $event"
           @close="clearSelection()"
         />
       </template>
@@ -926,7 +946,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       ref="desktop-layout"
       :class="isMobile && 'hidden!'"
       :terminal-visible="terminalVisible"
-      :show-detail="(selectedByteAddress !== null || selectedAddress !== null) && !running"
+      :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
       <template #terminal>
         <Terminal @close="terminalVisible = false" />
@@ -949,20 +969,19 @@ const editorTarget = computed<HTMLElement | null>(() => {
         <DisassemblyView v-if="activeAdapter.disassembly" />
         <DataStructureView
           v-else
-          :selected-address="selectedAddress"
+          :selected-loc="selectedLoc"
           :statement-lhs-addresses="lhsAddresses"
           :statement-rhs-addresses="rhsAddresses"
-          @select-node="selectedAddress = $event"
+          @select-node="selectedLoc = $event"
         />
       </template>
       <template #detail-panel>
         <DetailPanel
-          :selected-address="selectedAddress"
           :selected-node="selectedNode"
           :selected-byte-detail="selectedByteDetail"
           :selected-raw-byte="selectedRawByte"
           :changed-addresses="changedAddresses"
-          @navigate="selectedAddress = $event"
+          @navigate="selectedLoc = $event"
           @close="clearSelection()"
         />
       </template>
