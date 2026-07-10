@@ -1,0 +1,659 @@
+import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { Completion, JsBinding, JsContext, JsScope, JsValue } from './types'
+import { arrayLength, arrayPop, arrayPush, getProp, setElement } from './heap'
+import {
+  JsConstAssignError,
+  JsInterpreterError,
+  JsNotAFunctionError,
+  JsReferenceError,
+  JsTDZError,
+  JsUnsupportedError,
+  UNDEFINED,
+} from './types'
+import { applyBinary, applyUnary, formatLogArgs, isTruthy, jsToNumber, jsToString } from './values'
+
+/**
+ * Recursion guard — deep enough for teaching recursion, low enough that true
+ *  infinite recursion errors out well before the host's step cap.
+ */
+const MAX_CALL_DEPTH = 512
+
+/**
+ * Friendly names for out-of-subset constructs, so errors NAME what was
+ *  rejected instead of leaking a bare tree-sitter node type.
+ */
+const FRIENDLY: Record<string, string> = {
+  arrow_function: 'arrow function',
+  class_declaration: 'class declaration',
+  class: 'class',
+  method_definition: 'class method',
+  template_string: 'template string',
+  try_statement: 'try/catch',
+  throw_statement: 'throw statement',
+  switch_statement: 'switch statement',
+  new_expression: 'new expression',
+  spread_element: 'spread (...) element',
+  rest_pattern: 'rest parameter',
+  assignment_pattern: 'default parameter',
+  object_pattern: 'destructuring pattern',
+  array_pattern: 'destructuring pattern',
+  await_expression: 'await',
+  yield_expression: 'yield',
+  regex: 'regular expression',
+  for_in_statement: 'for-in / for-of loop',
+  function_expression: 'function expression',
+  ternary_pattern: 'ternary pattern',
+  labeled_statement: 'labeled statement',
+}
+
+function friendly(node: SyntaxNode): string {
+  return FRIENDLY[node.type] ?? node.type
+}
+
+function setCurrentNode(context: JsContext, node: SyntaxNode): void {
+  context.currentNode = node
+}
+
+// ── Environment ───────────────────────────────────────────────────
+
+function currentFrame(context: JsContext) {
+  return context.frames[context.frames.length - 1]
+}
+
+function innermostScope(context: JsContext): JsScope {
+  const frame = currentFrame(context)
+  return frame.scopes[frame.scopes.length - 1]
+}
+
+/**
+ * Resolve `name` under the flat teaching scope model: current frame's scopes
+ * (innermost→outermost), then the GLOBAL frame's scopes — never the caller's.
+ * A callee therefore sees its own locals + globals but not the caller's locals.
+ */
+function resolveBinding(context: JsContext, name: string): JsBinding | null {
+  const top = currentFrame(context)
+  for (let i = top.scopes.length - 1; i >= 0; i--) {
+    const b = top.scopes[i].get(name)
+    if (b)
+      return b
+  }
+  const global = context.frames[0]
+  if (global !== top) {
+    for (let i = global.scopes.length - 1; i >= 0; i--) {
+      const b = global.scopes[i].get(name)
+      if (b)
+        return b
+    }
+  }
+  return null
+}
+
+/**
+ * Hoist a block's `let`/`const` (as uninitialized → TDZ) and register its
+ * function declarations (callable before their definition line, JS-style).
+ * Runs once when a scope is entered, over the block's direct children.
+ */
+function hoistScope(context: JsContext, scope: JsScope, statements: SyntaxNode[]): void {
+  for (const stmt of statements) {
+    if (stmt.type === 'lexical_declaration') {
+      const kind = stmt.childForFieldName('kind')?.text === 'const' ? 'const' : 'let'
+      for (const decl of stmt.namedChildren) {
+        if (decl.type !== 'variable_declarator')
+          continue
+        const name = decl.childForFieldName('name')!.text
+        scope.set(name, { kind, value: UNDEFINED, initialized: false })
+      }
+    }
+    else if (stmt.type === 'function_declaration') {
+      registerFunction(context, stmt)
+    }
+  }
+}
+
+function registerFunction(context: JsContext, node: SyntaxNode): void {
+  const name = node.childForFieldName('name')!.text
+  const paramsNode = node.childForFieldName('parameters')!
+  const params: string[] = []
+  for (const p of paramsNode.namedChildren) {
+    if (p.type !== 'identifier')
+      throw new JsUnsupportedError(friendly(p), p)
+    params.push(p.text)
+  }
+  context.functions[name] = { name, params, body: node.childForFieldName('body')! }
+}
+
+// ── String literals ───────────────────────────────────────────────
+
+const ESCAPES: Record<string, string> = {
+  '\\n': '\n',
+  '\\t': '\t',
+  '\\r': '\r',
+  '\\\\': '\\',
+  '\\\'': '\'',
+  '\\"': '"',
+  '\\`': '`',
+  '\\0': '\0',
+  '\\b': '\b',
+  '\\f': '\f',
+}
+
+function parseStringLiteral(node: SyntaxNode): string {
+  let out = ''
+  for (const child of node.namedChildren) {
+    if (child.type === 'string_fragment')
+      out += child.text
+    else if (child.type === 'escape_sequence')
+      out += ESCAPES[child.text] ?? child.text.slice(1)
+  }
+  return out
+}
+
+// ── lvalue ────────────────────────────────────────────────────────
+
+type LValue
+  = | { kind: 'binding', name: string, binding: JsBinding }
+    | { kind: 'prop', obj: import('./types').JsHeapObject, key: string }
+
+function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
+  if (typeof index === 'number')
+    return String(index)
+  if (typeof index === 'string')
+    return index
+  return jsToString(index, heap)
+}
+
+function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
+  switch (node.type) {
+    case 'identifier': {
+      const binding = resolveBinding(context, node.text)
+      if (!binding)
+        throw new JsReferenceError(node.text, node)
+      return { kind: 'binding', name: node.text, binding }
+    }
+    case 'member_expression': {
+      const objectNode = node.childForFieldName('object')!
+      const property = node.childForFieldName('property')!.text
+      const target = yield* evalExpr(objectNode, context)
+      const obj = expectObject(target, node, `${objectNode.text}.${property}`, context)
+      return { kind: 'prop', obj, key: property }
+    }
+    case 'subscript_expression': {
+      const objectNode = node.childForFieldName('object')!
+      const target = yield* evalExpr(objectNode, context)
+      const indexValue = yield* evalExpr(node.childForFieldName('index')!, context)
+      const obj = expectObject(target, node, objectNode.text, context)
+      return { kind: 'prop', obj, key: propKeyOf(indexValue, context.heap) }
+    }
+    default:
+      throw new JsUnsupportedError(`assignment target ${friendly(node)}`, node)
+  }
+}
+
+/**
+ * Narrow an assignment target's object to a live heap object, or throw the
+ *  matching TypeError (writing a property of null/undefined/primitive).
+ */
+function expectObject(v: JsValue, node: SyntaxNode, label: string, context: JsContext) {
+  if (typeof v === 'object' && v !== null && 'ref' in v)
+    return context.heap.get(v.ref)!
+  if (v === null || (typeof v === 'object' && 'undefined' in v))
+    throw new JsInterpreterError(`Cannot set properties of ${v === null ? 'null' : 'undefined'} (setting '${label}')`, node, 'type')
+  throw new JsInterpreterError(`Cannot create property '${label}' on ${typeof v}`, node, 'type')
+}
+
+function writeLValue(target: LValue, value: JsValue, node: SyntaxNode): void {
+  if (target.kind === 'binding') {
+    if (!target.binding.initialized)
+      throw new JsTDZError(target.name, node)
+    if (target.binding.kind === 'const')
+      throw new JsConstAssignError(target.name, node)
+    target.binding.value = value
+    return
+  }
+  const { obj, key } = target
+  if (obj.kind === 'array' && /^\d+$/.test(key))
+    setElement(obj, Number(key), value)
+  else
+    obj.props.set(key, value)
+}
+
+function readLValue(target: LValue, node: SyntaxNode): JsValue {
+  if (target.kind === 'binding') {
+    if (!target.binding.initialized)
+      throw new JsTDZError(target.name, node)
+    return target.binding.value
+  }
+  return getProp(target.obj, target.key)
+}
+
+// ── Expression evaluation ─────────────────────────────────────────
+
+function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
+  const heap = context.heap
+  switch (node.type) {
+    case 'number':
+      return Number(node.text)
+    case 'string':
+      return parseStringLiteral(node)
+    case 'true':
+      return true
+    case 'false':
+      return false
+    case 'null':
+      return null
+    case 'undefined':
+      return UNDEFINED
+    case 'identifier': {
+      const binding = resolveBinding(context, node.text)
+      if (!binding)
+        throw new JsReferenceError(node.text, node)
+      if (!binding.initialized)
+        throw new JsTDZError(node.text, node)
+      return binding.value
+    }
+    case 'parenthesized_expression':
+      return yield* evalExpr(node.namedChildren[0], context)
+    case 'binary_expression': {
+      const op = node.childForFieldName('operator')!.text
+      if (op === '&&') {
+        const lhs = yield* evalExpr(node.childForFieldName('left')!, context)
+        return isTruthy(lhs) ? yield* evalExpr(node.childForFieldName('right')!, context) : lhs
+      }
+      if (op === '||') {
+        const lhs = yield* evalExpr(node.childForFieldName('left')!, context)
+        return isTruthy(lhs) ? lhs : yield* evalExpr(node.childForFieldName('right')!, context)
+      }
+      if (op === '==' || op === '!=')
+        throw new JsUnsupportedError(`${op} operator (use ${op === '==' ? '===' : '!=='} for strict equality)`, node)
+      if (op === '&' || op === '|' || op === '^' || op === '<<' || op === '>>' || op === '>>>' || op === '??')
+        throw new JsUnsupportedError(`${op} operator`, node)
+      const lhs = yield* evalExpr(node.childForFieldName('left')!, context)
+      const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
+      return applyBinary(op, lhs, rhs, heap)
+    }
+    case 'unary_expression': {
+      const op = node.childForFieldName('operator')!.text
+      if (op !== '-' && op !== '+' && op !== '!')
+        throw new JsUnsupportedError(`${op} operator`, node)
+      const val = yield* evalExpr(node.childForFieldName('argument')!, context)
+      return applyUnary(op, val)
+    }
+    case 'update_expression': {
+      const argNode = node.childForFieldName('argument')!
+      const op = node.childForFieldName('operator')!.text
+      const isPostfix = node.firstChild!.isNamed
+      const target = yield* resolveLValue(argNode, context)
+      const old = jsToNumber(readLValue(target, node))
+      const next = op === '++' ? old + 1 : old - 1
+      writeLValue(target, next, node)
+      return isPostfix ? old : next
+    }
+    case 'ternary_expression': {
+      const cond = yield* evalExpr(node.childForFieldName('condition')!, context)
+      const branch = isTruthy(cond)
+        ? node.childForFieldName('consequence')!
+        : node.childForFieldName('alternative')!
+      return yield* evalExpr(branch, context)
+    }
+    case 'assignment_expression': {
+      const target = yield* resolveLValue(node.childForFieldName('left')!, context)
+      const value = yield* evalExpr(node.childForFieldName('right')!, context)
+      writeLValue(target, value, node)
+      return value
+    }
+    case 'augmented_assignment_expression': {
+      const op = node.childForFieldName('operator')!.text
+      const base = op.slice(0, -1)
+      if (base !== '+' && base !== '-' && base !== '*' && base !== '/' && base !== '%')
+        throw new JsUnsupportedError(`${op} operator`, node)
+      const target = yield* resolveLValue(node.childForFieldName('left')!, context)
+      const current = readLValue(target, node)
+      const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
+      const result = applyBinary(base, current, rhs, heap)
+      writeLValue(target, result, node)
+      return result
+    }
+    case 'object': {
+      const obj = heap.alloc('object')
+      for (const pair of node.namedChildren) {
+        if (pair.type !== 'pair')
+          throw new JsUnsupportedError(`object ${friendly(pair)}`, pair)
+        const keyNode = pair.childForFieldName('key')!
+        const key = keyNode.type === 'string' ? parseStringLiteral(keyNode) : keyNode.text
+        const value = yield* evalExpr(pair.childForFieldName('value')!, context)
+        obj.props.set(key, value)
+      }
+      return { ref: obj.id }
+    }
+    case 'array': {
+      const arr = heap.alloc('array')
+      let i = 0
+      for (const el of node.namedChildren) {
+        if (el.type === 'spread_element')
+          throw new JsUnsupportedError('spread (...) element', el)
+        setElement(arr, i++, yield* evalExpr(el, context))
+      }
+      return { ref: arr.id }
+    }
+    case 'member_expression': {
+      const objectNode = node.childForFieldName('object')!
+      const property = node.childForFieldName('property')!.text
+      const target = yield* evalExpr(objectNode, context)
+      return readMember(target, property, node, heap)
+    }
+    case 'subscript_expression': {
+      const target = yield* evalExpr(node.childForFieldName('object')!, context)
+      const index = yield* evalExpr(node.childForFieldName('index')!, context)
+      return readIndex(target, index, node, heap)
+    }
+    case 'call_expression':
+      return yield* evalCall(node, context)
+    default:
+      throw new JsUnsupportedError(friendly(node), node)
+  }
+}
+
+function readMember(target: JsValue, property: string, node: SyntaxNode, heap: JsContext['heap']): JsValue {
+  if (typeof target === 'object' && target !== null && 'ref' in target) {
+    const obj = heap.get(target.ref)!
+    if (obj.kind === 'array' && property === 'length')
+      return arrayLength(obj)
+    return getProp(obj, property)
+  }
+  if (typeof target === 'string')
+    return property === 'length' ? target.length : UNDEFINED
+  if (target === null || (typeof target === 'object' && 'undefined' in target))
+    throw new JsInterpreterError(`Cannot read properties of ${target === null ? 'null' : 'undefined'} (reading '${property}')`, node, 'type')
+  return UNDEFINED // number/boolean → no own props in the subset
+}
+
+function readIndex(target: JsValue, index: JsValue, node: SyntaxNode, heap: JsContext['heap']): JsValue {
+  if (typeof target === 'object' && target !== null && 'ref' in target) {
+    const obj = heap.get(target.ref)!
+    return getProp(obj, propKeyOf(index, heap))
+  }
+  if (typeof target === 'string') {
+    const i = jsToNumber(index)
+    return i >= 0 && i < target.length ? target[i] : UNDEFINED
+  }
+  if (target === null || (typeof target === 'object' && 'undefined' in target))
+    throw new JsInterpreterError(`Cannot read properties of ${target === null ? 'null' : 'undefined'} (reading '${propKeyOf(index, heap)}')`, node, 'type')
+  return UNDEFINED
+}
+
+// ── Calls ─────────────────────────────────────────────────────────
+
+function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
+  const funcNode = node.childForFieldName('function')!
+  const argNodes = node.childForFieldName('arguments')!.namedChildren
+
+  if (funcNode.type === 'member_expression') {
+    const objectNode = funcNode.childForFieldName('object')!
+    const method = funcNode.childForFieldName('property')!.text
+    // console.log — `console` is not a variable, so special-case before eval.
+    if (objectNode.type === 'identifier' && objectNode.text === 'console') {
+      if (method !== 'log')
+        throw new JsUnsupportedError(`console.${method}`, node)
+      const args: JsValue[] = []
+      for (const a of argNodes)
+        args.push(yield* evalExpr(a, context))
+      context.stdout += `${formatLogArgs(args, context.heap)}\n`
+      return UNDEFINED
+    }
+    // Array methods: only .push / .pop are in the subset.
+    const receiver = yield* evalExpr(objectNode, context)
+    if (typeof receiver !== 'object' || receiver === null || !('ref' in receiver))
+      throw new JsNotAFunctionError(`${objectNode.text}.${method}`, node)
+    const obj = context.heap.get(receiver.ref)!
+    if (obj.kind === 'array' && (method === 'push' || method === 'pop')) {
+      if (method === 'push') {
+        let len = arrayLength(obj)
+        for (const a of argNodes)
+          len = arrayPush(obj, yield* evalExpr(a, context))
+        return len
+      }
+      return arrayPop(obj)
+    }
+    throw new JsUnsupportedError(
+      obj.kind === 'array'
+        ? `array method .${method} (only .push and .pop are supported)`
+        : `method .${method}`,
+      node,
+    )
+  }
+
+  if (funcNode.type !== 'identifier')
+    throw new JsUnsupportedError(`call of ${friendly(funcNode)}`, node)
+
+  const name = funcNode.text
+  const fn = context.functions[name]
+  if (!fn) {
+    // Distinguish "declared but not a function" from "not defined".
+    const binding = resolveBinding(context, name)
+    if (binding)
+      throw new JsNotAFunctionError(name, node)
+    throw new JsReferenceError(name, node)
+  }
+
+  if (context.frames.length >= MAX_CALL_DEPTH)
+    throw new JsInterpreterError('Maximum call stack size exceeded', node, 'runtime')
+
+  // Evaluate arguments in the CALLER's scope, then bind to params in a fresh
+  // frame. Extra args are dropped; missing params bind to undefined.
+  const argVals: JsValue[] = []
+  for (const a of argNodes)
+    argVals.push(yield* evalExpr(a, context))
+
+  const paramScope: JsScope = new Map()
+  for (let i = 0; i < fn.params.length; i++)
+    paramScope.set(fn.params[i], { kind: 'let', value: argVals[i] ?? UNDEFINED, initialized: true })
+
+  context.frames.push({ frameId: context.nextFrameId++, name, scopes: [paramScope] })
+  const completion = yield* execBlock(fn.body, context)
+  context.frames.pop()
+  return completion?.type === 'return' ? completion.value : UNDEFINED
+}
+
+// ── Statement execution ───────────────────────────────────────────
+
+function* execBlock(node: SyntaxNode, context: JsContext): Generator<void, Completion> {
+  const frame = currentFrame(context)
+  const scope: JsScope = new Map()
+  frame.scopes.push(scope)
+  hoistScope(context, scope, node.namedChildren)
+  let completion: Completion
+  for (const stmt of node.namedChildren) {
+    completion = yield* execStmt(stmt, context)
+    if (completion)
+      break
+  }
+  frame.scopes.pop()
+  return completion
+}
+
+function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Completion> {
+  switch (node.type) {
+    case 'statement_block':
+      return yield* execBlock(node, context)
+
+    case 'lexical_declaration': {
+      for (const decl of node.namedChildren) {
+        if (decl.type !== 'variable_declarator')
+          continue
+        const name = decl.childForFieldName('name')!.text
+        const valueNode = decl.childForFieldName('value')
+        const value = valueNode ? yield* evalExpr(valueNode, context) : UNDEFINED
+        const binding = innermostScope(context).get(name)!
+        binding.value = value
+        binding.initialized = true
+      }
+      setCurrentNode(context, node)
+      yield
+      return undefined
+    }
+
+    case 'expression_statement': {
+      const inner = node.namedChildren[0]
+      if (inner)
+        yield* evalExpr(inner, context)
+      setCurrentNode(context, node)
+      yield
+      return undefined
+    }
+
+    case 'if_statement': {
+      const condNode = node.childForFieldName('condition')!
+      const cond = yield* evalExpr(condNode, context)
+      setCurrentNode(context, condNode)
+      yield
+      if (isTruthy(cond))
+        return yield* execStmt(node.childForFieldName('consequence')!, context)
+      const alt = node.childForFieldName('alternative')
+      if (alt)
+        return yield* execStmt(alt, context)
+      return undefined
+    }
+
+    case 'else_clause':
+      return yield* execStmt(node.namedChildren[0], context)
+
+    case 'while_statement': {
+      const condNode = node.childForFieldName('condition')!
+      const body = node.childForFieldName('body')!
+      while (true) {
+        const cond = yield* evalExpr(condNode, context)
+        setCurrentNode(context, condNode)
+        yield
+        if (!isTruthy(cond))
+          break
+        const c = yield* execStmt(body, context)
+        if (c?.type === 'return')
+          return c
+        if (c?.type === 'break')
+          break
+        // 'continue' or normal → loop back to the condition
+      }
+      return undefined
+    }
+
+    case 'do_statement': {
+      const condNode = node.childForFieldName('condition')!
+      const body = node.childForFieldName('body')!
+      while (true) {
+        const c = yield* execStmt(body, context)
+        if (c?.type === 'return')
+          return c
+        if (c?.type === 'break')
+          break
+        const cond = yield* evalExpr(condNode, context)
+        setCurrentNode(context, condNode)
+        yield
+        if (!isTruthy(cond))
+          break
+      }
+      return undefined
+    }
+
+    case 'for_statement':
+      return yield* execFor(node, context)
+
+    case 'function_declaration':
+      // Hoisted at scope entry; nothing to do when the declaration is reached.
+      return undefined
+
+    case 'return_statement': {
+      const expr = node.namedChildren[0]
+      const value = expr ? yield* evalExpr(expr, context) : UNDEFINED
+      setCurrentNode(context, node)
+      yield
+      return { type: 'return', value }
+    }
+
+    case 'break_statement':
+      setCurrentNode(context, node)
+      yield
+      return { type: 'break' }
+
+    case 'continue_statement':
+      setCurrentNode(context, node)
+      yield
+      return { type: 'continue' }
+
+    case 'empty_statement':
+    case 'comment':
+      return undefined
+
+    default:
+      throw new JsUnsupportedError(friendly(node), node)
+  }
+}
+
+function* execFor(node: SyntaxNode, context: JsContext): Generator<void, Completion> {
+  const frame = currentFrame(context)
+  const loopScope: JsScope = new Map()
+  frame.scopes.push(loopScope)
+  try {
+    const init = node.childForFieldName('initializer')
+    const condNode = node.childForFieldName('condition')
+    const update = node.childForFieldName('increment')
+    const body = node.childForFieldName('body')!
+
+    // Initializer: a for-scoped `let`/`const` (hoisted into loopScope) or an
+    // expression. `condition`/`increment` fields can point at the bare `;`
+    // separators when absent — guard on isNamed.
+    if (init && init.isNamed) {
+      if (init.type === 'lexical_declaration') {
+        hoistScope(context, loopScope, [init])
+        for (const decl of init.namedChildren) {
+          if (decl.type !== 'variable_declarator')
+            continue
+          const name = decl.childForFieldName('name')!.text
+          const valueNode = decl.childForFieldName('value')
+          const binding = loopScope.get(name)!
+          binding.value = valueNode ? yield* evalExpr(valueNode, context) : UNDEFINED
+          binding.initialized = true
+        }
+      }
+      else {
+        yield* evalExpr(init, context)
+      }
+    }
+
+    while (true) {
+      if (condNode && condNode.isNamed) {
+        const cond = yield* evalExpr(condNode, context)
+        setCurrentNode(context, condNode)
+        yield
+        if (!isTruthy(cond))
+          break
+      }
+      const c = yield* execStmt(body, context)
+      if (c?.type === 'return')
+        return c
+      if (c?.type === 'break')
+        break
+      if (update && update.isNamed) {
+        yield* evalExpr(update, context)
+        setCurrentNode(context, update)
+        yield
+      }
+    }
+    return undefined
+  }
+  finally {
+    frame.scopes.pop()
+  }
+}
+
+// ── Program driver ────────────────────────────────────────────────
+
+/** Iterate the program's top-level statements (global scope already hoisted). */
+export function* runProgram(node: SyntaxNode, context: JsContext): Generator<void, void> {
+  for (const stmt of node.namedChildren) {
+    const c = yield* execStmt(stmt, context)
+    if (c) // a stray top-level return/break/continue — stop cleanly
+      break
+  }
+}
+
+export { hoistScope }
