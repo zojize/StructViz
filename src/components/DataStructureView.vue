@@ -31,8 +31,11 @@ const RELOCATION_HYSTERESIS = 40
 // useCppInternals is retained only for per-struct display metadata
 // (structMeta: arrowAnchor / arrowSize), which has no values-lens equivalent.
 // Every value read (roots, pointer targets, arrows) routes through the values
-// lens. DataStructureView only mounts for cpp (index.vue renders
-// DisassemblyView for MIPS instead), so internals is always present here.
+// lens. This view mounts for any non-disassembly language — cpp AND javascript
+// (index.vue renders DisassemblyView only when the adapter exposes a
+// disassembly lens, i.e. MIPS). internals is the cpp interpreter context, so
+// it's absent/irrelevant under javascript; every read below null-guards with
+// `internals?.` (structMeta is a cpp-only concern the JS producer never sets).
 const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()

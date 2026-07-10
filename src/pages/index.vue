@@ -115,26 +115,34 @@ const mobileLayoutRef = useTemplateRef<InstanceType<typeof MobileLayout>>('mobil
 
 const parser = shallowRef<Parser>(undefined!)
 const cpp = shallowRef<Language>()
-Parser.init().then(() => Language.load('tree-sitter-cpp.wasm')).then((language) => {
-  const p = new Parser()
-  p.setLanguage(language)
-  cpp.value = language
-  parser.value = p
-})
-
-// JS grammar loads alongside cpp — same Parser.init()/Language.load() flow,
-// its own Parser instance so cpp parsing is unaffected. Task 4 (B3) wires
-// the resulting tree into an interpreter; today `jsTree` (below) only
-// proves the grammar parses user code (feeds the step button's data-ready,
-// mirroring what `tree` already does for cpp) — no adapter consumes it yet.
+// JS grammar loads alongside cpp — Task 4 (B3) wires the resulting tree into
+// an interpreter; today `jsTree` (below) only proves the grammar parses user
+// code (feeds the step button's data-ready, mirroring what `tree` already
+// does for cpp).
 const jsParser = shallowRef<Parser>(undefined!)
 const jsLanguage = shallowRef<Language>()
-Parser.init().then(() => Language.load('tree-sitter-javascript.wasm')).then((language) => {
-  const p = new Parser()
-  p.setLanguage(language)
-  jsLanguage.value = language
-  jsParser.value = p
-})
+
+// web-tree-sitter's `Parser.init()` bootstraps ONE shared WASM runtime; two
+// unconditional calls race two initializations over the same module globals
+// (last writer wins). Init once, then load both grammars in parallel — each
+// grammar gets its own Parser instance so cpp and JS parsing stay fully
+// independent (`tree` / `jsTree` gate on their own ref below).
+Parser.init()
+  .then(() => Promise.all([
+    Language.load('tree-sitter-cpp.wasm'),
+    Language.load('tree-sitter-javascript.wasm'),
+  ]))
+  .then(([cppLang, jsLang]) => {
+    const cppP = new Parser()
+    cppP.setLanguage(cppLang)
+    cpp.value = cppLang
+    parser.value = cppP
+
+    const jsP = new Parser()
+    jsP.setLanguage(jsLang)
+    jsLanguage.value = jsLang
+    jsParser.value = jsP
+  })
 
 const tree = computed(() => {
   // Tree-sitter is a cpp-only concern; MIPS has no syntax tree (SPIM drives
