@@ -1,0 +1,21 @@
+{
+  "halted": true,
+  "pausedAtLine": 28,
+  "stdout": "cycle built: {name: 'a', other: #2} {name: 'b', other: #1}\na = null — still reachable via b, nothing collected\nb = null — cycle unreachable, both objects collected\n",
+  "roots": [
+    {
+      "key": "f0:a",
+      "label": "a",
+      "kind": "pointer",
+      "display": "null"
+    },
+    {
+      "key": "f0:b",
+      "label": "b",
+      "kind": "pointer",
+      "display": "null"
+    }
+  ],
+  "edges": [],
+  "heapCount": 0
+}

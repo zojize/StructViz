@@ -1,0 +1,62 @@
+{
+  "halted": true,
+  "pausedAtLine": 22,
+  "stdout": "person.name: Grace\nafter push: [90, 85, 100] length 3\npopped 100 -> [90, 85] length 2\nperson: {name: 'Grace', scores: #2}\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Array[2]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "f0:alias",
+      "label": "alias",
+      "kind": "pointer",
+      "display": "#1"
+    },
+    {
+      "key": "f0:person",
+      "label": "person",
+      "kind": "pointer",
+      "display": "#1"
+    },
+    {
+      "key": "f0:removed",
+      "label": "removed",
+      "kind": "int",
+      "display": "100"
+    },
+    {
+      "key": "f0:scores",
+      "label": "scores",
+      "kind": "pointer",
+      "display": "#2"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#1.scores",
+      "to": "#2"
+    },
+    {
+      "from": "f0:alias",
+      "to": "#1"
+    },
+    {
+      "from": "f0:person",
+      "to": "#1"
+    },
+    {
+      "from": "f0:scores",
+      "to": "#2"
+    }
+  ],
+  "heapCount": 2
+}

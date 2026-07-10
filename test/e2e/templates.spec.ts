@@ -19,6 +19,7 @@ import { expect, test } from '@playwright/test'
 const thisDir = dirname(fileURLToPath(import.meta.url))
 const cppTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'general')
 const mipsTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'mips')
+const jsTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'javascript')
 
 const cppTemplates = readdirSync(cppTemplatesDir)
   .filter(f => f.endsWith('.cpp'))
@@ -30,6 +31,13 @@ const cppTemplates = readdirSync(cppTemplatesDir)
 const mipsTemplates = readdirSync(mipsTemplatesDir)
   .filter(f => f.endsWith('.s'))
   .map(f => f.replace(/\.s$/, ''))
+  .sort()
+
+const jsTemplates = readdirSync(jsTemplatesDir)
+  .filter(f => f.endsWith('.js'))
+  .map(f => f.replace(/\.js$/, ''))
+  // blank has no allocations / output; nothing interesting to snapshot
+  .filter(name => name !== 'blank')
   .sort()
 
 interface CppSnapshot {
@@ -49,12 +57,24 @@ interface MipsSnapshot {
   data: Record<string, string>
 }
 
+// The object-graph producer's snapshot: roots + pointer edges keyed on the JS
+// producer's synthetic Loc keys (`#id`, `f<frame>:<name>`), plus the live heap
+// object count (drops when the GC demo collects its orphaned cycle).
+interface JsSnapshot {
+  halted: boolean
+  pausedAtLine: number | null
+  stdout: string
+  roots: Array<{ key: string, label: string, kind: string, display: string }>
+  edges: Array<{ from: string, to: string }>
+  heapCount: number
+}
+
 /**
  * Click Run, wait for the play loop to settle (was-running → not-running),
  * then return the language-specific viz snapshot. The was-running latch
  * prevents false-positives on the pre-click idle state.
  */
-async function runAndSnapshot<T>(page: Page, vizKey: '__viz' | '__mipsViz'): Promise<T> {
+async function runAndSnapshot<T>(page: Page, vizKey: '__viz' | '__mipsViz' | '__jsViz'): Promise<T> {
   await page.evaluate(() => {
     const w = window as unknown as { __sawRunning: boolean }
     w.__sawRunning = false
@@ -122,5 +142,26 @@ for (const template of mipsTemplates) {
     // in both directories — and the snapshot path template keys purely off
     // this string, with no language/test-title component to disambiguate.
     expect(canonical).toMatchSnapshot(`mips-${template}.json`)
+  })
+}
+
+for (const template of jsTemplates) {
+  test(`javascript/${template}: views match golden snapshot`, async ({ page }) => {
+    await page.addInitScript(({ name }) => {
+      localStorage.setItem('selected-language', 'javascript')
+      localStorage.setItem('selected-js-template', name)
+      localStorage.setItem('sim-speed', '50')
+      localStorage.removeItem('code')
+    }, { name: template })
+    await page.goto('/')
+    // JS shares the cpp readiness signal: btn-step flips data-ready=true once
+    // the tree-sitter-javascript grammar is live and the source parses.
+    await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
+
+    const snapshot = await runAndSnapshot<JsSnapshot>(page, '__jsViz')
+    const canonical = `${JSON.stringify(snapshot, null, 2)}\n`
+    // Prefixed like the MIPS loop: JS template names could collide with cpp/MIPS
+    // ones, and the snapshot path keys purely off this string.
+    expect(canonical).toMatchSnapshot(`js-${template}.json`)
   })
 }

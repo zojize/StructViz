@@ -391,6 +391,22 @@ const jsScopeNode = computed<SyntaxNode | undefined>(() => {
   return t.rootNode.descendantForPosition({ row: loc.line - 1, column: (loc.column ?? 1) - 1 }) ?? undefined
 })
 
+/** The JS node spanning a 1-based source line — used to place the error
+ *  red-highlight precisely (an AdapterError carries its line, and at throw time
+ *  the paused-node position can lag the failing expression by a statement). */
+function jsNodeAtLine(line: number): SyntaxNode | undefined {
+  const t = jsTree.value
+  if (!t)
+    return undefined
+  const text = code.value.split('\n')[line - 1] ?? ''
+  const firstCol = text.length - text.trimStart().length
+  const endCol = Math.max(firstCol + 1, text.length)
+  return t.rootNode.descendantForPosition(
+    { row: line - 1, column: firstCol },
+    { row: line - 1, column: endCol },
+  ) ?? undefined
+}
+
 // Editor variable-highlighting derives from the hover store: any view that
 // sets hover.loc lights up the owning in-scope variable in the code.
 // Replaces the old per-view name-string emit chain. The scope node is the
@@ -508,10 +524,14 @@ watch(() => activeAdapter.value.state.error, (err) => {
   if (!err)
     return
   executionError.value = { message: err.message, line: err.at?.line }
-  // Editor red-highlight at the paused node (cpp interpreter node / JS
-  // reconstructed node). MIPS drives its own line/zone highlight and has no
-  // node here, so it draws no squiggle — the toast still shows.
-  const node = language.value === 'javascript' ? jsScopeNode.value : context.currentNode
+  // Editor red-highlight at the failing node. JS reconstructs it from the
+  // error's own line (the paused-node position can lag the failing expression
+  // at throw time); cpp uses its interpreter node. MIPS drives its own
+  // line/zone highlight and has no node here, so it draws no squiggle — the
+  // toast still shows.
+  const node = language.value === 'javascript'
+    ? (err.at?.line != null ? jsNodeAtLine(err.at.line) : undefined)
+    : context.currentNode
   if (node)
     editorRef.value?.highlightError(node, err.message)
   pause()
@@ -603,6 +623,36 @@ if (import.meta.env.DEV) {
         stdout: jsspimAdapter.state.stdout,
         registers,
         data,
+      }
+    },
+  }
+  ;(window as unknown as { __jsViz: unknown }).__jsViz = {
+    templates: jsTemplateNames,
+    isRunning: () => running.value,
+    isActive: () => !jsAdapter.state.halted,
+    snapshot() {
+      // The object-graph analogue of __viz: instead of allocations + bytes +
+      // edges keyed on hex addresses, roots + edges keyed on the JS producer's
+      // synthetic Loc keys (`#id`, `f<frame>:<name>`). Sorted by key (edges by
+      // from-then-to) so the golden is stable regardless of enumeration order.
+      // roots()/pointers() self-tap the adapter version.
+      const lens = jsAdapter.values!
+      const roots = [...lens.roots()]
+        .map(r => ({ key: r.loc.key, label: r.label, kind: r.kind, display: r.display }))
+        .sort((a, b) => a.key.localeCompare(b.key))
+      const edges = lens.pointers()
+        .map(e => ({ from: e.from.loc.key, to: e.to.key }))
+        .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+      // Live heap objects only (scope 'heap') — the count that drops when the
+      // GC demo collects its orphaned cycle.
+      const heapCount = lens.roots().filter(r => r.scope === 'heap').length
+      return {
+        halted: jsAdapter.state.halted,
+        pausedAtLine: jsAdapter.state.currentLocation?.line ?? null,
+        stdout: jsAdapter.state.stdout,
+        roots,
+        edges,
+        heapCount,
       }
     },
   }
