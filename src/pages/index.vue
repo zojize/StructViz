@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Language as AppLanguage } from '~/components/LanguageSwitcher.vue'
-import type { AdapterEvent, AdapterHandle } from '~/composables/adapters/types'
+import type { AdapterHandle } from '~/composables/adapters/types'
 import type { MemoryDiff, MemorySnapshot } from '~/composables/useMemoryDiff'
 import { useHead } from '@unhead/vue'
 import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
@@ -20,9 +20,9 @@ import MonacoEditor from '~/components/MonacoEditor.vue'
 import Terminal from '~/components/Terminal.vue'
 import { useCppAdapter } from '~/composables/adapters/cpp'
 import { provideCppInternals } from '~/composables/adapters/cppInternals'
+import { useJsAdapter } from '~/composables/adapters/js'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
-import { CONTRACT_VERSION } from '~/composables/adapters/types'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -124,25 +124,30 @@ const jsLanguage = shallowRef<Language>()
 
 // web-tree-sitter's `Parser.init()` bootstraps ONE shared WASM runtime; two
 // unconditional calls race two initializations over the same module globals
-// (last writer wins). Init once, then load both grammars in parallel — each
-// grammar gets its own Parser instance so cpp and JS parsing stay fully
-// independent (`tree` / `jsTree` gate on their own ref below).
-Parser.init()
-  .then(() => Promise.all([
-    Language.load('tree-sitter-cpp.wasm'),
-    Language.load('tree-sitter-javascript.wasm'),
-  ]))
-  .then(([cppLang, jsLang]) => {
+// (last writer wins). Init once, then load each grammar on its OWN independent
+// `.then` chain — each grammar gets its own Parser instance AND its own failure
+// domain, so a JS-grammar fetch failure can never reject the cpp chain (or vice
+// versa). `tree` / `jsTree` gate on their own ref below, so whichever grammar
+// loads first lights up its language without waiting on the other.
+const parserInit = Parser.init()
+parserInit
+  .then(() => Language.load('tree-sitter-cpp.wasm'))
+  .then((cppLang) => {
     const cppP = new Parser()
     cppP.setLanguage(cppLang)
     cpp.value = cppLang
     parser.value = cppP
-
+  })
+  .catch(err => console.error('Failed to load the C++ grammar', err))
+parserInit
+  .then(() => Language.load('tree-sitter-javascript.wasm'))
+  .then((jsLang) => {
     const jsP = new Parser()
     jsP.setLanguage(jsLang)
     jsLanguage.value = jsLang
     jsParser.value = jsP
   })
+  .catch(err => console.error('Failed to load the JavaScript grammar', err))
 
 const tree = computed(() => {
   // Tree-sitter is a cpp-only concern; MIPS has no syntax tree (SPIM drives
@@ -183,33 +188,12 @@ provideCppInternals({ context })
 // state the step button advances (not a separate copy).
 const cppAdapter = useCppAdapter(cppInterp)
 const jsspimAdapter = useJsSpimAdapter(code)
-/**
- * JavaScript has no interpreter yet (Task 4/B3) and no adapter yet
- * (Task 6/B5). Of the two least-code inert options (special-case
- * handleStep/handleRun/activeIsActive to no-op, or a stub AdapterHandle),
- * this stub wins: wiring it through the normal pickAdapter/activeAdapter
- * path means every other call site (handleStep, handleRun, runStep, the
- * viz panes reading `activeAdapter.value.*`) keeps working unmodified —
- * halted:true + no-op init/step already make stepping/running inert, and
- * all-null lenses make every viz pane honestly empty, with zero added
- * per-language branches beyond activeIsActive below.
- */
-const jsAdapter: AdapterHandle = {
-  id: 'javascript',
-  contractVersion: CONTRACT_VERSION,
-  state: { halted: true, pc: null, currentLocation: null, stdout: '', error: null },
-  version: shallowRef(0),
-  recentEvents: shallowRef<AdapterEvent[]>([]),
-  memory: null,
-  registers: null,
-  disassembly: null,
-  symbols: null,
-  values: null,
-  init: () => {},
-  step: () => ({ done: true, hitBreakpoint: false }),
-  reset: () => {},
-  dispose: () => {},
-}
+// The JavaScript object-graph producer (Task 6/B5): wraps the jsInterp
+// teaching-subset interpreter and implements the `values` lens only (the DS
+// view / FieldTable / pointer arrows). It parses off `jsTree` (the reactive
+// JS parse tree) and watches `code` for staleness. This replaces the halted
+// stub — the DS view now lights up for JavaScript.
+const jsAdapter = useJsAdapter(code, jsTree)
 function pickAdapter(lang: AppLanguage): AdapterHandle {
   if (lang === 'mips')
     return jsspimAdapter
@@ -268,6 +252,14 @@ const changedAddresses = computed<ReadonlySet<number>>(() => {
     // eslint-disable-next-line ts/no-unused-expressions
     activeAdapter.value.version.value
     return lastStepWrittenBytes(activeAdapter.value.recentEvents.value)
+  }
+  if (language.value === 'javascript') {
+    // JavaScript is an object-graph producer with NO byte view (memory lens is
+    // null), so there are no byte addresses to flash. Field-level change
+    // highlights would ride the adapter's write events, but no view consumes
+    // field writes yet (useStepHighlights covers register/byte only) — so the
+    // honest changed-set for JS is empty.
+    return new Set<number>()
   }
   const set = new Set<number>()
   for (const { start, end } of memoryDiff.value.changedRanges) {
