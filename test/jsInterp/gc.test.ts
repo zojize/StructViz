@@ -247,6 +247,52 @@ a = null;`)
     expect(writes).toHaveLength(1)
     expect(writes[0].target.kind === 'field' && writes[0].target.loc.key).toBe('f0:o')
   })
+
+  // Controller item 2 (Task 6): `.push`/`.pop` mutate the array but bypass
+  // writeLValue — they now mirror its event emission so a pushed/popped slot is
+  // visible to the event stream exactly like `arr[i] = v` is.
+  it('array .push(scalar) — write on the array loc with numeric index path, no ref', () => {
+    const { snapshots } = runSteps(parser, `let a = [];
+a.push(9);`)
+    expect(snapshots[1].events).toContainEqual({
+      kind: 'write',
+      target: { kind: 'field', loc: { key: '#1', address: null }, path: [0] },
+    })
+    // 9 is a scalar → no reference edge is created from the slot.
+    const refsToSlot = snapshots[1].events.filter(e => e.kind === 'ref' && e.from.kind === 'field' && e.from.loc.key === '#1')
+    expect(refsToSlot).toHaveLength(0)
+  })
+
+  it('array .push(object) — write on the slot PLUS a ref recording the new edge', () => {
+    const { snapshots } = runSteps(parser, `let a = [];
+let o = { };
+a.push(o);`)
+    // a is #1, o is #2. Pushing o writes slot 0 and creates edge #1[0] → #2.
+    expect(snapshots[2].events).toContainEqual({
+      kind: 'write',
+      target: { kind: 'field', loc: { key: '#1', address: null }, path: [0] },
+    })
+    expect(snapshots[2].events).toContainEqual({
+      kind: 'ref',
+      from: { kind: 'field', loc: { key: '#1', address: null }, path: [0] },
+      to: { key: '#2', address: null },
+    })
+  })
+
+  it('array .pop() — write on the vacated slot (index len-1)', () => {
+    const { snapshots } = runSteps(parser, `let a = [7];
+a.pop();`)
+    expect(snapshots[1].events).toContainEqual({
+      kind: 'write',
+      target: { kind: 'field', loc: { key: '#1', address: null }, path: [0] },
+    })
+  })
+
+  it('array .pop() on an EMPTY array changes nothing — no write', () => {
+    const { snapshots } = runSteps(parser, `let a = [];
+a.pop();`)
+    expect(snapshots[1].events.filter(e => e.kind === 'write')).toHaveLength(0)
+  })
 })
 
 // The collector runs AT a `yield`, and a `yield` is not always a fully-unwound

@@ -527,12 +527,30 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
         // (`[1].push(g())`) would otherwise be swept while an arg call yields.
         // The pushed values land in `obj`, so they trace from the receiver.
         context.pendingRoots.push([receiver])
-        for (const a of argNodes)
-          len = arrayPush(obj, yield* evalExpr(a, context))
+        for (const a of argNodes) {
+          const value = yield* evalExpr(a, context)
+          const idx = arrayLength(obj) // slot this element lands in
+          len = arrayPush(obj, value)
+          // .push bypasses writeLValue, so mirror its event emission here: a
+          // write on the array's own loc with the numeric index path, plus —
+          // when an OBJECT is pushed — a ref recording the new edge from that
+          // slot to the object (controller item 2). Keeps `.push(node)` visible
+          // to the event stream exactly like `arr[i] = node` is.
+          context.emit({ kind: 'write', target: { kind: 'field', loc: heapLoc(obj.id), path: [idx] } })
+          if (isRef(value))
+            context.emit({ kind: 'ref', from: { kind: 'field', loc: heapLoc(obj.id), path: [idx] }, to: heapLoc(value.ref) })
+        }
         context.pendingRoots.pop()
         return len
       }
-      return arrayPop(obj)
+      // .pop removes the last element; emit the write on the vacated slot so the
+      // mutation rides the event stream like an assignment would (controller
+      // item 2). An empty pop changes nothing, so it emits nothing.
+      const len = arrayLength(obj)
+      const popped = arrayPop(obj)
+      if (len > 0)
+        context.emit({ kind: 'write', target: { kind: 'field', loc: heapLoc(obj.id), path: [len - 1] } })
+      return popped
     }
     throw new JsUnsupportedError(
       obj.kind === 'array'
