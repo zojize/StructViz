@@ -62,7 +62,7 @@ const jsTemplates = Object.fromEntries(Object.entries(
   import.meta.glob('~/templates/javascript/*.js', { eager: true, import: 'default', query: '?raw' }),
 ).map(([path, code]) => [path.match(/([^/]+)\.js$/)![1], code] as [string, string]))
 const jsTemplateNames = Object.keys(jsTemplates)
-const selectedJsTemplate = useLocalStorage('selected-js-template', 'blank')
+const selectedJsTemplate = useLocalStorage('selected-js-template', 'linked-list')
 
 const language = useLocalStorage<AppLanguage>('selected-language', 'cpp')
 

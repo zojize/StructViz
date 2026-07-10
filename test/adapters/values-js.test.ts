@@ -61,6 +61,16 @@ function stepUntilRoot(adapter: AdapterHandle, lens: ValuesLens, varName: string
   }
 }
 
+/** Step until `predicate()` holds (used to pause at a specific call depth). */
+function stepUntil(adapter: AdapterHandle, predicate: () => boolean, max = 2000): void {
+  for (let i = 0; i < max; i++) {
+    if (predicate())
+      return
+    if (adapter.state.halted || adapter.step().done)
+      return
+  }
+}
+
 function rootByName(lens: ValuesLens, name: string): ValueNode | undefined {
   return lens.roots().find(r => r.varName === name)
 }
@@ -517,5 +527,104 @@ describe('js adapter · event drain + state', () => {
     expect(adapter.state.halted).toBe(true)
     const kinds = adapter.recentEvents.value.map(e => e.kind)
     expect(kinds).toContain('error')
+  })
+})
+
+// ── Folded T7 pins (from the T6 review) ───────────────────────────
+//
+// Recursion frame-key distinctness, live-cycle finiteness, caller-frame at(),
+// and multi-referrer — the behaviors the T6 review flagged as demanded-but-
+// unpinned. They guard the seams the Loc-keyed selection + FieldTable now lean
+// on for the JS producer.
+
+const PROG_RECURSION = `
+function rec(n) {
+  if (n === 0) { return 0; }
+  return rec(n - 1);
+}
+rec(2);
+`
+
+// A caller frame (outer, f1) binds \`z\`; the current frame (inner, f2) binds \`q\`.
+const PROG_CALLER_BINDING = `
+function inner() {
+  let q = 0;
+  return q;
+}
+function outer() {
+  let z = 5;
+  return inner();
+}
+outer();
+`
+
+// a <-> b, both still rooted (live cycle) at program end.
+const PROG_LIVE_CYCLE = `
+let a = { other: null };
+let b = { other: null };
+a.other = b;
+b.other = a;
+`
+
+describe('jsValuesLens · folded T7 pins', () => {
+  it('recursion: the same-named binding in nested frames is DISTINCT cards (distinct frame keys)', () => {
+    const { adapter, lens } = makeHarness(PROG_RECURSION)
+    // Pause at the deepest point — three live rec frames each bind `n`.
+    stepUntil(adapter, () => lens.roots().filter(r => r.varName === 'n').length >= 3)
+    const nCards = lens.roots().filter(r => r.varName === 'n')
+    expect(nCards).toHaveLength(3)
+    // frameIds are monotonic per call (rec(2)=f1, rec(1)=f2, rec(0)=f3); roots
+    // order is innermost local → callers, so keys run f3 → f2 → f1.
+    expect(nCards.map(c => c.loc.key)).toEqual(['f3:n', 'f2:n', 'f1:n'])
+    expect(new Set(nCards.map(c => c.loc.key)).size).toBe(3) // all distinct
+    expect(nCards.map(c => c.scope)).toEqual(['local', 'caller', 'caller'])
+    expect(nCards.map(c => c.display)).toEqual(['0', '1', '2'])
+    // Each resolves independently via its own key.
+    expect(lens.at(loc('f2:n'))!.display).toBe('1')
+  })
+
+  it('a live two-object cycle keeps pointers()/descendants() finite (containment, not indirection)', () => {
+    const { adapter, lens } = makeHarness(PROG_LIVE_CYCLE)
+    stepToEnd(adapter)
+    // Both objects are still rooted (a, b hold them) — NOT collected.
+    expect(rootByKey(lens, '#1')).toBeDefined()
+    expect(rootByKey(lens, '#2')).toBeDefined()
+    // Four edges: a→#1, b→#2 (bindings) and #1.other→#2, #2.other→#1 (props).
+    const edges = lens.pointers()
+    expect(edges).toHaveLength(4)
+    expect(edges.every(e => !e.dangling)).toBe(true)
+    expect(edges.map(e => [e.from.loc.key, e.to.key]).sort()).toEqual([
+      ['#1.other', '#2'],
+      ['#2.other', '#1'],
+      ['f0:a', '#1'],
+      ['f0:b', '#2'],
+    ])
+    // descendants() of a cyclic node is its OWN property leaves only — the
+    // cycle never makes the walk infinite (a pointer target is an edge to a
+    // separate card, never a child).
+    const one = rootByKey(lens, '#1')!
+    const desc = [...one.descendants()]
+    expect(desc.map(d => d.label)).toEqual(['other'])
+    expect(desc[0].pointer!.target.key).toBe('#2')
+  })
+
+  it('at() resolves a CALLER-frame binding key (f1:z) while paused in a callee', () => {
+    const { adapter, lens } = makeHarness(PROG_CALLER_BINDING)
+    stepUntil(adapter, () => lens.roots().some(r => r.varName === 'q'))
+    // Paused inside inner (f2). `z` lives in the caller frame outer (f1).
+    const z = lens.at(loc('f1:z'))
+    expect(z).not.toBeNull()
+    expect(z!.scope).toBe('caller')
+    expect(z!.varName).toBe('z')
+    expect(z!.display).toBe('5')
+    // The current frame's own binding resolves too (distinct frame).
+    expect(lens.at(loc('f2:q'))!.display).toBe('0')
+  })
+
+  it('referrersOf returns EVERY referrer when an object is aliased by multiple bindings', () => {
+    const { adapter, lens } = makeHarness(`let x = { v: 1 };\nlet y = x;`)
+    stepToEnd(adapter)
+    // #1 is aliased by both x and y — referrersOf must surface both.
+    expect(lens.referrersOf(loc('#1')).map(r => r.loc.key).sort()).toEqual(['f0:x', 'f0:y'])
   })
 })
