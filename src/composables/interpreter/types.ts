@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { ArrowFieldMeta, StructAnnotations } from '../vizAnnotations'
 import type { LayoutNode } from './layout'
 // NOTE: import type (erased at runtime) avoids a circular value-level import;
 // MemoryManager is only referenced in the InterpreterContext type.
@@ -77,17 +78,11 @@ export type FieldDirection = 'right' | 'left' | 'dynamic'
 export type ArrowStyle = 'bezier' | 'straight' | 'horizontal' | 'orthogonal'
 export type ArrowAnchor = 'center' | 'closest'
 
-export interface FieldMeta {
-  direction: FieldDirection
-  color?: string
-  style?: ArrowStyle
-  fallbackStyle?: ArrowStyle
-}
+/** Alias of the language-neutral `ArrowFieldMeta` — kept for existing importers. */
+export type FieldMeta = ArrowFieldMeta
 
-export interface StructMeta {
-  arrowAnchor?: ArrowAnchor
-  arrowSize?: number
-}
+/** Alias of the language-neutral `StructAnnotations` — kept for existing importers. */
+export type StructMeta = StructAnnotations
 
 export interface InterpreterContext {
   structs: Record<string, Record<string, CppType>>

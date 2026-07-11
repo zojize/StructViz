@@ -35,7 +35,7 @@ function parseFieldAnnotations(comment: string): FieldMeta | null {
   }
   const fallbackMatch = comment.match(fallbackStyleRe)
   if (fallbackMatch) {
-    meta.fallbackStyle = fallbackMatch[1] as ArrowStyle
+    meta.fallbackStyle = fallbackMatch[1] as 'bezier' | 'straight' | 'orthogonal'
     found = true
   }
   if (!found)

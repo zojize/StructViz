@@ -1,6 +1,7 @@
 import type { MaybeRefOrGetter } from 'vue'
 import type { Tree } from 'web-tree-sitter'
 import { markRaw, reactive, readonly, ref, toValue } from 'vue'
+import { parseFieldAnnotations, parseStructAnnotations } from '../vizAnnotations'
 import { processDeclaration } from './declarations'
 import { evaluate } from './evaluate'
 import { asserts, getGeneratorReturn } from './helpers'
@@ -11,72 +12,6 @@ export type { MemoryManager } from './memory'
 export { NULL_ADDRESS } from './types'
 export type { AddressSpace, CppType, CppValue, InterpreterContext, MemoryRegion } from './types'
 export { InterpreterError, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
-
-const positionRe = /@arrow-position\s+(right|left|dynamic)/
-const colorRe = /@arrow-color\s+([^\s*]+)/
-const styleRe = /@arrow-style\s+(bezier|straight|horizontal|orthogonal)/
-const fallbackStyleRe = /@arrow-fallback-style\s+(bezier|straight|orthogonal)/
-const anchorRe = /@arrow-anchor\s+(center|closest)/
-const sizeRe = /@arrow-size\s+(\d+)/
-
-/** Extract field-level `@arrow-*` annotations from a comment string */
-function parseFieldAnnotations(comment: string): import('./types').FieldMeta | null {
-  const meta: Partial<import('./types').FieldMeta> = {}
-  let found = false
-
-  const posMatch = comment.match(positionRe)
-  if (posMatch) {
-    meta.direction = posMatch[1] as import('./types').FieldDirection
-    found = true
-  }
-
-  const colorMatch = comment.match(colorRe)
-  if (colorMatch) {
-    meta.color = colorMatch[1]
-    found = true
-  }
-
-  const styleMatch = comment.match(styleRe)
-  if (styleMatch) {
-    meta.style = styleMatch[1] as import('./types').ArrowStyle
-    found = true
-  }
-
-  const fallbackMatch = comment.match(fallbackStyleRe)
-  if (fallbackMatch) {
-    meta.fallbackStyle = fallbackMatch[1] as import('./types').ArrowStyle
-    found = true
-  }
-
-  if (!found)
-    return null
-  return {
-    direction: meta.direction ?? 'right',
-    ...meta.color && { color: meta.color },
-    ...meta.style && { style: meta.style },
-    ...meta.fallbackStyle && { fallbackStyle: meta.fallbackStyle },
-  }
-}
-
-/** Extract struct-level `@arrow-*` annotations from a comment string */
-function parseStructAnnotations(comment: string): import('./types').StructMeta | null {
-  const meta: import('./types').StructMeta = {}
-  let found = false
-
-  const anchorMatch = comment.match(anchorRe)
-  if (anchorMatch) {
-    meta.arrowAnchor = anchorMatch[1] as import('./types').ArrowAnchor
-    found = true
-  }
-
-  const sizeMatch = comment.match(sizeRe)
-  if (sizeMatch) {
-    meta.arrowSize = Number(sizeMatch[1])
-    found = true
-  }
-
-  return found ? meta : null
-}
 
 export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>) {
   const mem = createAddressSpace()
