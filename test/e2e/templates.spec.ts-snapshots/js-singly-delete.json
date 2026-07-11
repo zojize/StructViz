@@ -1,0 +1,58 @@
+{
+  "halted": true,
+  "pausedAtLine": 26,
+  "stdout": "1\n3\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#3",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "f0:current",
+      "label": "current",
+      "kind": "pointer",
+      "display": "null"
+    },
+    {
+      "key": "f0:head",
+      "label": "head",
+      "kind": "pointer",
+      "display": "#3"
+    },
+    {
+      "key": "f0:prev",
+      "label": "prev",
+      "kind": "pointer",
+      "display": "#3"
+    },
+    {
+      "key": "f0:walk",
+      "label": "walk",
+      "kind": "pointer",
+      "display": "null"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#3.next",
+      "to": "#1"
+    },
+    {
+      "from": "f0:head",
+      "to": "#3"
+    },
+    {
+      "from": "f0:prev",
+      "to": "#3"
+    }
+  ],
+  "heapCount": 2
+}
