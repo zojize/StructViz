@@ -26,6 +26,7 @@ import { useJsAdapter } from '~/composables/adapters/js'
 import { useJsSpimAdapter } from '~/composables/adapters/jsspim'
 import { provideAdapterRegistry } from '~/composables/adapters/registry'
 import { byteLoc } from '~/composables/adapters/values'
+import { sectionize, TEMPLATE_CATEGORIES } from '~/composables/templateSections'
 import { useCppInterpreter } from '~/composables/useCppInterpreter'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
@@ -715,37 +716,13 @@ function selectTemplate(name: string) {
   templatePickerOpen.value = false
 }
 
-/** Display grouping for the cpp template picker. Names not listed fall
- *  into 'Other'. MIPS templates stay a flat list (only a handful). */
-const CPP_TEMPLATE_CATEGORIES: ReadonlyArray<{ title: string, match: (name: string) => boolean }> = [
-  { title: 'Linked lists', match: n => n.startsWith('singly-') || n.startsWith('doubly-') },
-  { title: 'Trees', match: n => n.startsWith('bst-') || n.startsWith('tree-') || n === 'avl-rotations' || n === 'btree' },
-  { title: 'Arrays & sorting', match: n => n === 'array-sum' || n === 'bubble-sort' },
-]
-
-/** Sections rendered in the template picker dropdown. cpp gets one section
- *  per category (declared order, names sorted alphabetically within), plus
- *  a trailing 'Other' for anything unmatched. MIPS renders as a single
- *  headerless section since it's only a handful of templates. */
-const templateSections = computed<Array<{ title: string | null, names: string[] }>>(() => {
+/** Sections rendered in the template picker dropdown, per language. */
+const templateSections = computed(() => {
   if (isMipsLike.value)
-    return [{ title: null, names: mipsTemplateNames }]
+    return sectionize(mipsTemplateNames, TEMPLATE_CATEGORIES.mips)
   if (language.value === 'javascript')
-    return [{ title: null, names: jsTemplateNames }]
-
-  const remaining = new Set(cppTemplateNames)
-  const sections: Array<{ title: string | null, names: string[] }> = []
-  for (const { title, match } of CPP_TEMPLATE_CATEGORIES) {
-    const names = cppTemplateNames.filter(name => match(name)).sort()
-    for (const name of names)
-      remaining.delete(name)
-    if (names.length > 0)
-      sections.push({ title, names })
-  }
-  const other = [...remaining].sort()
-  if (other.length > 0)
-    sections.push({ title: 'Other', names: other })
-  return sections
+    return sectionize(jsTemplateNames, TEMPLATE_CATEGORIES.javascript)
+  return sectionize(cppTemplateNames, TEMPLATE_CATEGORIES.cpp)
 })
 
 // ---- Info modal ----
