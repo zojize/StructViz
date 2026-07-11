@@ -6,6 +6,7 @@ import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
 import { useCppInternals } from '~/composables/adapters/cppInternals'
 import { useActiveAdapter } from '~/composables/adapters/registry'
+import { computeGridInlining } from '~/composables/gridInlining'
 import { formatLoc, resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
@@ -140,11 +141,31 @@ const placement = usePlacementEngine({
 })
 placementRef = placement
 
+/** Grid inlining (Task 8): which single-referrer root cards get swallowed into
+ *  a grid card, and which pointer leaves render their target inline. Pure over
+ *  the values lens; `referrersOf` is memoized per version so the per-target
+ *  call inside the walk is cheap. */
+const gridInlining = computed(() => computeGridInlining(
+  roots.value,
+  target => adapter.value.values?.referrersOf(target.loc).length ?? 0,
+))
+
+/** Roots that render as their own card: every root MINUS those inlined into a
+ *  grid card. The single source of "which cards exist" — the card `v-for`,
+ *  placement, and the arrow-anchor map all key off this, so a suppressed root
+ *  has no DOM, no placement, and (via locKeyMap) no arrow endpoint. */
+const visibleRoots = computed(() =>
+  roots.value.filter(node => !gridInlining.value.inlinedRootKeys.has(node.loc.key)),
+)
+
 /** Reverse map: `Loc.key` → placement key (O(1) lookup; membership doubles
- *  as "is this a root card"). */
+ *  as "is this a root card"). Inlined roots are absent, so an arrow to/from one
+ *  drops automatically (pushConnected/pushDangling skip on a missing key) —
+ *  correct because an inlined root has exactly one referrer (now rendered
+ *  inline) and no outward edges of its own. */
 const locKeyMap = computed(() => {
   const map = new Map<string, string>()
-  for (const node of roots.value)
+  for (const node of visibleRoots.value)
     map.set(node.loc.key, `item-${node.loc.key}`)
   return map
 })
@@ -177,7 +198,7 @@ interface PlaceableItem {
 }
 
 const placeableItems = computed((): PlaceableItem[] =>
-  roots.value.map(node => ({
+  visibleRoots.value.map(node => ({
     locKey: node.loc.key,
     key: `item-${node.loc.key}`,
     isPointer: node.kind === 'pointer',
@@ -686,9 +707,9 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       }"
       class="relative"
     >
-      <!-- Data items -->
+      <!-- Data items (inlined grid roots excluded — they render inside a grid card) -->
       <div
-        v-for="node in roots"
+        v-for="node in visibleRoots"
         :key="node.loc.key"
         :data-testid="`ds-item-${node.loc.key}`"
         :data-drag-key="`item-${node.loc.key}`"
@@ -716,6 +737,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
         </div>
         <DSValue
           :node="node"
+          :inline-targets="gridInlining.inlineTargets"
           :highlighted-field-loc="hover.fieldLoc.value"
           :statement-lhs-addresses="statementLhsAddresses"
           :statement-rhs-addresses="statementRhsAddresses"
