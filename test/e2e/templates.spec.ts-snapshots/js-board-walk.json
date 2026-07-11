@@ -1,0 +1,146 @@
+{
+  "halted": true,
+  "pausedAtLine": 28,
+  "stdout": "visit: 0 0\nvisit: 0 1\nvisit: 1 1\nvisit: 2 1\nvisit: 2 2\ndone\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#10",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#11",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#12",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#13",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#3",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#4",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#5",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#6",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#7",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#8",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#9",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "f0:board",
+      "label": "board",
+      "kind": "pointer",
+      "display": "#1"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#1[0]",
+      "to": "#2"
+    },
+    {
+      "from": "#1[1]",
+      "to": "#6"
+    },
+    {
+      "from": "#1[2]",
+      "to": "#10"
+    },
+    {
+      "from": "#10[0]",
+      "to": "#11"
+    },
+    {
+      "from": "#10[1]",
+      "to": "#12"
+    },
+    {
+      "from": "#10[2]",
+      "to": "#13"
+    },
+    {
+      "from": "#2[0]",
+      "to": "#3"
+    },
+    {
+      "from": "#2[1]",
+      "to": "#4"
+    },
+    {
+      "from": "#2[2]",
+      "to": "#5"
+    },
+    {
+      "from": "#6[0]",
+      "to": "#7"
+    },
+    {
+      "from": "#6[1]",
+      "to": "#8"
+    },
+    {
+      "from": "#6[2]",
+      "to": "#9"
+    },
+    {
+      "from": "f0:board",
+      "to": "#1"
+    }
+  ],
+  "heapCount": 13
+}

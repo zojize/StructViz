@@ -1,0 +1,52 @@
+{
+  "halted": true,
+  "pausedAtLine": 18,
+  "stdout": "sum: 21\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Array[2]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#3",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "f0:m",
+      "label": "m",
+      "kind": "pointer",
+      "display": "#1"
+    },
+    {
+      "key": "f0:sum",
+      "label": "sum",
+      "kind": "int",
+      "display": "21"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#1[0]",
+      "to": "#2"
+    },
+    {
+      "from": "#1[1]",
+      "to": "#3"
+    },
+    {
+      "from": "f0:m",
+      "to": "#1"
+    }
+  ],
+  "heapCount": 3
+}

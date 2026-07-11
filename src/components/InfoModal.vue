@@ -199,6 +199,12 @@ struct ListNode {
                 The same field-level <code>@arrow-*</code> hints work before JavaScript object-literal properties:
               </p>
               <pre class="mt-1.5 rounded bg-gray-100 p-2 text-[10px] font-mono dark:bg-gray-800"><code>return { value: value, /** @arrow-color #4ade80 */ next: next };</code></pre>
+              <p class="mt-2">
+                <code>@viz-layout grid [cols]</code> renders an array variable as a 2D grid card instead of a flat
+                list — place it directly above an array declaration in either C++ or JavaScript:
+              </p>
+              <pre class="mt-1.5 rounded bg-gray-100 p-2 text-[10px] font-mono dark:bg-gray-800"><code>/** @viz-layout grid 3 */
+int board[9];</code></pre>
               <ul class="mt-2 list-disc pl-4 space-y-0.5">
                 <li><b>@arrow-position</b> right | left | dynamic — which side of the card the arrow leaves from.</li>
                 <li><b>@arrow-style</b> bezier | straight | horizontal | orthogonal.</li>
@@ -206,6 +212,7 @@ struct ListNode {
                 <li><b>@arrow-color</b> any CSS color.</li>
                 <li><b>@arrow-anchor</b> center | closest — where incoming arrows land on the target border (C++ struct-level).</li>
                 <li><b>@arrow-size</b> gap in px between parent and child cards; gives pointer cards room to sit in the gutter (C++ struct-level).</li>
+                <li><b>@viz-layout grid [cols]</b> array variables only (C++ or JS); omit <i>cols</i> to treat each element as a row (nested arrays), or give a column count to chunk a flat array row-major.</li>
               </ul>
             </section>
           </div>

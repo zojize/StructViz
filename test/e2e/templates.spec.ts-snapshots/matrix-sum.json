@@ -1,0 +1,26 @@
+{
+  "endianness": "le",
+  "pausedAt": {
+    "line": 14,
+    "text": "breakpoint()"
+  },
+  "allocations": [
+    {
+      "base": "0x0004",
+      "size": 36,
+      "region": "stack",
+      "layout": "array[9]"
+    },
+    {
+      "base": "0x002c",
+      "size": 4,
+      "region": "stack",
+      "layout": "scalar"
+    }
+  ],
+  "liveBytes": {
+    "0x0004": "01 00 00 00 02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00 06 00 00 00 07 00 00 00 08 00 00 00 09 00 00 00",
+    "0x002c": "0f 00 00 00"
+  },
+  "pointerEdges": []
+}
