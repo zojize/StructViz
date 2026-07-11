@@ -8,16 +8,17 @@ import { NULL_ADDRESS } from './types'
 /**
  * Record a `@viz-layout` hint for the variable `name` declared by `declNode`,
  * read from a comment sitting immediately above the declaration (file-scope or
- * inside a function body). Mirrors the struct-field `@arrow-*` comment walk in
- * interpreter/index.ts: the first preceding sibling ends the search — a comment
- * is parsed, anything else means no annotation. A hint on a non-array carrier is
- * still recorded here (the walk is type-agnostic); the values lens is what gates
- * attachment on the root being an array, so scalars silently ignore it.
+ * inside a function body). Deliberately a single-step previousSibling check —
+ * stricter than the multi-step struct-field `@arrow-*` walk in
+ * interpreter/index.ts — so only a comment IMMEDIATELY above the declaration
+ * counts. A hint on a non-array carrier is still recorded here (the check is
+ * type-agnostic); the values lens is what gates attachment on the root being
+ * an array, so scalars silently ignore it.
  */
 export function recordVarLayout(declNode: SyntaxNode, name: string, context: InterpreterContext): void {
   // The annotation must be the declaration's direct previous sibling: a comment
   // parses to a hint; anything else (a preceding statement or the block's `{`)
-  // means none. Mirrors the struct-field comment walk in interpreter/index.ts.
+  // means none.
   const prev = declNode.previousSibling
   if (prev?.type === 'comment') {
     const hint = parseLayoutAnnotation(prev.text)

@@ -67,7 +67,7 @@ function setCurrentNode(context: JsContext, node: SyntaxNode): void {
  * A `@viz-layout` hint from the comment sitting IMMEDIATELY above `node`, or
  * null. tree-sitter emits comments as siblings, so the annotation must be the
  * declaration's direct previous sibling — anything else (a preceding statement)
- * means no hint. Mirrors the cpp `recordVarLayout` comment walk.
+ * means no hint. Mirrors cpp's `recordVarLayout` single-step check.
  */
 function precedingLayoutHint(node: SyntaxNode) {
   const prev = node.previousSibling

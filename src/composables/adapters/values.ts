@@ -57,8 +57,9 @@ export interface PointerView {
 }
 
 /**
- * Display hints a producer may attach to a pointer edge (cpp reads these
- *  from struct-field JSDoc: @arrow-position, @arrow-color, @arrow-style).
+ * Display hints a producer may attach to a pointer edge (parsed from
+ *  `@arrow-position` / `@arrow-color` / `@arrow-style` comments: cpp reads
+ *  struct-field JSDoc, JS reads object-literal property comments).
  */
 export interface EdgeHint {
   direction?: 'right' | 'left' | 'dynamic'
