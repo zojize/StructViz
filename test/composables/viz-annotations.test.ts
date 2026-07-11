@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseFieldAnnotations, parseStructAnnotations } from '../../src/composables/vizAnnotations'
+import { parseFieldAnnotations, parseLayoutAnnotation, parseStructAnnotations } from '../../src/composables/vizAnnotations'
 
 describe('parseFieldAnnotations', () => {
   it('parses a full annotation comment', () => {
@@ -27,5 +27,23 @@ describe('parseStructAnnotations', () => {
   })
   it('returns null for a plain comment', () => {
     expect(parseStructAnnotations('// nothing here')).toBeNull()
+  })
+})
+
+describe('parseLayoutAnnotation', () => {
+  it('parses a bare grid layout (no cols)', () => {
+    expect(parseLayoutAnnotation('/** @viz-layout grid */')).toEqual({ kind: 'grid' })
+  })
+  it('parses grid with an explicit column count', () => {
+    expect(parseLayoutAnnotation('/** @viz-layout grid 3 */')).toEqual({ kind: 'grid', cols: 3 })
+  })
+  it('accepts a line comment form', () => {
+    expect(parseLayoutAnnotation('// @viz-layout grid 4')).toEqual({ kind: 'grid', cols: 4 })
+  })
+  it('returns null for a plain comment', () => {
+    expect(parseLayoutAnnotation('/** just words */')).toBeNull()
+  })
+  it('treats grid 0 as no cols (cols must be >= 1)', () => {
+    expect(parseLayoutAnnotation('/** @viz-layout grid 0 */')).toEqual({ kind: 'grid' })
   })
 })

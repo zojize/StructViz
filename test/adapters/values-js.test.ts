@@ -684,3 +684,48 @@ describe('jsValuesLens · folded T7 pins', () => {
     expect(lens.referrersOf(loc('#1')).map(r => r.loc.key).sort()).toEqual(['f0:x', 'f0:y'])
   })
 })
+
+// ── @viz-layout grid producer (Task 7) ────────────────────────────
+// The `@viz-layout grid …` comment sits above a lexical declaration whose
+// initializer is an array literal. The hint is stamped on the array's HEAP
+// object (so it travels with the object's identity), and jsValues copies it onto
+// the array root card. Non-array initializers and re-bindings never re-stamp.
+
+describe('jsValuesLens · @viz-layout grid', () => {
+  it('stamps a bare grid layout on the OUTER array root, not the inner rows', () => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid */\nlet m = [[1, 2], [3, 4]];`)
+    stepToEnd(adapter)
+    const arr = rootByName(lens, 'm')!.pointer!.targetRoot!
+    expect(arr.kind).toBe('array')
+    expect(arr.layout).toEqual({ kind: 'grid' })
+    // Inner rows are their own heap arrays and carry no layout of their own.
+    const row0 = arr.children()[0].pointer!.targetRoot!
+    expect(row0.kind).toBe('array')
+    expect(row0.layout).toBeUndefined()
+  })
+
+  it('stamps grid cols on a flat array root', () => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid 3 */\nlet flat = [1, 2, 3, 4, 5, 6];`)
+    stepToEnd(adapter)
+    const arr = rootByName(lens, 'flat')!.pointer!.targetRoot!
+    expect(arr.layout).toEqual({ kind: 'grid', cols: 3 })
+  })
+
+  it('re-binding the array to another name changes nothing (hint lives on the object)', () => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid 2 */\nlet m = [1, 2, 3, 4];\nlet k = m;`)
+    stepToEnd(adapter)
+    const viaM = rootByName(lens, 'm')!.pointer!.targetRoot!
+    const viaK = rootByName(lens, 'k')!.pointer!.targetRoot!
+    // Both bindings alias the SAME heap array — one stamp, seen through both.
+    expect(viaK.loc.key).toBe(viaM.loc.key)
+    expect(viaK.layout).toEqual({ kind: 'grid', cols: 2 })
+  })
+
+  it('ignores a layout annotation on a non-array (object) carrier', () => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid */\nlet o = { a: 1 };`)
+    stepToEnd(adapter)
+    const obj = rootByName(lens, 'o')!.pointer!.targetRoot!
+    expect(obj.kind).toBe('struct')
+    expect(obj.layout).toBeUndefined()
+  })
+})

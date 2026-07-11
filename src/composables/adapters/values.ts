@@ -67,6 +67,15 @@ export interface EdgeHint {
   fallbackStyle?: EdgeHint['style']
 }
 
+/**
+ * Layout hint a producer may attach to a container ROOT (author-written via the
+ *  `@viz-layout grid [cols]` comment vocabulary; see `parseLayoutAnnotation`).
+ *  Absent `cols` = render nested rows (the children ARE the row arrays); explicit
+ *  `cols` = chunk a flat array row-major into `cols`-wide rows. A hint, never a
+ *  requirement — consumers ignore it if they don't lay out grids.
+ */
+export interface GridLayoutHint { kind: 'grid', cols?: number }
+
 export interface ValueNode {
   readonly loc: Loc
   /**
@@ -93,6 +102,8 @@ export interface ValueNode {
   /** Pointer view for kind 'pointer'; undefined otherwise or on read error. */
   readonly pointer?: PointerView
   readonly hint?: EdgeHint // pointer nodes only, producer-optional
+  /** Layout hint for container roots (producer-optional): render children as a 2D grid. */
+  readonly layout?: GridLayoutHint
   /** Ready-to-render value text ("42", "'A' (65)", "NULL"). "" for aggregates. */
   readonly display: string
   readonly path: readonly (string | number)[]

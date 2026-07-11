@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { GridLayoutHint } from '../adapters/values'
 import type { ArrowFieldMeta, StructAnnotations } from '../vizAnnotations'
 import type { LayoutNode } from './layout'
 // NOTE: import type (erased at runtime) avoids a circular value-level import;
@@ -92,6 +93,13 @@ export interface InterpreterContext {
   structFieldMeta: Record<string, Record<string, FieldMeta>>
   /** Per-struct metadata parsed from JSDoc annotations */
   structMeta: Record<string, StructMeta>
+  /**
+   * Per-variable `@viz-layout` hint, keyed by declared variable name. Populated
+   * when a declaration is processed (file-scope in init, function-body in
+   * evaluate) from a `@viz-layout grid …` comment immediately above it; the
+   * values lens attaches it to a matching array ROOT. Cleared by reset().
+   */
+  varLayoutMeta: Record<string, GridLayoutHint>
   functions: Record<string, FunctionDef>
   globalEnv: Record<string, EnvEntry>
   envStack: Record<string, EnvEntry>[]

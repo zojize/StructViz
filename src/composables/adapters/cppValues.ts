@@ -3,7 +3,7 @@ import type { Ref } from 'vue'
 import type { LayoutNode } from '../interpreter/layout'
 import type { Allocation, CppPrimitiveType, PointerType } from '../interpreter/types'
 import type { useCppInterpreter } from '../useCppInterpreter'
-import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from './values'
+import type { EdgeHint, GridLayoutHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from './values'
 import { formatType } from '../interpreter/helpers'
 import { fieldNodeToType, layoutToType } from '../interpreter/layout'
 import { NULL_ADDRESS } from '../interpreter/types'
@@ -339,6 +339,7 @@ export function cppValuesLens(
     hint: EdgeHint | undefined,
     scope?: ValueNode['scope'],
     varName?: string | null,
+    layout?: GridLayoutHint,
   ): ValueNode {
     const kind = kindOfLayout(ln)
     const typeLabel = formatType(fieldNodeToType(ln))
@@ -376,6 +377,9 @@ export function cppValuesLens(
       scalar,
       pointer,
       hint: kind === 'pointer' ? hint : undefined,
+      // Layout hints ride only on array roots; a hint on any other carrier is
+      // silently dropped (annotations are hints, never errors).
+      layout: kind === 'array' ? layout : undefined,
       display,
       path,
       arity,
@@ -457,7 +461,10 @@ export function cppValuesLens(
     const label = desc?.label ?? formatType(layoutToType(alloc))
     const scope = desc?.scope ?? scopeForRegion(alloc.region)
     const varName = desc ? desc.varName : null
-    const node = buildNode(alloc, alloc.base, alloc.layout, [], label, null, undefined, scope, varName)
+    // Named roots pick up any `@viz-layout` hint recorded for that variable;
+    // buildNode gates the attachment on the root actually being an array.
+    const layout = varName != null ? ctx.varLayoutMeta[varName] : undefined
+    const node = buildNode(alloc, alloc.base, alloc.layout, [], label, null, undefined, scope, varName, layout)
     rootCache.set(alloc.base, node)
     return node
   }

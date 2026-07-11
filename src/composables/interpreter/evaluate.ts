@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext } from './types'
 import { markRaw } from 'vue'
-import { processDeclaration, setEvaluate } from './declarations'
+import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
 import { asserts, castIfNull, checksDefined, getGeneratorReturn, isTruthy } from './helpers'
 import { NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
@@ -506,6 +506,9 @@ export function* evaluate(
           addr = mem.alloc(type, 'stack', value ?? undefined)
         }
         context.envStack.at(-1)![name] = { type, address: addr }
+        // Capture a `@viz-layout` comment sitting directly above this
+        // function-body declaration (the demo template's shape).
+        recordVarLayout(node, name, context)
       }
       setCurrentNode(node)
       return yield

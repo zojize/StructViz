@@ -1,6 +1,6 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { Completion, JsBinding, JsContext, JsHeapObject, JsScope, JsValue } from './types'
-import { parseFieldAnnotations } from '../vizAnnotations'
+import { parseFieldAnnotations, parseLayoutAnnotation } from '../vizAnnotations'
 import { arrayLength, arrayPop, arrayPush, getProp, setElement } from './heap'
 import {
   bindingLoc,
@@ -61,6 +61,17 @@ function friendly(node: SyntaxNode): string {
 
 function setCurrentNode(context: JsContext, node: SyntaxNode): void {
   context.currentNode = node
+}
+
+/**
+ * A `@viz-layout` hint from the comment sitting IMMEDIATELY above `node`, or
+ * null. tree-sitter emits comments as siblings, so the annotation must be the
+ * declaration's direct previous sibling — anything else (a preceding statement)
+ * means no hint. Mirrors the cpp `recordVarLayout` comment walk.
+ */
+function precedingLayoutHint(node: SyntaxNode) {
+  const prev = node.previousSibling
+  return prev?.type === 'comment' ? parseLayoutAnnotation(prev.text) : null
 }
 
 // ── Environment ───────────────────────────────────────────────────
@@ -647,6 +658,10 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
       return yield* execBlock(node, context)
 
     case 'lexical_declaration': {
+      // A `@viz-layout` comment directly above the declaration stamps a layout
+      // hint on an array initializer (mirrors the object-literal `@arrow-*`
+      // stamping — see the `object` case). Parsed once for all declarators.
+      const layoutHint = precedingLayoutHint(node)
       for (const decl of node.namedChildren) {
         if (decl.type !== 'variable_declarator')
           continue
@@ -656,6 +671,15 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
         const binding = innermostScope(context).get(name)!
         binding.value = value
         binding.initialized = true
+        // Stamp the hint onto the array's heap object (metadata, travelling with
+        // its identity). The array is already rooted by this binding, and layout
+        // touches no JsValue, so it is invisible to GC across the yield below. A
+        // non-array carrier (object/scalar) is silently ignored.
+        if (layoutHint && isRef(value)) {
+          const obj = context.heap.get(value.ref)
+          if (obj && obj.kind === 'array')
+            obj.layout = layoutHint
+        }
         context.emit({ kind: 'write', target: { kind: 'field', loc: bindingLoc(currentFrame(context).frameId, name), path: [] } })
       }
       setCurrentNode(context, node)

@@ -4,12 +4,15 @@
 // this module knows nothing about any particular language's AST or types, so
 // depending on it never creates a cross-interpreter coupling.
 
+import type { GridLayoutHint } from './adapters/values'
+
 const positionRe = /@arrow-position\s+(right|left|dynamic)/
 const colorRe = /@arrow-color\s+([^\s*]+)/
 const styleRe = /@arrow-style\s+(bezier|straight|horizontal|orthogonal)/
 const fallbackStyleRe = /@arrow-fallback-style\s+(bezier|straight|orthogonal)/
 const anchorRe = /@arrow-anchor\s+(center|closest)/
 const sizeRe = /@arrow-size\s+(\d+)/
+const layoutGridRe = /@viz-layout\s+grid(?:\s+(\d+))?/
 
 /** Field-level `@arrow-*` annotations parsed from a JSDoc comment. */
 export interface ArrowFieldMeta {
@@ -82,4 +85,23 @@ export function parseStructAnnotations(comment: string): StructAnnotations | nul
   }
 
   return found ? meta : null
+}
+
+/**
+ * Extract a `@viz-layout grid [cols]` container-layout hint from a comment.
+ * `grid` alone → nested rows (the children are the row arrays); `grid N` (N ≥ 1)
+ * → chunk a flat array row-major into N-wide rows. `grid 0` (or any non-positive
+ * count) drops `cols` — a zero-width grid is meaningless, so it degrades to the
+ * bare nested form rather than erroring. Returns null when no hint is present.
+ */
+export function parseLayoutAnnotation(comment: string): GridLayoutHint | null {
+  const match = comment.match(layoutGridRe)
+  if (!match)
+    return null
+  if (match[1] !== undefined) {
+    const cols = Number(match[1])
+    if (cols >= 1)
+      return { kind: 'grid', cols }
+  }
+  return { kind: 'grid' }
 }

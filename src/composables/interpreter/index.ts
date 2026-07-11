@@ -2,7 +2,7 @@ import type { MaybeRefOrGetter } from 'vue'
 import type { Tree } from 'web-tree-sitter'
 import { markRaw, reactive, readonly, ref, toValue } from 'vue'
 import { parseFieldAnnotations, parseStructAnnotations } from '../vizAnnotations'
-import { processDeclaration } from './declarations'
+import { processDeclaration, recordVarLayout } from './declarations'
 import { evaluate } from './evaluate'
 import { asserts, getGeneratorReturn } from './helpers'
 import { computeStructLayout } from './layout'
@@ -21,6 +21,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>) {
     structLayouts: {} as Record<string, import('./layout').LayoutNode>,
     structFieldMeta: {} as Record<string, Record<string, import('./types').FieldMeta>>,
     structMeta: {} as Record<string, import('./types').StructMeta>,
+    varLayoutMeta: {} as Record<string, import('../adapters/values').GridLayoutHint>,
     functions: {} as Record<string, import('./types').FunctionDef>,
     globalEnv: {} as Record<string, import('./types').EnvEntry>,
     envStack: [] as Record<string, import('./types').EnvEntry>[],
@@ -62,6 +63,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>) {
     context.structLayouts = {}
     context.structFieldMeta = {}
     context.structMeta = {}
+    context.varLayoutMeta = {}
     context.functions = {}
     context.globalEnv = {}
     context.envStack = []
@@ -176,6 +178,9 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>) {
               address = mem.alloc(type, 'global', value!)
             }
             context.globalEnv[name] = { type, address }
+            // Capture a `@viz-layout` comment directly above this file-scope
+            // declaration (mirrors the function-body case in evaluate.ts).
+            recordVarLayout(node, name, context)
           }
           break
         }

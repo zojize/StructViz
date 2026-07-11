@@ -88,6 +88,7 @@ function runProgram(code: string) {
     structLayouts: {},
     structFieldMeta: {},
     structMeta: {},
+    varLayoutMeta: {},
     functions: {},
     globalEnv: {},
     envStack: [],

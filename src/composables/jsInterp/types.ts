@@ -1,4 +1,5 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { GridLayoutHint } from '../adapters/values'
 import type { ArrowFieldMeta } from '../vizAnnotations'
 
 // ── Value model ───────────────────────────────────────────────────
@@ -45,6 +46,14 @@ export interface JsHeapObject {
    * translates each entry into an `EdgeHint` on the pointer leaf.
    */
   fieldHints?: Map<string, ArrowFieldMeta>
+  /**
+   * Container-layout hint (`@viz-layout grid …`) stamped when an ARRAY literal is
+   * bound in a lexical declaration whose preceding comment carries the hint. Pure
+   * metadata — it never participates in the value/ref flow, so (like `fieldHints`)
+   * it is invisible to GC marking and unaffected by yields. Only arrays are ever
+   * stamped; the values lens copies it onto the array root card.
+   */
+  layout?: GridLayoutHint
 }
 
 // ── Environment / call frames ─────────────────────────────────────

@@ -390,6 +390,110 @@ describe('cppValuesLens · pointer nodes', () => {
   })
 })
 
+// ── 2D-array capability probe (Task 7) ────────────────────────────
+// Grid layout (Task 7/8) does not require nested arrays — cpp demos use a flat
+// array + `@viz-layout grid <cols>`. This probe documents whether the cpp
+// interpreter + values lens already render a true 2D array as nested arrays.
+// If it ever regresses, the grid feature is unaffected (see task-7 brief).
+
+const PROG_2D = `
+int main() {
+  int m[2][3];
+  m[1][2] = 7;
+  breakpoint();
+  return 0;
+}
+`
+
+describe('cppValuesLens · 2D array capability probe', () => {
+  it('renders int m[2][3] as a root array of 2 array rows of 3 int leaves', () => {
+    const { adapter, lens } = makeHarness(PROG_2D)
+    stepToBreakpoint(adapter)
+    const m = rootByName(lens, 'm')!
+    expect(m.kind).toBe('array')
+    expect(m.arity).toBe(2)
+    const rows = m.children()
+    expect(rows.length).toBe(2)
+    expect(rows.every(r => r.kind === 'array')).toBe(true)
+    expect(rows.every(r => r.arity === 3)).toBe(true)
+    const cells = rows[1].children()
+    expect(cells.map(c => c.label)).toEqual(['[0]', '[1]', '[2]'])
+    expect(cells.every(c => c.kind === 'int')).toBe(true)
+    // m[1][2] = 7
+    expect(cells[2].display).toBe('7')
+    expect(cells[2].path).toEqual([1, 2])
+  })
+})
+
+// ── @viz-layout grid producer (Task 7) ────────────────────────────
+// The comment sits immediately above a declaration INSIDE a function body (the
+// demo template's shape). cppValues attaches `layout` to a root ONLY when the
+// declared variable is annotated AND the root's kind is 'array'.
+
+const PROG_LAYOUT = `
+int main() {
+  /** @viz-layout grid 3 */
+  int board[9];
+  /** @viz-layout grid */
+  int flat[4];
+  int plain[4];
+  /** @viz-layout grid */
+  int scalarX;
+  breakpoint();
+  return 0;
+}
+`
+
+describe('cppValuesLens · @viz-layout grid', () => {
+  it('attaches grid layout with cols to an annotated array root', () => {
+    const { adapter, lens } = makeHarness(PROG_LAYOUT)
+    stepToBreakpoint(adapter)
+    const board = rootByName(lens, 'board')!
+    expect(board.kind).toBe('array')
+    expect(board.layout).toEqual({ kind: 'grid', cols: 3 })
+  })
+
+  it('attaches a bare grid layout (no cols) to an annotated array root', () => {
+    const { adapter, lens } = makeHarness(PROG_LAYOUT)
+    stepToBreakpoint(adapter)
+    const flat = rootByName(lens, 'flat')!
+    expect(flat.layout).toEqual({ kind: 'grid' })
+  })
+
+  it('leaves unannotated array roots without a layout', () => {
+    const { adapter, lens } = makeHarness(PROG_LAYOUT)
+    stepToBreakpoint(adapter)
+    const plain = rootByName(lens, 'plain')!
+    expect(plain.kind).toBe('array')
+    expect(plain.layout).toBeUndefined()
+  })
+
+  it('ignores a layout annotation on a non-array (scalar) carrier', () => {
+    const { adapter, lens } = makeHarness(PROG_LAYOUT)
+    stepToBreakpoint(adapter)
+    const scalarX = rootByName(lens, 'scalarX')!
+    expect(scalarX.kind).toBe('int')
+    expect(scalarX.layout).toBeUndefined()
+  })
+
+  it('attaches grid layout to an annotated FILE-SCOPE array (global) root', () => {
+    const { adapter, lens } = makeHarness(`
+/** @viz-layout grid 4 */
+int globalGrid[8];
+
+int main() {
+  breakpoint();
+  return 0;
+}
+`)
+    stepToBreakpoint(adapter)
+    const g = rootByName(lens, 'globalGrid')!
+    expect(g.scope).toBe('global')
+    expect(g.kind).toBe('array')
+    expect(g.layout).toEqual({ kind: 'grid', cols: 4 })
+  })
+})
+
 // ── children() / arity / laziness ─────────────────────────────────
 
 describe('cppValuesLens · children + arity', () => {

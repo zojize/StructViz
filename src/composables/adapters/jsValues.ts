@@ -255,6 +255,9 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
       scope: 'heap',
       varName: null,
       live: true,
+      // Grid layout hint rides only on array roots (stamped at declaration onto
+      // the heap object; see evaluate.ts's lexical_declaration case).
+      ...(isArray && obj.layout ? { layout: obj.layout } : {}),
       display: '', // aggregates have no scalar text
       path: [],
       get root() { return node },
