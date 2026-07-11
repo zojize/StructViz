@@ -1,0 +1,48 @@
+{
+  "halted": true,
+  "pausedAtLine": 18,
+  "stdout": "pop: 3\npop: 2\npop: 1\ndequeue: 1\ndequeue: 2\ndequeue: 3\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Array[0]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Array[3]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "f0:head",
+      "label": "head",
+      "kind": "int",
+      "display": "3"
+    },
+    {
+      "key": "f0:queue",
+      "label": "queue",
+      "kind": "pointer",
+      "display": "#2"
+    },
+    {
+      "key": "f0:stack",
+      "label": "stack",
+      "kind": "pointer",
+      "display": "#1"
+    }
+  ],
+  "edges": [
+    {
+      "from": "f0:queue",
+      "to": "#2"
+    },
+    {
+      "from": "f0:stack",
+      "to": "#1"
+    }
+  ],
+  "heapCount": 2
+}

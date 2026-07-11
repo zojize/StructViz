@@ -1,0 +1,76 @@
+{
+  "halted": true,
+  "pausedAtLine": 30,
+  "stdout": "visit: 5\nvisit: 3\nvisit: 4\nfound: 4\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#3",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#4",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#5",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "f0:found",
+      "label": "found",
+      "kind": "pointer",
+      "display": "#2"
+    },
+    {
+      "key": "f0:root",
+      "label": "root",
+      "kind": "pointer",
+      "display": "#5"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#3.left",
+      "to": "#1"
+    },
+    {
+      "from": "#3.right",
+      "to": "#2"
+    },
+    {
+      "from": "#5.left",
+      "to": "#3"
+    },
+    {
+      "from": "#5.right",
+      "to": "#4"
+    },
+    {
+      "from": "f0:found",
+      "to": "#2"
+    },
+    {
+      "from": "f0:root",
+      "to": "#5"
+    }
+  ],
+  "heapCount": 5
+}

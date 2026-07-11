@@ -1,0 +1,32 @@
+{
+  "halted": true,
+  "pausedAtLine": 17,
+  "stdout": "1\n2\n4\n5\n8\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Array[5]",
+      "kind": "array",
+      "display": ""
+    },
+    {
+      "key": "f0:arr",
+      "label": "arr",
+      "kind": "pointer",
+      "display": "#1"
+    },
+    {
+      "key": "f0:n",
+      "label": "n",
+      "kind": "int",
+      "display": "5"
+    }
+  ],
+  "edges": [
+    {
+      "from": "f0:arr",
+      "to": "#1"
+    }
+  ],
+  "heapCount": 1
+}
