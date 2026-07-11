@@ -6,7 +6,7 @@
 // card to inspect its fields and see what references it ("Referenced by").
 
 function node(value, next) {
-  return { value: value, next: next };
+  return { value: value, /** @arrow-position right @arrow-color #4ade80 @arrow-style horizontal */ next: next };
 }
 
 // Build  1 -> 2 -> 3 -> null.  Arguments evaluate inner-first, so the tail

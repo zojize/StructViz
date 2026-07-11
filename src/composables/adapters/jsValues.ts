@@ -1,7 +1,7 @@
 // src/composables/adapters/jsValues.ts
 import type { Ref } from 'vue'
 import type { JsBinding, JsHeapObject, JsInterpreter, JsValue } from '../jsInterp'
-import type { Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from './values'
+import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from './values'
 import { arrayLength, getProp } from '../jsInterp/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from '../jsInterp/types'
 
@@ -188,6 +188,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
     rootRef: ValueNode | null,
     scope?: ValueNode['scope'],
     varName?: string | null,
+    hint?: EdgeHint,
   ): ValueNode {
     const node: ValueNode = {
       loc,
@@ -202,12 +203,37 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
       pointer: pointerViewOf(v),
       display: displayOf(v),
       path,
+      // Producer-optional arrow hint (pointer leaves only; see hintFor).
+      ...(hint ? { hint } : {}),
       get root() { return rootRef ?? node },
       arity: 0,
       children: () => [],
       * descendants() {},
     }
     return node
+  }
+
+  /**
+   * Translate a property's stamped `ArrowFieldMeta` (author `@arrow-*` JSDoc,
+   * captured at object creation) into an `EdgeHint` for the pointer leaf —
+   * mirroring cppValues' `hintFor`. Only pointer-kind properties (a ref or a
+   * null slot) carry a hint; a scalar property, or one from an un-annotated
+   * literal, gets none. Array elements have no field name, so never hint.
+   */
+  function hintFor(obj: JsHeapObject, key: string, v: JsValue): EdgeHint | undefined {
+    if (kindOfValue(v) !== 'pointer')
+      return undefined
+    const meta = obj.fieldHints?.get(key)
+    if (!meta)
+      return undefined
+    const hint: EdgeHint = { direction: meta.direction }
+    if (meta.color !== undefined)
+      hint.color = meta.color
+    if (meta.style !== undefined)
+      hint.style = meta.style
+    if (meta.fallbackStyle !== undefined)
+      hint.fallbackStyle = meta.fallbackStyle
+    return hint
   }
 
   /** Build (and memoize) a heap object/array as a root card. */
@@ -268,7 +294,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
       return out
     }
     for (const [key, v] of obj.props)
-      out.push(buildLeaf(propLoc(obj.id, key), key, v, [key], root))
+      out.push(buildLeaf(propLoc(obj.id, key), key, v, [key], root, undefined, undefined, hintFor(obj, key, v)))
     return out
   }
 

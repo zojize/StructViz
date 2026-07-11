@@ -185,7 +185,7 @@ defineEmits<{
               <h3 class="mb-1.5 text-sm text-gray-700 font-medium dark:text-gray-300">
                 Annotations
               </h3>
-              <p>Add JSDoc comments before struct fields or the struct itself to customize arrow rendering:</p>
+              <p>Add JSDoc comments before C++ struct fields (or the struct itself) to customize arrow rendering:</p>
               <pre class="mt-1.5 rounded bg-gray-100 p-2 text-[10px] font-mono dark:bg-gray-800"><code>/** @arrow-anchor closest @arrow-size 30 */
 struct ListNode {
   int data;
@@ -195,13 +195,17 @@ struct ListNode {
     * @arrow-fallback-style orthogonal */
   ListNode *next;
 };</code></pre>
+              <p class="mt-2">
+                The same field-level <code>@arrow-*</code> hints work before JavaScript object-literal properties:
+              </p>
+              <pre class="mt-1.5 rounded bg-gray-100 p-2 text-[10px] font-mono dark:bg-gray-800"><code>return { value: value, /** @arrow-color #4ade80 */ next: next };</code></pre>
               <ul class="mt-2 list-disc pl-4 space-y-0.5">
-                <li><b>@arrow-position</b> right | left | dynamic — which side of the struct the arrow leaves from.</li>
+                <li><b>@arrow-position</b> right | left | dynamic — which side of the card the arrow leaves from.</li>
                 <li><b>@arrow-style</b> bezier | straight | horizontal | orthogonal.</li>
                 <li><b>@arrow-fallback-style</b> used when <i>horizontal</i> can't connect (Y-misaligned).</li>
                 <li><b>@arrow-color</b> any CSS color.</li>
-                <li><b>@arrow-anchor</b> center | closest — where incoming arrows land on the target border.</li>
-                <li><b>@arrow-size</b> gap in px between parent and child cards; gives pointer cards room to sit in the gutter.</li>
+                <li><b>@arrow-anchor</b> center | closest — where incoming arrows land on the target border (C++ struct-level).</li>
+                <li><b>@arrow-size</b> gap in px between parent and child cards; gives pointer cards room to sit in the gutter (C++ struct-level).</li>
               </ul>
             </section>
           </div>

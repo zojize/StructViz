@@ -125,6 +125,18 @@ let f = 3.5;
 let i = 42;
 `
 
+// Two nodes born at ONE annotated factory literal: `tail` (next holds null) is
+// allocated first, then `head` (next → tail). Both `next` leaves carry the same
+// per-property hint; `value` (scalar) carries none. Ids are resolved via roots,
+// not hardcoded — the hint travels with object identity, not position.
+const PROG_HINTED = `
+function node(value, next) {
+  return { value: value, /** @arrow-position right @arrow-color #4ade80 @arrow-style horizontal */ next: next };
+}
+let tail = node(2, null);
+let head = node(1, tail);
+`
+
 const PROG_MEMO = `let x = { v: 1 };
 x.v = 2;`
 
@@ -311,6 +323,38 @@ describe('jsValuesLens · pointer nodes', () => {
     // scalar leaf does not.
     const i = rootByName(lens, 'head')!.pointer!.targetRoot!.children().find(c => c.label === 'value')!
     expect(arrowOf(i)).toBeNull()
+  })
+})
+
+describe('jsValuesLens · arrow hints (@arrow-* on object-literal properties)', () => {
+  it('translates a per-property fieldHint into an EdgeHint on the pointer leaf', () => {
+    const { adapter, lens } = makeHarness(PROG_HINTED)
+    stepToEnd(adapter)
+    // Resolve the head heap card via its binding's pointer target (no hardcoded id).
+    const headNode = rootByName(lens, 'head')!.pointer!.targetRoot!
+    const next = headNode.children().find(c => c.label === 'next')!
+    expect(next.kind).toBe('pointer')
+    expect(next.hint).toEqual({ direction: 'right', color: '#4ade80', style: 'horizontal' })
+  })
+
+  it('leaves a scalar property with no hint', () => {
+    const { adapter, lens } = makeHarness(PROG_HINTED)
+    stepToEnd(adapter)
+    const headNode = rootByName(lens, 'head')!.pointer!.targetRoot!
+    const value = headNode.children().find(c => c.label === 'value')!
+    expect(value.kind).toBe('int')
+    expect(value.hint).toBeUndefined()
+  })
+
+  it('carries the hint on a hinted property that holds null (null pointers render links)', () => {
+    const { adapter, lens } = makeHarness(PROG_HINTED)
+    stepToEnd(adapter)
+    // tail = head.next; its own `next` holds null but still carries the hint.
+    const tailNode = rootByName(lens, 'tail')!.pointer!.targetRoot!
+    const next = tailNode.children().find(c => c.label === 'next')!
+    expect(next.kind).toBe('pointer')
+    expect(next.pointer!.isNull).toBe(true)
+    expect(next.hint).toEqual({ direction: 'right', color: '#4ade80', style: 'horizontal' })
   })
 })
 

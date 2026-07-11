@@ -1,5 +1,6 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { Completion, JsBinding, JsContext, JsHeapObject, JsScope, JsValue } from './types'
+import { parseFieldAnnotations } from '../vizAnnotations'
 import { arrayLength, arrayPop, arrayPush, getProp, setElement } from './heap'
 import {
   bindingLoc,
@@ -397,22 +398,46 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       // from no root. Rooting it also protects the props already set (they trace
       // from it), so a partly-built graph survives a mid-construction yield.
       context.pendingRoots.push([self])
+      // A `/** @arrow-… */` comment preceding a property stamps a per-property
+      // hint on THIS heap object (the JS analog of cpp's struct-field JSDoc).
+      // tree-sitter emits comments as extra namedChildren interleaved before the
+      // property they precede, so track the most recent one and bind it to the
+      // next property, clearing it after every non-comment child (a comment
+      // followed by no property — trailing — binds to nothing).
+      let lastComment: string | undefined
+      const applyHint = (key: string): void => {
+        if (lastComment === undefined)
+          return
+        const meta = parseFieldAnnotations(lastComment)
+        if (meta) {
+          if (!obj.fieldHints)
+            obj.fieldHints = new Map()
+          obj.fieldHints.set(key, meta)
+        }
+      }
       for (const prop of node.namedChildren) {
+        if (prop.type === 'comment') {
+          lastComment = prop.text
+          continue
+        }
         if (prop.type === 'pair') {
           const keyNode = prop.childForFieldName('key')!
           const key = keyNode.type === 'string' ? parseStringLiteral(keyNode) : keyNode.text
           const value = yield* evalExpr(prop.childForFieldName('value')!, context)
           obj.props.set(key, value)
+          applyHint(key)
         }
         else if (prop.type === 'shorthand_property_identifier') {
           // `{ x }` desugars to `{ x: x }`: read the binding named x (TDZ /
           // reference checks + ref-read event via readBinding) and store it.
           obj.props.set(prop.text, readBinding(context, prop.text, prop))
+          applyHint(prop.text)
         }
         else {
           context.pendingRoots.pop()
           throw new JsUnsupportedError(`object ${friendly(prop)}`, prop)
         }
+        lastComment = undefined
       }
       context.pendingRoots.pop()
       return self

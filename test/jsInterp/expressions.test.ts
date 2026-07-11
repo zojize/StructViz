@@ -150,6 +150,59 @@ describe('object and array literals (incl. nested)', () => {
   })
 })
 
+describe('object-literal @arrow-* field hints (fieldHints)', () => {
+  /** Run `code` and return the heap object bound to `varName`. */
+  function heapObjOf(code: string, varName: string) {
+    const res = run(parser, code)
+    expect(res.error).toBeNull()
+    const ref = getVar(res.context, varName) as { ref: number }
+    return res.context.heap.get(ref.ref)!
+  }
+
+  it('stamps a fieldHints entry on the annotated property (direction defaults to right)', () => {
+    // The comment precedes `next` — every object born at this literal carries
+    // the hint on `next` and nothing on `v` (per-property, like a cpp field).
+    const obj = heapObjOf(
+      `function node(v, next) {
+        return { v: v, /** @arrow-style horizontal @arrow-color #4ade80 */ next: next };
+      }
+      let a = node(1, null);`,
+      'a',
+    )
+    expect(obj.fieldHints?.get('next')).toEqual({ direction: 'right', style: 'horizontal', color: '#4ade80' })
+    // No entry for the un-annotated property.
+    expect(obj.fieldHints?.has('v')).toBe(false)
+  })
+
+  it('does not allocate a fieldHints map when the literal has no annotations', () => {
+    const obj = heapObjOf('let a = { v: 1, next: null };', 'a')
+    expect(obj.fieldHints).toBeUndefined()
+  })
+
+  it('binds a comment BETWEEN properties to the property AFTER it, not before', () => {
+    const obj = heapObjOf('let a = { v: 1, /** @arrow-color #ff0000 */ next: null };', 'a')
+    expect(obj.fieldHints?.get('next')).toEqual({ direction: 'right', color: '#ff0000' })
+    expect(obj.fieldHints?.has('v')).toBe(false)
+  })
+
+  it('gives each hinted property in one literal its own entry', () => {
+    const obj = heapObjOf(
+      `let a = {
+        /** @arrow-position left */ prev: null,
+        /** @arrow-position right @arrow-color #4ade80 */ next: null,
+      };`,
+      'a',
+    )
+    expect(obj.fieldHints?.get('prev')).toEqual({ direction: 'left' })
+    expect(obj.fieldHints?.get('next')).toEqual({ direction: 'right', color: '#4ade80' })
+  })
+
+  it('a trailing comment (followed by no property) binds to nothing', () => {
+    const obj = heapObjOf('let a = { v: 1 /** @arrow-color #ff0000 */ };', 'a')
+    expect(obj.fieldHints).toBeUndefined()
+  })
+})
+
 describe('object shorthand properties ({ x } → { x: x })', () => {
   it('desugars a shorthand property to the binding value', () => {
     const res = run(parser, 'let x = 1; let y = 2; let o = { x, y };')

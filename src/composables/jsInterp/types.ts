@@ -1,4 +1,5 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { ArrowFieldMeta } from '../vizAnnotations'
 
 // ── Value model ───────────────────────────────────────────────────
 //
@@ -35,6 +36,15 @@ export interface JsHeapObject {
   id: number
   kind: 'object' | 'array'
   props: Map<string, JsValue>
+  /**
+   * Per-property `@arrow-*` hints, keyed by property name. Stamped at creation
+   * from `/** @arrow-… *\/` comments preceding a property in the source object
+   * literal (the JS analog of a cpp struct-field JSDoc) and travelling with the
+   * object's identity thereafter. Only allocated when at least one property is
+   * annotated — an un-annotated literal leaves this `undefined`. The values lens
+   * translates each entry into an `EdgeHint` on the pointer leaf.
+   */
+  fieldHints?: Map<string, ArrowFieldMeta>
 }
 
 // ── Environment / call frames ─────────────────────────────────────
