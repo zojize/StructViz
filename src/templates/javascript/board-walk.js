@@ -25,4 +25,14 @@ mark(board, 0, 1);
 mark(board, 1, 1);
 mark(board, 2, 1);
 mark(board, 2, 2);
+
+// Print the final board: each cell's row, column, and visited flag.
+// (This also captures the outcome in the program's output.)
+for (let r = 0; r < board.length; r = r + 1) {
+  let row = board[r];
+  for (let c = 0; c < row.length; c = c + 1) {
+    let spot = row[c];
+    console.log("cell:", r, c, spot.visited);
+  }
+}
 console.log("done");

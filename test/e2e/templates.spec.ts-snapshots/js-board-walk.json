@@ -1,7 +1,7 @@
 {
   "halted": true,
-  "pausedAtLine": 28,
-  "stdout": "visit: 0 0\nvisit: 0 1\nvisit: 1 1\nvisit: 2 1\nvisit: 2 2\ndone\n",
+  "pausedAtLine": 38,
+  "stdout": "visit: 0 0\nvisit: 0 1\nvisit: 1 1\nvisit: 2 1\nvisit: 2 2\ncell: 0 0 true\ncell: 0 1 true\ncell: 0 2 false\ncell: 1 0 false\ncell: 1 1 true\ncell: 1 2 false\ncell: 2 0 false\ncell: 2 1 true\ncell: 2 2 true\ndone\n",
   "roots": [
     {
       "key": "#1",
