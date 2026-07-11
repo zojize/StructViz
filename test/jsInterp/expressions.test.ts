@@ -201,6 +201,49 @@ describe('object-literal @arrow-* field hints (fieldHints)', () => {
     const obj = heapObjOf('let a = { v: 1 /** @arrow-color #ff0000 */ };', 'a')
     expect(obj.fieldHints).toBeUndefined()
   })
+
+  it('clears a consumed hint — the property AFTER a hinted one gets no entry', () => {
+    // Kills the drop-the-clear mutant: without `lastComment = undefined` after
+    // each property, `y` would wrongly inherit `x`'s hint.
+    const obj = heapObjOf('let a = { /** @arrow-color #ff0000 */ x: null, y: null };', 'a')
+    expect(obj.fieldHints?.get('x')).toEqual({ direction: 'right', color: '#ff0000' })
+    expect(obj.fieldHints?.has('y')).toBe(false)
+  })
+
+  it('binds a hint to a shorthand property ({ x } desugars to { x: x })', () => {
+    const obj = heapObjOf('let n = null; let a = { /** @arrow-color #4ade80 */ n };', 'a')
+    expect(obj.fieldHints?.get('n')).toEqual({ direction: 'right', color: '#4ade80' })
+  })
+
+  it('a plain (non-annotation) comment neither throws nor allocates fieldHints', () => {
+    // Block-comment flavor (JSDoc-style with no @arrow-* tags)…
+    const objA = heapObjOf('let a = { /** just words */ v: 1, next: null };', 'a')
+    expect(objA.fieldHints).toBeUndefined()
+    // …and line-comment flavor. heapObjOf asserts error === null, so both also
+    // pin "comments inside object literals never throw Unsupported".
+    const objB = heapObjOf(
+      `let b = {
+        // plain note
+        v: 1,
+      };`,
+      'b',
+    )
+    expect(objB.fieldHints).toBeUndefined()
+  })
+
+  it('two annotation comments before one property: the LAST wins, no merge', () => {
+    // If comments merged, direction would be 'left' and/or color #ff0000 —
+    // asserting the exact object pins overwrite-not-merge semantics.
+    const obj = heapObjOf(
+      `let a = {
+        /** @arrow-color #ff0000 @arrow-position left */
+        /** @arrow-color #00ff00 */
+        next: null,
+      };`,
+      'a',
+    )
+    expect(obj.fieldHints?.get('next')).toEqual({ direction: 'right', color: '#00ff00' })
+  })
 })
 
 describe('object shorthand properties ({ x } → { x: x })', () => {

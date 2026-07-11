@@ -356,6 +356,18 @@ describe('jsValuesLens · arrow hints (@arrow-* on object-literal properties)', 
     expect(next.pointer!.isNull).toBe(true)
     expect(next.hint).toEqual({ direction: 'right', color: '#4ade80', style: 'horizontal' })
   })
+
+  it('translates @arrow-fallback-style through to the EdgeHint', () => {
+    // Exercises the fourth (conditional) translation line of hintFor on the JS
+    // side — fallbackStyle rides along with style, exactly like cppValues.
+    const { adapter, lens } = makeHarness(
+      'let a = { /** @arrow-style horizontal @arrow-fallback-style orthogonal */ next: null };',
+    )
+    stepToEnd(adapter)
+    const objNode = rootByName(lens, 'a')!.pointer!.targetRoot!
+    const next = objNode.children().find(c => c.label === 'next')!
+    expect(next.hint).toEqual({ direction: 'right', style: 'horizontal', fallbackStyle: 'orthogonal' })
+  })
 })
 
 // ── children() / arity / laziness ─────────────────────────────────
