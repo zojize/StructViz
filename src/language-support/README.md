@@ -40,6 +40,9 @@ Increment the version after init, step, reset and other visible state changes.
 - Return a promise for a slow seek. Keep the previous state readable while it
   runs. Check the optional `AbortSignal` before resuming work or publishing
   results. The host cancels pending playback on reset, edit or program change.
+- `history.ts` provides `canSeek` for validating requests and `replayToStep`
+  for advancing a private interpreter in short batches. See C++ and JavaScript
+  for replay, or MIPS for a bounded history of recorded instructions.
 - `contract/values.ts`: roots, lookup, references and referrers, with display-ready
   ValueNodes. Children express containment; references are edges, never children.
 - Optional `ValuesLens.scopes()` enables the scope/object inspector. Return current,

@@ -1,7 +1,6 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
-import { markRaw } from 'vue'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
 import { asserts, castIfNull, checksDefined, getGeneratorReturn, isTruthy } from './helpers'
 import { sizeOf } from './layout'
@@ -181,7 +180,7 @@ function* lvalue(
 ): Generator<void, [type: CppType, address: number]> {
   switch (node.type) {
     case 'identifier': {
-      context.currentNode = markRaw(node)
+      context.currentNode = node
       for (let i = context.envStack.length - 1; i >= 0; i--) {
         const env = context.envStack[i]
         if (node.text in env) {
@@ -304,7 +303,7 @@ export function* evaluate(
   mem: MemoryManager,
 ): Generator<void, CppValue | null | undefined> {
   function setCurrentNode(n: SyntaxNode) {
-    context.currentNode = markRaw(n)
+    context.currentNode = n
   }
   setCurrentNode(node)
 

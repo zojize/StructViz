@@ -15,6 +15,12 @@ Byte and register differences appear under `lastStep.changes`. A same-value
 store cannot be detected through a difference. The adapter exposes memory,
 registers, disassembly and source inspection. Paused-statement targets are empty.
 
+`history.ts` keeps up to 4,096 instructions. Each entry records the registers,
+program counter, last user line, output length, events, effects and changes to
+memory. Navigation updates a private memory image while JsSpim stays at the
+furthest executed instruction. Step and Run reuse recorded results up to that
+point, then resume the simulator.
+
 The upstream compiled simulator stays in the `vendor/jsspim` git submodule.
 `assets/build.ts` serves/copies its wasm.js, wasm.wasm and wasm.data under the
 existing jsspim asset URL; root Vite configuration installs that plugin. The

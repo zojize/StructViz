@@ -1,0 +1,207 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { nextTick, shallowRef, watch } from 'vue'
+import { Language, Parser } from 'web-tree-sitter'
+import { useCppAdapter } from '../adapter'
+import { useCppInterpreter } from '../runtime'
+import { createCppSource } from '../source'
+
+let parser: Parser
+beforeAll(async () => {
+  await Parser.init()
+  parser = new Parser()
+  parser.setLanguage(await Language.load('src/languages/cpp/assets/grammar.wasm'))
+})
+afterAll(() => parser.delete())
+
+function program(code: string) {
+  const tree = parser.parse(code)!
+  const release = vi.fn()
+  const retain = vi.fn(() => release)
+  const cpp = useCppInterpreter(shallowRef(tree), retain)
+  const adapter = useCppAdapter(cpp)
+  const source = createCppSource(adapter, cpp)
+  const values = adapter.values!
+  const memory = adapter.memory!
+  adapter.init()
+  return {
+    adapter,
+    memory,
+    history: adapter.history!,
+    retain,
+    release,
+    inspect() {
+      const space = cpp.context.memory.space
+      return {
+        state: { ...adapter.state },
+        source: source.current(),
+        statement: source.statement(),
+        effects: adapter.lastStep.value,
+        events: adapter.recentEvents.value,
+        allocations: [...space.allocations.values()].map(a => [a.base, a.size, a.region, a.dead]),
+        bytes: [...space.buffer.entries()].filter(([, value]) => value),
+        roots: values.roots().map(n => [n.loc.key, n.scope, n.label, n.display, source.occurrences(n.loc)]),
+        pointers: values.pointers().map(e => [e.from.loc.key, e.to.key, e.dangling]),
+      }
+    },
+    dispose() {
+      adapter.dispose()
+      tree.delete()
+    },
+  }
+}
+
+describe('c++ execution history', () => {
+  it('restores calls, pointer targets, freed allocations, breakpoints and the final return', async ({ onTestFinished }) => {
+    const p = program(`struct Node { int value; Node *next; };
+int inc(int *v) {
+  *v = *v + 1;
+  breakpoint();
+  return *v;
+}
+int main() {
+  Node *head = new Node;
+  head->value = 41;
+  Node *alias = head;
+  int result = inc(&alias->value);
+  delete head;
+  breakpoint();
+  return result;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [p.inspect()]
+    const results = []
+    while (!adapter.state.halted && states.length < 50) {
+      results.push(adapter.step())
+      expect(adapter.state.error).toBeNull()
+      expect(history.position).toBe(states.length)
+      states.push(p.inspect())
+    }
+    expect(adapter.state.halted).toBe(true)
+    expect(results.filter(result => result.hitBreakpoint)).toHaveLength(2)
+    expect(states.some(state => state.pointers.some(edge => edge[2]))).toBe(true)
+    expect(states.some(state => state.roots.some(root => root[1] === 'caller'))).toBe(true)
+    for (let target = states.length - 2; target >= 0; target--) {
+      const version = adapter.version.value
+      await history.seek(target)
+      await nextTick()
+      expect(adapter.version.value).toBe(version + 1)
+      expect(history.position).toBe(target)
+      expect(p.inspect()).toEqual(states[target])
+      expect(adapter.step()).toEqual(results[target])
+      expect(p.inspect()).toEqual(states[target + 1])
+    }
+    await history.seek(history.lastStep)
+    expect(p.inspect()).toEqual(states.at(-1))
+    expect(p.retain).toHaveBeenCalledOnce()
+    expect(p.release).not.toHaveBeenCalled()
+    adapter.reset()
+    expect(p.release).toHaveBeenCalledOnce()
+    expect(history.lastStep).toBe(0)
+  })
+
+  it('rewinds a null dereference, restores symbols and can repeat the failure', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 7; int *ptr = nullptr; *ptr = x; }')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const before = p.inspect()
+    const address = adapter.symbols!.addrOf('x')!
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error?.message).toMatch(/null/i)
+    const failed = p.inspect()
+    await history.seek(2)
+    expect(p.inspect()).toEqual(before)
+    expect(adapter.symbols!.nameAt(address)?.name).toBe('x')
+    adapter.step()
+    expect(p.inspect()).toEqual(failed)
+  })
+
+  it('keeps the selected byte order through rewind and resume', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 256; x++; x++; }')
+    onTestFinished(p.dispose)
+    const { adapter, memory, history } = p
+    adapter.step()
+    const address = adapter.symbols!.addrOf('x')!
+    adapter.step()
+    memory.setEndianness!('be')
+    expect(history.position).toBe(2)
+    await history.seek(1)
+    expect(memory.currentEndianness).toBe('be')
+    expect([0, 1, 2, 3].map(i => memory.readByte(address + i))).toEqual([0, 0, 1, 0])
+    adapter.step()
+    expect(memory.readByte(address + 3)).toBe(1)
+    expect(adapter.lastStep.value.changes).toContainEqual({ kind: 'byte', address: address + 3, length: 1 })
+    expect(adapter.values!.at(address)?.display).toBe('257')
+  })
+
+  it('honors a byte order change during replay without cancelling the requested step', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 256; x++; x++; }')
+    onTestFinished(p.dispose)
+    const { adapter, memory, history } = p
+    adapter.step()
+    adapter.step()
+    adapter.step()
+    const address = adapter.symbols!.addrOf('x')!
+    let time = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 50)
+    onTestFinished(() => clock.mockRestore())
+    const rewind = history.seek(2)
+    expect(rewind).toBeInstanceOf(Promise)
+    memory.setEndianness!('be')
+    await rewind
+    expect(history.position).toBe(2)
+    expect(memory.currentEndianness).toBe('be')
+    expect(memory.readByte(address + 3)).toBe(1)
+    expect(adapter.lastStep.value.changes).toContainEqual({ kind: 'byte', address: address + 3, length: 1 })
+  })
+
+  it('exposes one consistent location, byte and value to synchronous observers', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 1; x++; }')
+    onTestFinished(p.dispose)
+    const { adapter, memory, history } = p
+    adapter.step()
+    const address = adapter.symbols!.addrOf('x')!
+    function read() {
+      return [
+        history.position,
+        adapter.state.currentLocation,
+        adapter.values!.at(address)?.display,
+        memory.readByte(address),
+      ]
+    }
+    const expected = read()
+    adapter.step()
+    const updates: ReturnType<typeof read>[] = []
+    onTestFinished(watch(read, value => updates.push(value), { flush: 'sync' }))
+    await history.seek(1)
+    expect(updates).toEqual([expected])
+  })
+
+  it('publishes only the requested step across a long loop and cancels on reset', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 0; while (true) { x++; } }')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 310; i++) adapter.step()
+    const before = p.inspect()
+    adapter.step()
+    const updates = vi.fn()
+    const stop = watch(adapter.version, () => updates(history.position), { flush: 'sync' })
+    onTestFinished(stop)
+    await history.seek(310)
+    expect(updates.mock.calls).toEqual([[310]])
+    expect(p.inspect()).toEqual(before)
+    let time = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 50)
+    onTestFinished(() => clock.mockRestore())
+    const stale = history.seek(300)
+    expect(stale).toBeInstanceOf(Promise)
+    expect(p.inspect()).toEqual(before)
+    adapter.reset()
+    await stale
+    expect(history.position).toBe(0)
+    expect(adapter.values!.roots()).toEqual([])
+    expect(p.release).toHaveBeenCalledOnce()
+  })
+})

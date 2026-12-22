@@ -43,12 +43,11 @@ function operandRanges({ node }: CppAccess) {
 }
 
 export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof useCppInterpreter>): SourceLens {
-  const { context, isActive } = cpp
   let cachedTree: Tree | undefined
   const bindings = new Map<string, Map<number, SourceRange[]>>()
   const statement = computed(() => {
     void adapter.version.value
-    const accesses = isActive.value ? context.trace.statement : []
+    const accesses = adapter.state.halted ? [] : cpp.context.trace.statement
     const reads = accesses.filter(entry => entry.kind === 'read')
     const writes = accesses.filter(entry => entry.kind === 'write')
     // Each rendered cell is keyed by its starting address. The step effects
@@ -61,7 +60,8 @@ export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof u
   })
   return {
     current() {
-      const node = context.currentNode
+      void adapter.version.value
+      const node = cpp.context.currentNode
       if (!node)
         return { availability: 'none', range: null }
       return { availability: 'user', range: nodeRange(node), functionLine: findEnclosingScope(node, ['function_definition']).startPosition.row + 1, accesses: statement.value.ranges }
@@ -69,6 +69,7 @@ export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof u
     occurrences(loc) {
       const root = adapter.values?.at(loc)?.root
       const name = root?.varName
+      const { context } = cpp
       const tree = context.currentNode?.tree
       if (!name || !tree)
         return []
@@ -85,6 +86,9 @@ export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof u
       return bindings.get(name)!.get(entry.declaration) ?? []
     },
     statement: () => statement.value.targets,
-    errorRange: () => context.currentNode ? nodeRange(context.currentNode) : null,
+    errorRange() {
+      void adapter.version.value
+      return cpp.context.currentNode ? nodeRange(cpp.context.currentNode) : null
+    },
   }
 }

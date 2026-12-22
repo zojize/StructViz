@@ -34,8 +34,6 @@ export function cppValuesLens(
   interp: ReturnType<typeof useCppInterpreter>,
   version: Ref<number>,
 ): ValuesLens {
-  const ctx = interp.context
-
   // ---- Per-version memo state (all reset by ensureFresh) ----
   let cacheVersion = -1
   let rootCache = new Map<number, ValueNode>() // by allocation base
@@ -67,7 +65,7 @@ export function cppValuesLens(
     if (sortedAllocs)
       return sortedAllocs
     const arr: Allocation[] = []
-    for (const a of ctx.memory.space.allocations.values()) {
+    for (const a of interp.context.memory.space.allocations.values()) {
       if (!a.dead)
         arr.push(a)
     }
@@ -103,7 +101,7 @@ export function cppValuesLens(
   /** Interior addresses of struct/array allocations — excluded as roots. */
   function computeSubCells(): Set<number> {
     const sub = new Set<number>()
-    for (const a of ctx.memory.space.allocations.values()) {
+    for (const a of interp.context.memory.space.allocations.values()) {
       if (a.dead)
         continue
       if (a.layout.kind === 'struct' || a.layout.kind === 'array') {
@@ -123,7 +121,7 @@ export function cppValuesLens(
     const seen = new Set<number>()
 
     function consider(label: string, varName: string | null, address: number, scope: RootDescriptor['scope']): void {
-      const alloc = ctx.memory.findAllocation(address)
+      const alloc = interp.context.memory.findAllocation(address)
       if (!alloc || alloc.dead || seen.has(address))
         return
       if (subCells.has(address))
@@ -134,14 +132,14 @@ export function cppValuesLens(
     }
 
     // envStack innermost-first → local (varName = declared name)
-    for (let i = ctx.envStack.length - 1; i >= 0; i--) {
-      const env = ctx.envStack[i]
+    for (let i = interp.context.envStack.length - 1; i >= 0; i--) {
+      const env = interp.context.envStack[i]
       for (const [name, entry] of Object.entries(env))
         consider(name, name, entry.address, 'local')
     }
     // callStack frames innermost-first → caller (dimmed)
-    for (let ci = ctx.callStack.length - 1; ci >= 0; ci--) {
-      const savedEnvs = ctx.callStack[ci].env
+    for (let ci = interp.context.callStack.length - 1; ci >= 0; ci--) {
+      const savedEnvs = interp.context.callStack[ci].env
       for (let i = savedEnvs.length - 1; i >= 0; i--) {
         const env = savedEnvs[i]
         for (const [name, entry] of Object.entries(env))
@@ -152,10 +150,10 @@ export function cppValuesLens(
     // caller frames and BEFORE heap so the DS/allocation views show a stable
     // locals → callers → globals → heap forest (mirrors AllocationMap's
     // envStack → callStack → globalEnv stack-column ordering).
-    for (const [name, entry] of Object.entries(ctx.globalEnv))
+    for (const [name, entry] of Object.entries(interp.context.globalEnv))
       consider(name, name, entry.address, 'global')
     // live heap allocations ascending base → heap (label = type label, anonymous)
-    const heap = [...ctx.memory.space.allocations.values()]
+    const heap = [...interp.context.memory.space.allocations.values()]
       .filter(a => !a.dead && a.region === 'heap')
       .sort((a, b) => a.base - b.base)
     for (const alloc of heap)
@@ -235,7 +233,7 @@ export function cppValuesLens(
 
   function resolveScalar(address: number, t: CppPrimitiveType): { scalar: Scalar, display: string } | null {
     try {
-      const v = ctx.memory.readScalar(address, t)
+      const v = interp.context.memory.readScalar(address, t)
       return { scalar: toScalar(t, v), display: formatPrimitive(v, t) }
     }
     catch {
@@ -262,7 +260,7 @@ export function cppValuesLens(
   function resolvePointer(address: number, ptrType: PointerType): { view: PointerView, display: string } | null {
     let raw: number
     try {
-      raw = ctx.memory.readScalar(address, ptrType) as number
+      raw = interp.context.memory.readScalar(address, ptrType) as number
     }
     catch {
       return null
@@ -292,7 +290,7 @@ export function cppValuesLens(
   }
 
   function hintFor(structName: string, fieldName: string): EdgeHint | undefined {
-    const meta = ctx.structFieldMeta[structName]?.[fieldName]
+    const meta = interp.context.structFieldMeta[structName]?.[fieldName]
     if (!meta)
       return undefined
     const hint: EdgeHint = { direction: meta.direction }
@@ -369,7 +367,7 @@ export function cppValuesLens(
       label,
       typeLabel,
       kind,
-      displayHint: rootRef === null && ln.kind === 'struct' ? ctx.structMeta[typeLabel] : undefined,
+      displayHint: rootRef === null && ln.kind === 'struct' ? interp.context.structMeta[typeLabel] : undefined,
       size: ln.size,
       scope: rootRef === null ? scope : undefined,
       varName: rootRef === null ? (varName ?? null) : undefined,
@@ -463,7 +461,7 @@ export function cppValuesLens(
     const varName = desc ? desc.varName : null
     // Named roots pick up any `@viz-layout` hint recorded for that variable;
     // buildNode gates the attachment on the root actually being an array.
-    const layout = varName != null ? ctx.varLayoutMeta[varName] : undefined
+    const layout = varName != null ? interp.context.varLayoutMeta[varName] : undefined
     const node = buildNode(alloc, alloc.base, alloc.layout, [], label, null, undefined, scope, varName, layout)
     rootCache.set(alloc.base, node)
     return node
@@ -477,7 +475,7 @@ export function cppValuesLens(
     ensureRootIndex()
     const out: ValueNode[] = []
     for (const base of rootOrder) {
-      const alloc = ctx.memory.findAllocation(base)
+      const alloc = interp.context.memory.findAllocation(base)
       if (alloc && !alloc.dead)
         out.push(rootNode(alloc))
     }

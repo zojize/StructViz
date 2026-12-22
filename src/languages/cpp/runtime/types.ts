@@ -1,4 +1,3 @@
-import type { Ref } from 'vue'
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { LayoutNode } from './layout'
 // NOTE: import type (erased at runtime) avoids a circular value-level import;
@@ -122,21 +121,11 @@ export interface InterpreterContext {
   trace?: { statement: CppAccess[], step: CppAccess[] }
   /** Set by breakpoint() builtin — signals play mode to pause */
   hitBreakpoint?: boolean
-  /** Monotonically-increasing counter bumped by step() / init() — drives Vue reactivity in views that consume memory. */
-  memoryVersion: number
   /**
    * Byte order used by subsequent scalar reads/writes. Toggling this at
    * runtime triggers a byte-swap of every existing scalar in the arena.
    */
   endianness: 'le' | 'be'
-}
-
-export interface UseCppInterpreterReturn {
-  init: () => void
-  step: () => boolean
-  reset: () => void
-  isActive: Readonly<Ref<boolean>>
-  context: Readonly<InterpreterContext>
 }
 
 export class InterpreterError extends Error {

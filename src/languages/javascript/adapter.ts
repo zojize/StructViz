@@ -4,6 +4,7 @@ import type { AdapterError, AdapterEvent, AdapterHandle, AdapterState, Execution
 import { computed, shallowRef, toValue, watch } from 'vue'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
 import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
+import { canSeek, replayToStep } from '~/language-support/history'
 import { nodeLocation } from '~/language-support/sourceIdentifiers'
 import { createJsInterpreter } from './runtime'
 import { JsInterpreterError, JsUnsupportedError } from './runtime/types'
@@ -83,8 +84,6 @@ function createRun() {
   }
 }
 
-const REPLAY_SLICE_MS = 8
-
 export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | undefined>, retainTree?: (tree: Tree) => () => void): AdapterHandle {
   const current = shallowRef({ run: createRun(), version: 0, lastStep: 0 })
   const version = computed(() => current.value.version)
@@ -129,28 +128,21 @@ export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | 
     get lastStep() { return current.value.lastStep },
     seek(target, signal) {
       const from = current.value
-      if (!program || program.text !== code.value || signal?.aborted || !Number.isSafeInteger(target)
-        || target < 0 || target > from.lastStep || target === from.run.ctx.stepCount) {
+      if (!program || program.text !== code.value || !canSeek(history, target, signal))
         return
-      }
 
       // Rebuild the generator against the leased tree. The live interpreter
       // remains usable while a long replay yields between batches.
       const replay = createRun()
       replay.start(program.tree)
-      function resume(): void | Promise<void> {
-        // A reset, edit or session change may have released the old tree.
-        if (signal?.aborted || current.value !== from || program?.text !== code.value)
-          return
-        const deadline = performance.now() + REPLAY_SLICE_MS
-        while (!replay.ctx.halted && replay.ctx.stepCount < target) {
+      return replayToStep(target, {
+        isCurrent: () => !signal?.aborted && current.value === from && program?.text === code.value,
+        advance() {
           replay.advance()
-          if (replay.ctx.stepCount < target && performance.now() >= deadline)
-            return new Promise<void>(resolve => setTimeout(resolve, 0)).then(resume)
-        }
-        publish(replay, from.lastStep)
-      }
-      return resume()
+          return replay.ctx.halted
+        },
+        publish: () => publish(replay, from.lastStep),
+      })
     },
   }
 

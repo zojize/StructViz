@@ -3,14 +3,15 @@ import type {
   AdapterEvent,
   AdapterHandle,
   AdapterState,
-  HaltEvent,
+  ExecutionHistory,
   MemoryRegionView,
-  StepEvent,
+  StepResult,
 } from '~/language-support/contract/adapter'
 import type { StepEffects } from '~/language-support/contract/effects'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
 import { emptyEffects } from '~/language-support/effects'
+import { canSeek, replayToStep } from '~/language-support/history'
 import { nodeLocation } from '~/language-support/sourceIdentifiers'
 import { MEMORY_SIZE } from './runtime/types'
 import { cppValuesLens } from './values'
@@ -26,76 +27,88 @@ const CPP_REGIONS: readonly MemoryRegionView[] = Object.freeze([
   { id: 'heap', base: MEMORY_SIZE / 2, size: MEMORY_SIZE / 2, label: 'heap', scrollAnchor: 'end' },
 ])
 
-/**
- * CppAdapter — exposes the AdapterHandle contract over an existing
- * useCppInterpreter instance. The caller constructs the composable and
- * passes it in; the adapter wraps it (does not own its lifecycle).
- *
- * Capability lenses: `memory` (switchable endianness, byte view). No
- * `registers`/`disassembly` (cpp isn't a register machine); `values`
- * (Task 3) and `symbols` (Task 5, narrows `values.roots()` rather than
- * re-walking envStack/globalEnv) round out the object/name views. Emits
- * step + halt + error events.
- */
-export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): AdapterHandle {
-  const ctx = cpp.context
+type Interpreter = ReturnType<typeof useCppInterpreter>
+type Run = Pick<Interpreter, 'context' | 'step'>
 
-  // Reactive event log — bounded ring buffer.
-  const eventLog = shallowRef<AdapterEvent[]>([])
-  const lastStep = shallowRef<StepEffects>(emptyEffects())
-  let nextSeq = 0
-  function emit(event: AdapterEvent): void {
-    const next = eventLog.value.length >= EVENT_LOG_LIMIT
-      ? eventLog.value.slice(eventLog.value.length - (EVENT_LOG_LIMIT - 1))
-      : [...eventLog.value]
-    next.push(event)
-    eventLog.value = next
+function stepEffects(ctx: Interpreter['context'], previous: Uint8Array): StepEffects {
+  const buffer = ctx.memory.space.buffer
+  const changes: Array<{ kind: 'byte', address: number, length: number }> = []
+  let start = -1
+  for (let i = 0; i <= buffer.length; i++) {
+    const changed = i < buffer.length && buffer[i] !== previous[i]
+    if (changed && start < 0)
+      start = i
+    if (!changed && start >= 0) {
+      changes.push({ kind: 'byte', address: start, length: i - start })
+      start = -1
+    }
   }
+  const operands = (kind: 'read' | 'write') => ctx.trace.step
+    .filter(access => access.kind === kind)
+    .map(({ address, length }) => ({ kind: 'byte' as const, address, length }))
+  return { reads: operands('read'), writes: operands('write'), changes }
+}
 
-  // Version ref — separate from the cpp memory's version because we want
-  // to control invalidation timing (post-step, post-init, post-reset).
-  const version = ref(0)
+function createTrace() {
+  return {
+    position: 0,
+    events: [] as AdapterEvent[],
+    error: null as AdapterState['error'],
+    effects: emptyEffects(),
+  }
+}
 
-  const currentLocation = computed(() => {
-    // eslint-disable-next-line ts/no-unused-expressions
-    ctx.memoryVersion
-    return nodeLocation(ctx.currentNode)
-  })
+function advance(run: Run, trace: ReturnType<typeof createTrace>, captureEffects = true): StepResult {
+  // Only the destination of a seek needs a comparison of the full address space.
+  const previous = captureEffects ? run.context.memory.space.buffer.slice() : null
+  const seq = ++trace.position
+  try {
+    const { done, breakpoint } = run.step()
+    const at = nodeLocation(run.context.currentNode)
+    trace.events = [...trace.events, { seq, at, kind: 'step' }]
+    if (done)
+      trace.events.push({ seq: seq + 1, at, kind: 'halt', reason: 'main-return' })
+    return { done, hitBreakpoint: breakpoint }
+  }
+  catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    const at = nodeLocation(run.context.currentNode)
+    trace.error = { kind: 'runtime', message, at }
+    trace.events = [...trace.events, { seq, at, kind: 'error', errorKind: 'runtime', message }]
+    return { done: true, hitBreakpoint: false }
+  }
+  finally {
+    if (trace.events.length > EVENT_LOG_LIMIT)
+      trace.events = trace.events.slice(-EVENT_LOG_LIMIT)
+    if (previous)
+      trace.effects = stepEffects(run.context, previous)
+  }
+}
 
-  const adapterError = ref<AdapterState['error']>(null)
+export function useCppAdapter(cpp: Interpreter): AdapterHandle {
+  const current = shallowRef({ trace: createTrace(), version: 0, lastStep: 0 })
+  const version = computed(() => current.value.version)
+  function publish(trace: ReturnType<typeof createTrace>, lastStep: number) {
+    current.value = { trace, lastStep, version: version.value + 1 }
+  }
 
   // Shared byte-read implementations, wrapped by the memory lens below with
   // a self-tap per the reactivity rule (design §2.2).
   function readByteImpl(addr: number): number | null {
-    const buf = ctx.memory.space.buffer
+    const buf = cpp.context.memory.space.buffer
     if (addr < 0 || addr >= buf.length)
       return null
     return buf[addr]
   }
   function isByteWrittenImpl(addr: number): boolean {
-    const written = ctx.memory.space.bytesWritten
+    const written = cpp.context.memory.space.bytesWritten
     if (!written || addr < 0 || addr >= written.length)
       return false
     return written[addr] === 1
   }
-  /**
-   * Containment check against DEAD allocations, for the byte view's "dead"
-   *  styling (cppValues.ts's `at()` excludes dead storage by design, so
-   *  death is answered here instead). Plain linear scan over
-   *  ctx.memory.space.allocations — not a sorted-base index like
-   *  cppValues.ts's `liveAllocs()`/`findAllocContaining()`. Two reasons:
-   *  (1) it mirrors `memory.ts`'s own `findAllocation`, the interpreter's
-   *  ground-truth containment check, which is itself an unindexed linear
-   *  scan over the same map; (2) allocation counts are bounded by
-   *  MEMORY_SIZE (16KB) and, in practice, by the handful of allocations a
-   *  teaching program creates — nowhere near the scale that would justify
-   *  the binary-search index's bookkeeping (cppValues.ts pays for that
-   *  index because `at()` is on the hot path for many derived views —
-   *  roots, pointer resolution, referrers — this is a single byte-view
-   *  predicate).
-   */
+  // The values lens excludes freed storage, but the byte view still shows it.
   function isByteDeadImpl(addr: number): boolean {
-    for (const alloc of ctx.memory.space.allocations.values()) {
+    for (const alloc of cpp.context.memory.space.allocations.values()) {
       if (alloc.dead && addr >= alloc.base && addr < alloc.base + alloc.size)
         return true
     }
@@ -141,110 +154,70 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
   }
 
   const state: AdapterState = {
-    get halted() { return !cpp.isActive.value },
+    get halted() {
+      void version.value
+      return !cpp.isActive
+    },
     get pc() { return null },
-    get currentLocation() { return currentLocation.value },
+    get currentLocation() { return current.value.trace.events.at(-1)?.at ?? null },
     get stdout() { return '' },
-    get error() { return adapterError.value },
+    get error() { return current.value.trace.error },
   }
 
   function init(): void {
-    lastStep.value = emptyEffects()
-    eventLog.value = []
-    nextSeq = 0
-    adapterError.value = null
+    const trace = createTrace()
     try {
       cpp.init()
-      version.value++
-      emit({
-        seq: nextSeq++,
-        at: currentLocation.value,
-        kind: 'step',
-      } satisfies StepEvent)
+      trace.events.push({ seq: 0, at: nodeLocation(cpp.context.currentNode), kind: 'step' })
     }
     catch (e) {
       const message = e instanceof Error ? e.message : String(e)
-      adapterError.value = { kind: 'parse', message, at: null }
-      emit({
-        seq: nextSeq++,
-        at: null,
-        kind: 'error',
-        errorKind: 'parse',
-        message,
-      })
+      trace.error = { kind: 'parse', message, at: null }
+      trace.events.push({ seq: 0, at: null, kind: 'error', errorKind: 'parse', message })
     }
+    publish(trace, 0)
   }
 
   function step() {
-    const previous = new Uint8Array(ctx.memory.space.buffer)
-    lastStep.value = emptyEffects()
-    try {
-      const result = cpp.step()
-      version.value++
-      emit({
-        seq: nextSeq++,
-        at: currentLocation.value,
-        kind: 'step',
-      } satisfies StepEvent)
-      if (result.done) {
-        emit({
-          seq: nextSeq++,
-          at: currentLocation.value,
-          kind: 'halt',
-          reason: 'main-return',
-        } satisfies HaltEvent)
-      }
-      return { done: result.done, hitBreakpoint: result.breakpoint ?? false }
-    }
-    catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      adapterError.value = { kind: 'runtime', message, at: currentLocation.value }
-      emit({
-        seq: nextSeq++,
-        at: currentLocation.value,
-        kind: 'error',
-        errorKind: 'runtime',
-        message,
-      })
-      version.value++
+    if (state.halted)
       return { done: true, hitBreakpoint: false }
-    }
-    finally {
-      const buffer = ctx.memory.space.buffer
-      const changes: Array<{ kind: 'byte', address: number, length: number }> = []
-      let start = -1
-      for (let i = 0; i <= buffer.length; i++) {
-        const changed = i < buffer.length && buffer[i] !== previous[i]
-        if (changed && start < 0)
-          start = i
-        if (!changed && start >= 0) {
-          changes.push({ kind: 'byte', address: start, length: i - start })
-          start = -1
-        }
-      }
-      const operands = (kind: 'read' | 'write') => ctx.trace.step
-        .filter(access => access.kind === kind)
-        .map(({ address, length }) => ({ kind: 'byte' as const, address, length }))
-      lastStep.value = { reads: operands('read'), writes: operands('write'), changes }
-    }
+    const { trace, lastStep } = current.value
+    const result = advance(cpp, trace)
+    publish(trace, Math.max(lastStep, trace.position))
+    return result
+  }
+
+  const history: ExecutionHistory = {
+    firstStep: 0,
+    get position() { return current.value.trace.position },
+    get lastStep() { return current.value.lastStep },
+    seek(target, signal) {
+      if (!canSeek(history, target, signal))
+        return
+      const from = current.value
+      const position = from.trace.position
+      const run = cpp.fork()
+      const trace = createTrace()
+      trace.events.push({ seq: 0, at: nodeLocation(run.context.currentNode), kind: 'step' })
+      return replayToStep(target, {
+        isCurrent: () => !signal?.aborted && current.value.trace === from.trace && from.trace.position === position,
+        advance: (finalStep) => {
+          // The byte-order control remains available between replay batches.
+          if (finalStep)
+            run.setEndianness(cpp.context.endianness)
+          return advance(run, trace, finalStep).done
+        },
+        publish() {
+          cpp.adopt(run)
+          publish(trace, from.lastStep)
+        },
+      })
+    },
   }
 
   function reset(): void {
     cpp.reset()
-    lastStep.value = emptyEffects()
-    eventLog.value = []
-    nextSeq = 0
-    adapterError.value = null
-    version.value++
-  }
-
-  const stopMemoryWatch = watch(() => ctx.memoryVersion, () => {
-    version.value++
-  })
-
-  function dispose(): void {
-    reset()
-    stopMemoryWatch()
+    publish(createTrace(), 0)
   }
 
   return {
@@ -252,9 +225,10 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     contractVersion: CONTRACT_VERSION,
     state,
     version,
-    recentEvents: eventLog,
+    recentEvents: computed(() => current.value.trace.events),
     source: null,
-    lastStep,
+    lastStep: computed(() => current.value.trace.effects),
+    history,
     memory: {
       reserved: [{ base: 0, size: 1, label: 'NULL' }],
       get regions() {
@@ -275,11 +249,14 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
       },
       endianness: 'switchable',
       setEndianness(e) {
+        if (cpp.context.endianness === e)
+          return
         cpp.setEndianness(e)
+        publish(current.value.trace, current.value.lastStep)
       },
       get currentEndianness() {
         void version.value
-        return ctx.endianness
+        return cpp.context.endianness
       },
     },
     registers: null,
@@ -298,6 +275,6 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
     init,
     step,
     reset,
-    dispose,
+    dispose: reset,
   }
 }

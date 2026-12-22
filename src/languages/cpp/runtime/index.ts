@@ -1,6 +1,7 @@
 import type { MaybeRefOrGetter } from 'vue'
 import type { Tree } from 'web-tree-sitter'
-import { markRaw, reactive, readonly, ref, toValue } from 'vue'
+import type { CppType, FieldMeta, InterpreterContext } from './types'
+import { toValue } from 'vue'
 import { parseFieldAnnotations, parseStructAnnotations } from '~/composables/vizAnnotations'
 import { processDeclaration, recordVarLayout } from './declarations'
 import { evaluate } from './evaluate'
@@ -15,30 +16,74 @@ export type { AddressSpace, CppType, CppValue, InterpreterContext, MemoryRegion 
 export { InterpreterError, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
 
 export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTree?: (tree: Tree) => () => void) {
+  // The adapter publishes the entire step, including its effects, in one update.
+  // Keep the generator and memory private until that publication.
+  let live = createCppRun()
+  let program: { tree: Tree, release?: () => void } | undefined
+
+  function init() {
+    const previous = program
+    const source = toValue(tree)
+    program = source ? { tree: source, release: retainTree?.(source) } : undefined
+    const run = createCppRun()
+    try {
+      asserts(source)
+      run.init(source)
+      run.setEndianness(live.context.endianness)
+    }
+    finally {
+      live = run
+      previous?.release?.()
+    }
+  }
+
+  function reset() {
+    live = createCppRun()
+    program?.release?.()
+    program = undefined
+  }
+
+  // A suspended generator cannot be cloned. Replays share the current
+  // program's tree lease but have their own generator, frames and memory.
+  function fork() {
+    asserts(program)
+    const run = createCppRun()
+    run.init(program.tree)
+    run.setEndianness(live.context.endianness)
+    return run
+  }
+
+  return {
+    get context() { return live.context },
+    get isActive() { return live.isActive },
+    init,
+    reset,
+    fork,
+    adopt(run: ReturnType<typeof createCppRun>) { live = run },
+    step: () => live.step(),
+    setEndianness: (e: 'le' | 'be') => live.setEndianness(e),
+  }
+}
+
+function createCppRun() {
   const mem = createAddressSpace()
 
-  const context = reactive({
-    structs: {} as Record<string, Record<string, import('./types').CppType>>,
-    structLayouts: {} as Record<string, import('./layout').LayoutNode>,
-    structFieldMeta: {} as Record<string, Record<string, import('./types').FieldMeta>>,
-    structMeta: {} as Record<string, import('./types').StructMeta>,
-    varLayoutMeta: {} as Record<string, import('../../../language-support/contract/values').GridLayoutHint>,
-    functions: {} as Record<string, import('./types').FunctionDef>,
-    globalEnv: {} as Record<string, import('./types').EnvEntry>,
-    envStack: [] as Record<string, import('./types').EnvEntry>[],
-    callStack: [] as { env: Record<string, import('./types').EnvEntry>[] }[],
-    memory: markRaw(mem),
-    currentNode: undefined as import('web-tree-sitter').Node | undefined,
-    trace: markRaw({ statement: [] as import('./types').CppAccess[], step: [] as import('./types').CppAccess[] }),
+  const context: InterpreterContext & { trace: NonNullable<InterpreterContext['trace']> } = {
+    structs: {},
+    structLayouts: {},
+    structFieldMeta: {},
+    structMeta: {},
+    varLayoutMeta: {},
+    functions: {},
+    globalEnv: {},
+    envStack: [],
+    callStack: [],
+    memory: mem,
+    trace: { statement: [], step: [] },
     hitBreakpoint: false,
-    memoryVersion: 0,
-    endianness: 'le' as 'le' | 'be',
-  })
-
+    endianness: 'le',
+  }
   let gen: Generator | undefined
-  let releaseTree: (() => void) | undefined
-
-  const isActive = ref(false)
 
   /**
    * Toggle endianness live. Byte-swaps every existing scalar so stored values
@@ -49,57 +94,23 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
       return
     mem.setEndianness(e)
     context.endianness = e
-    context.memoryVersion++
   }
 
   return {
-    context: readonly(context) as Readonly<typeof context>,
+    context: context as Readonly<typeof context>,
     init,
     step,
-    reset,
     setEndianness,
-    isActive: readonly(isActive),
+    get isActive() { return gen !== undefined },
   }
 
-  function reset() {
-    context.structs = {}
-    context.structLayouts = {}
-    context.structFieldMeta = {}
-    context.structMeta = {}
-    context.varLayoutMeta = {}
-    context.functions = {}
-    context.globalEnv = {}
-    context.envStack = []
-    context.callStack = []
-    context.currentNode = undefined
-    context.trace.statement = []
-    context.trace.step = []
-    context.memoryVersion = 0
-    context.endianness = 'le'
-    mem.reset()
-    gen = undefined
-    isActive.value = false
-    releaseTree?.()
-    releaseTree = undefined
-  }
-
-  function init() {
-    const t = toValue(tree)
-    asserts(t)
-
-    const { rootNode } = t
-    asserts(rootNode)
-
-    reset()
-    releaseTree = retainTree?.(t)
-    isActive.value = true
-
+  function init({ rootNode }: Tree) {
     for (const node of rootNode.namedChildren) {
       switch (node.type) {
         case 'struct_specifier': {
           const name = node.childForFieldName('name')!.text
-          const fields: Record<string, import('./types').CppType> = {}
-          const fieldMeta: Record<string, import('./types').FieldMeta> = {}
+          const fields: Record<string, CppType> = {}
+          const fieldMeta: Record<string, FieldMeta> = {}
 
           for (const field of node.childForFieldName('body')!.namedChildren) {
             if (field.type !== 'field_declaration')
@@ -164,7 +175,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
           context.functions[name] = {
             returnType,
             params: params!,
-            body: markRaw(body),
+            body,
           }
           break
         }
@@ -202,9 +213,6 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     asserts('main' in context.functions)
     gen = evaluate(context.functions.main.body, context, mem)
     context.callStack.push({ env: [] })
-    // Trigger reactivity for memory allocated during init
-    mem.space.version++
-    context.memoryVersion++
   }
 
   function step(): { done: boolean, breakpoint: boolean } {
@@ -213,20 +221,16 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     context.trace.step = []
     try {
       const done = !!gen.next().done
-      // Trigger Vue reactivity: version bump on mem.space propagates through
-      // the reactive context.memory.space reference.
-      mem.space.version++
-      context.memoryVersion++
       const bp = !!context.hitBreakpoint
       context.hitBreakpoint = false
       if (done)
-        isActive.value = false
+        gen = undefined
       return { done, breakpoint: bp }
     }
     catch (e) {
       if (e instanceof InterpreterError && e.node)
-        context.currentNode = markRaw(e.node)
-      isActive.value = false
+        context.currentNode = e.node
+      gen = undefined
       throw e
     }
   }

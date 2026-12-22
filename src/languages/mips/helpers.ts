@@ -92,13 +92,15 @@ interface ByteRun { address: number, length: number }
  * Byte-granular diff between two little-endian int32 windows that may
  * start at different base addresses (SPIM's stack window grows downward
  * as $sp moves). Bytes with no counterpart in `prev` compare against 0.
- * Returns contiguous runs of differing bytes, ascending by address.
+ * Returns contiguous runs of differing bytes, ascending by address. Capture
+ * the changed words in the same pass for instruction history.
  */
 export function diffWindowBytes(
   prev: Int32Array,
   prevBase: number,
   next: Int32Array,
   nextBase: number,
+  onWordChange?: (address: number, before: number, after: number) => void,
 ): ByteRun[] {
   const runs: ByteRun[] = []
   let runStart = -1
@@ -113,8 +115,9 @@ export function diffWindowBytes(
     const pIdx = (wordAddr - prevBase) >> 2
     const prevWord = pIdx >= 0 && pIdx < prev.length ? prev[pIdx] : 0
     const nextWord = next[i]
-    if (prevWord === nextWord)
+    if ((prevWord >>> 0) === (nextWord >>> 0))
       continue
+    onWordChange?.(wordAddr, prevWord, nextWord)
     for (let b = 0; b < 4; b++) {
       if (((prevWord >>> (b * 8) ^ nextWord >>> (b * 8)) & 0xFF) === 0)
         continue

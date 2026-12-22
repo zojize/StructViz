@@ -91,10 +91,19 @@ async function runAndSnapshot<T>(page: Page, vizKey: '__viz' | '__mipsViz' | '__
     }
     return w.__sawRunning === true
   }, vizKey, { timeout: 45_000 })
-  return await page.evaluate((key) => {
+  const snapshot = () => page.evaluate((key) => {
     const w = window as unknown as Record<string, { snapshot: () => unknown } | undefined>
-    return w[key]!.snapshot() as T
+    return w[key]!.snapshot()
   }, vizKey)
+  const final = await snapshot()
+  const step = page.getByTestId('btn-step')
+  const position = Number(await step.getAttribute('data-step'))
+  await page.getByTestId('btn-step-back').click()
+  await expect(step).toHaveAttribute('data-step', String(position - 1))
+  await step.click()
+  await expect(step).toHaveAttribute('data-step', String(position))
+  expect(await snapshot()).toEqual(final)
+  return final as T
 }
 
 test.describe.configure({ mode: 'parallel' })

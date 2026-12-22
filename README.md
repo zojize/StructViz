@@ -6,7 +6,7 @@ C++ and JavaScript support teaching subsets. See [C++ support](src/languages/cpp
 
 ## Features
 
-- **Step-by-step execution** — run, pause, step, and reset with adjustable speed
+- **Step-by-step execution** — run, pause, step forward or back, and reset with adjustable speed
 - **Memory map** — side-by-side stack and heap view for byte-addressed languages
 - **Scope and object inspector** — current/caller/module bindings, live objects, hover reference arrows, source highlights, and click-to-pin inspection for JavaScript
 - **Data structure canvas** — draggable cards with SVG arrows showing pointer relationships
@@ -24,15 +24,22 @@ A link opens as **Shared program** in the picker. Edits to this copy survive a
 refresh in the same tab. Use **Copy share link** to keep a snapshot before
 closing the tab.
 
+## Step back
+
+Use **Step Back** to pause and revisit the previous step, even after the
+program finishes or hits an error. **Step** and **Run** continue from there.
+Editing the code, changing programs or resetting clears the history.
+
+C++ and JavaScript can return to the start of the run. MIPS keeps the last
+4,096 instructions. Moving forward through recorded instructions restores
+their output without repeating system calls.
+
 ## Inspect scopes and references
 
 Choose **JavaScript → scope-layers** and step into `inspect`, then `stamp`.
 The innermost rectangle holds the shared globals. Each surrounding layer holds
 the variables introduced by a function or block.
 
-- Use **Step Back** to pause and revisit the previous JavaScript step, even
-  after the program finishes or hits an error. **Step** and **Run** continue
-  from there. Editing the code, changing programs or resetting starts a new run.
 - **Active call** follows execution at normal size. Select a caller in the call
   stack to inspect its paused state until the next step. **All calls** fits the
   whole stack on the canvas. Select a call heading or a miniature frame to open

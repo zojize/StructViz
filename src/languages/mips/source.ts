@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import type { AdapterHandle } from '~/language-support/contract/adapter'
 import type { SourceLens } from '~/language-support/contract/source'
 
-export function createMipsSource(adapter: Pick<AdapterHandle, 'state'>, code: Ref<string>): SourceLens {
+export function createMipsSource(adapter: Pick<AdapterHandle, 'state'>, code: Ref<string>, anchorLine?: () => number): SourceLens {
   return {
     current() {
       const line = adapter.state.currentLocation?.line
@@ -15,6 +15,7 @@ export function createMipsSource(adapter: Pick<AdapterHandle, 'state'>, code: Re
         : {
             availability: 'foreign',
             range: null,
+            anchorLine: anchorLine?.(),
             label: pc >= 0x80000000 ? 'kernel exception handler' : 'startup trap handler',
           }
     },

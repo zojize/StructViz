@@ -19,12 +19,12 @@ export default {
     const cpp = useCppInterpreter(parser.tree, parser.retain)
     const core = useCppAdapter(cpp)
     watch(code, () => {
-      if (cpp.isActive.value || core.recentEvents.value.length)
+      if (!core.state.halted || core.recentEvents.value.length)
         core.reset()
     })
     const adapter = { ...core, source: createCppSource(core, cpp) }
     if (import.meta.env.DEV)
-      installDevSnapshot(adapter, Object.keys(templates.sources), isRunning, cpp.context)
+      installDevSnapshot(adapter, Object.keys(templates.sources), isRunning, () => cpp.context)
     return { adapter, prepare: parser.prepare, dispose: parser.dispose }
   }),
 } satisfies LanguageDefinition

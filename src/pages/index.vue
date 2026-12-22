@@ -189,12 +189,10 @@ const executionError = shallowRef<{ message: string, line?: number } | null>(inv
   : null)
 
 // Source inspection supplies ranges and context labels; the editor renders them.
-let lastUserLine = 0
 watch(() => [activeAdapter.value.version.value, activeAdapter.value.source?.current()] as const, ([, source]) => {
   if (activeAdapter.value.state.error)
     return
   if (source?.availability === 'user' && source.range) {
-    lastUserLine = source.range.startLine
     if (!activeAdapter.value.state.halted || source.highlightWhenHalted)
       editorRef.value?.highlightCurrentRange(source.range, source.functionLine, source.accesses)
     else
@@ -216,7 +214,7 @@ watch(() => [activeAdapter.value.version.value, activeAdapter.value.source?.curr
     return `<div class="${cls}">${escapeHtml(entry.text)}</div>`
   }).join('')
   const html = `<div class="foreign-code-zone-header">${escapeHtml(source?.label ?? 'external code')} · pc=0x${pc.toString(16).padStart(8, '0')}</div>${lines}`
-  editorRef.value?.showForeignCodeZone(lastUserLine, html)
+  editorRef.value?.showForeignCodeZone(source?.anchorLine ?? 0, html)
 })
 
 function escapeHtml(s: string): string {
@@ -329,7 +327,6 @@ function clearExecution() {
   clearSelection()
   executionError.value = null
   terminalVisible.value = false
-  lastUserLine = 0
 }
 
 function handleReset() {

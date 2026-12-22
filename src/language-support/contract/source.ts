@@ -18,6 +18,8 @@ export interface SourceContext {
   accesses?: { reads: readonly SourceRange[], writes: readonly SourceRange[] }
   /** Keep the final instruction highlighted after a machine halts. */
   highlightWhenHalted?: boolean
+  /** Place foreign instructions after this source line, or before the file at zero. */
+  anchorLine?: number
   functionLine?: number
   label?: string
 }

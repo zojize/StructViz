@@ -3,7 +3,6 @@ import { createSession } from '~/language-support/session'
 import { useJsSpimAdapter } from './adapter'
 import { installDevSnapshot } from './devSnapshot'
 import { registerMipsLanguage } from './editor'
-import { createMipsSource } from './source'
 import { templates } from './templates'
 
 export default {
@@ -12,10 +11,9 @@ export default {
   editor: { language: 'mips', register: registerMipsLanguage },
   templates,
   createSession: (code, isRunning) => createSession(() => {
-    const core = useJsSpimAdapter(code)
-    const adapter = { ...core, source: createMipsSource(core, code) }
+    const adapter = useJsSpimAdapter(code)
     if (import.meta.env.DEV)
       installDevSnapshot(adapter, Object.keys(templates.sources), isRunning)
-    return { adapter, prepare: () => core.prepare() }
+    return { adapter, prepare: adapter.prepare }
   }),
 } satisfies LanguageDefinition

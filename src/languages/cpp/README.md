@@ -11,6 +11,11 @@ The interpreter exposes memory with switchable endianness, typed values,
 symbols and source inspection. Struct annotations supply layout and edge hints.
 Address zero is reserved by this runtime, not by the shared UI.
 
+Step Back rebuilds the generator, call frames and address space in a private
+interpreter using the run's retained syntax tree and the selected byte order.
+The adapter publishes the destination with its statement and step effects.
+Replay passes earlier breakpoints. Run pauses at the next one.
+
 `templates/` owns example programs, picker categories and selection defaults.
 `assets/grammar.wasm` is the Tree-sitter C++ grammar. Rebuild with
 `bun run build:tree-sitter-cpp`. `tests/` contains runtime, adapter, value and source

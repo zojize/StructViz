@@ -4,20 +4,17 @@ import type {
   AdapterEvent,
   AdapterHandle,
   AdapterState,
-  ErrorEvent,
-  HaltEvent,
+  ExecutionHistory,
   MemoryRegionView,
-  RefEvent,
   RegisterInfo,
-  StdoutEvent,
-  StepEvent,
-  WriteEvent,
 } from '~/language-support/contract/adapter'
-import type { StepEffects } from '~/language-support/contract/effects'
-import { ref, shallowRef, watch } from 'vue'
-import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
+import { computed, ref, watch } from 'vue'
+import { CONTRACT_VERSION } from '~/language-support/contract/adapter'
 import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
-import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterReads } from './helpers'
+import { canSeek } from '~/language-support/history'
+import { diffRegisterWrites, filterSpimOutput, parseRegisterReads } from './helpers'
+import { createInstructionHistory, DATA_SEG_START, STACK_TOP } from './history'
+import { createMipsSource } from './source'
 
 /**
  * Minimal type surface for the JsSpim Emscripten module — just the methods
@@ -62,13 +59,6 @@ declare global {
 }
 
 /**
- * Standard MIPS data segment start (`.data`). Module.getUserData()
- *  returns int32 words mapped to this address onward — note that SPIM's
- *  default layout reserves the first 64KB of this range as a static-data
- *  extension; user-declared `.data` actually lives at USER_DATA_START.
- */
-const DATA_SEG_START = 0x10000000
-/**
  * Where SPIM places user-declared `.data` by default. `la $s0, arr` for
  *  an `arr: .word ...` declaration resolves to this address (or just
  *  past, depending on packing). The pre-declared `.data` column is
@@ -76,11 +66,6 @@ const DATA_SEG_START = 0x10000000
  *  64KB of zeros from the reserved extension.
  */
 const USER_DATA_START = 0x10010000
-/**
- * Top-of-stack (exclusive). Module.getStack() returns int32 words ending
- *  here; the array's last word lives at STACK_TOP - 4.
- */
-const STACK_TOP = 0x80000000
 
 // ---- Auto-allocate-on-touch tuning ----
 /**
@@ -218,47 +203,71 @@ function loadJsSpimOnce(): Promise<JsSpimModule> {
   return modulePromise
 }
 
-/**
- * useJsSpimAdapter — wraps JsSpim (Emscripten-built SPIM full simulator) as
- * an AdapterHandle. JsSpim has a full 4GB MIPS address space and richer
- * instruction set than the hand-written subset; in exchange, it has no
- * notion of typed allocations, so the contract's allocation/typed-read
- * surfaces stay empty/unsupported.
- *
- * The wasm loader is global (Emscripten constraint), so this composable is
- * effectively a singleton-per-page.
- */
+function firstInstruction() {
+  return {
+    done: true,
+    hitBreakpoint: false,
+    pc: null,
+    anchorLine: 0,
+    registers: new Int32Array(32),
+    outputLength: 0,
+    error: null,
+    effects: emptyEffects(),
+    events: [],
+  }
+}
+
 export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare: () => Promise<void> } {
-  const eventLog = shallowRef<AdapterEvent[]>([])
-  const lastStep = shallowRef<StepEffects>(emptyEffects())
-  let stepBatch: AdapterEvent[] | null = null
-  let nextSeq = 0
-  function emit(event: AdapterEvent): void {
-    stepBatch?.push(event)
-    const next = eventLog.value.length >= EVENT_LOG_LIMIT
-      ? eventLog.value.slice(eventLog.value.length - (EVENT_LOG_LIMIT - 1))
-      : [...eventLog.value]
-    next.push(event)
-    eventLog.value = next
+  const version = ref(0)
+  let timeline = createInstructionHistory(firstInstruction())
+  const current = computed(() => {
+    void version.value
+    return timeline.current
+  })
+
+  const history: ExecutionHistory = {
+    get firstStep() {
+      void version.value
+      return timeline.firstStep
+    },
+    get position() {
+      void version.value
+      return timeline.position
+    },
+    get lastStep() {
+      void version.value
+      return timeline.lastStep
+    },
+    seek(target, signal) {
+      if (!canSeek(history, target, signal))
+        return
+      timeline.seek(target)
+      version.value++
+    },
   }
 
-  const version = ref(0)
-  const moduleRef = shallowRef<JsSpimModule | null>(null)
+  let batch: AdapterEvent[] = []
+  let nextSeq = 0
+  let output = ''
+  let module: JsSpimModule | null = null
   let disposed = false
+  let loading = false
   let generation = 0
 
   async function prepare(): Promise<void> {
-    const module = await loadJsSpimOnce()
-    if (!disposed)
-      moduleRef.value = module
+    const loaded = await loadJsSpimOnce()
+    if (!disposed && !module) {
+      module = loaded
+      version.value++
+    }
   }
-  const halted = ref(true)
+
+  let sourceLineCount = 0
   /**
    * PC → source line map built from the disassembly after init. SPIM emits
    *  `[ADDR] HEX DECODED ; LINE: source_text` lines via getUserText(); we
    *  parse the LINE column to enable Monaco line highlighting on each step.
-   *  Lines from the trap handler (lines beyond input.s's length) are kept
-   *  but harmlessly point past the editor — Monaco no-ops on out-of-range.
+   *  The source lens displays the trap handler separately from user code.
    */
   let pcToLine = new Map<number, number>()
   /**
@@ -282,120 +291,54 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
    */
   let initialSp = 0
   /**
-   * Copies of the wasm memory views, refreshed once per init/step — all
-   *  reads (readByte, isByteWritten, region scan) hit these instead of
-   *  crossing the wasm boundary per byte.
-   */
-  let cachedData = new Int32Array(0)
-  let cachedStack = new Int32Array(0)
-  /**
-   * Exact per-byte runtime write tracking. Seeded at assemble time with
-   *  the program's non-zero .data bytes (initialized data counts as
-   *  written; untouched zeros show as uninitialized).
-   */
-  let writtenBytes = new Set<number>()
-  /**
    * Memoized memoryRegions scan — the auto-detect walk is O(data size);
    *  cache it per version so repeated renders within a step don't rescan.
    */
   let cachedRegions: MemoryRegionView[] | null = null
   let cachedRegionsVersion = -1
-  /**
-   * True from init() until the wasm module finishes loading and assembling.
-   *  step() must NOT report done:true while loading — that would pause the
-   *  host's Run loop on the very first tick, before any code has run.
-   */
-  const loading = ref(false)
-  const stdout = ref('')
-  const adapterError = ref<AdapterError | null>(null)
-  const pc = ref<number | null>(null)
 
-  /**
-   * Noise lines we've already shown this session, keyed by trimmed text —
-   *  only lines matching SPIM_NOISE_RE are ever added here (see
-   *  filterSpimOutput in jsspim-helpers.ts). SPIM splits exception messages
-   *  across stdout and stderr (e.g. "Bad address" via stderr, "Exception 7
-   *  ... ignored" via stdout) and fires both on every offending instruction
-   *  in a loop, flooding the terminal with thousands of identical lines. We
-   *  collapse repeats across both channels — exception-style noise is the
-   *  same regardless of which file descriptor SPIM chose. Ordinary program
-   *  output is never added here, so a loop that legitimately prints the
-   *  same value twice still shows it every time.
-   */
+  // JsSpim emits synchronously during assembly and instruction execution.
+  // Store one output string for the run and a visible length at each step.
   const seenNoise = new Set<string>()
-
-  // Wire global sinks to this instance's reactive state. With a single page
-  // load we only ever have one JsSpim adapter live at a time.
+  function writeOutput(text: string, stderr: boolean) {
+    if (disposed)
+      return
+    const filtered = filterSpimOutput(text, seenNoise)
+    if (!filtered.length)
+      return
+    const joined = `${filtered.join('\n')}\n`
+    output += joined
+    if (!stderr)
+      batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text: joined })
+  }
   activeSinks = {
-    print: (text: string) => {
-      if (disposed)
-        return
-      const filtered = filterSpimOutput(text, seenNoise)
-      if (filtered.length === 0)
-        return
-      const joined = `${filtered.join('\n')}\n`
-      stdout.value += joined
-      emit({
-        seq: nextSeq++,
-        at: null,
-        kind: 'stdout',
-        text: joined,
-      } satisfies StdoutEvent)
-      version.value++
-    },
-    printErr: (text: string) => {
-      if (disposed)
-        return
-      const filtered = filterSpimOutput(text, seenNoise)
-      if (filtered.length === 0)
-        return
-      stdout.value += `${filtered.join('\n')}\n`
-      version.value++
-    },
+    print: text => writeOutput(text, false),
+    printErr: text => writeOutput(text, true),
   }
 
-  // Shared read implementations, wrapped by the capability lenses below with
-  // a self-tap per the reactivity rule (design §2.2).
   function readByteImpl(addr: number): number | null {
-    // SPIM uses real MIPS layout: data at 0x10000000, stack growing down
-    // from 0x80000000. Read from the cached int32 views (refreshed once
-    // per step) and pick the right byte (little-endian, SPIM's default).
-    if (!moduleRef.value)
-      return null
-    if (addr >= DATA_SEG_START && addr < DATA_SEG_START + cachedData.length * 4) {
-      const wordIdx = (addr - DATA_SEG_START) >> 2
-      return (cachedData[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
-    }
-    const stackBase = STACK_TOP - cachedStack.length * 4
-    if (addr >= stackBase && addr < STACK_TOP) {
-      const wordIdx = (addr - stackBase) >> 2
-      return (cachedStack[wordIdx] >>> ((addr & 3) * 8)) & 0xFF
-    }
+    const { data, stack } = timeline
+    if (addr >= DATA_SEG_START && addr < DATA_SEG_START + data.byteLength)
+      return (data[(addr - DATA_SEG_START) >> 2] >>> ((addr & 3) * 8)) & 0xFF
+    const stackBase = STACK_TOP - stack.byteLength
+    if (addr >= stackBase && addr < STACK_TOP)
+      return (stack[(addr - stackBase) >> 2] >>> ((addr & 3) * 8)) & 0xFF
     return null
   }
-  function isByteWrittenImpl(addr: number): boolean {
-    // Exact per-byte write status: writtenBytes is seeded from the
-    // assembled .data image and grown by the per-step diff in
-    // refreshMemoryCache, so a stored zero still reads as "written".
-    return writtenBytes.has(addr)
-  }
+
   function readRegisterImpl(name: string): number {
-    const m = moduleRef.value
-    if (!m)
-      return 0
     const idx = GENERAL_REG_NAMES.indexOf(name as typeof GENERAL_REG_NAMES[number])
     if (idx >= 0)
-      return m.getGeneralRegVals()[idx]
+      return current.value.registers[idx]
     if (name === '$pc' || name === 'PC')
-      return m.getSpecialRegVals()[0]
+      return current.value.pc ?? 0
     return 0
   }
 
   function computeMemoryRegions(): MemoryRegionView[] {
     if (cachedRegionsVersion === version.value && cachedRegions)
       return cachedRegions
-    const m = moduleRef.value
-    if (!m)
+    if (!module)
       return []
     const regions: MemoryRegionView[] = []
 
@@ -417,7 +360,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     // single region; pad each region's start by AUTO_PAD_BEFORE bytes
     // for context. Skip the pre-declared range so it isn't reported
     // twice.
-    const data = cachedData
+    const data = timeline.data
     const wPerChunk = CHUNK_SIZE / 4
     // First non-zero offset of the current run — preserves the original
     // origin label even after the run extends to absorb later clusters.
@@ -476,7 +419,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     // for non-zero stack content alone would surface those for every
     // program. Comparing against the baseline isolates real user
     // pushes.
-    const sp = m.getGeneralRegVals()[29]
+    const sp = current.value.registers[29]
     if (sp && initialSp && sp < initialSp) {
       const base = sp & ~0xF
       regions.push({
@@ -493,25 +436,20 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   }
 
   const state: AdapterState = {
-    // While loading the wasm module the program isn't executable yet, but we
-    // also can't expose halted=true (that would pause Run). Pretend we're
-    // active for state.halted purposes; step() returns done:false to let the
-    // host's Run interval keep ticking until load completes.
-    get halted() { return halted.value && !loading.value },
-    get pc() {
-      void version.value
-      return pc.value
-    },
+    get halted() { return current.value.done && !loading },
+    get pc() { return current.value.pc },
     get currentLocation() {
-      void version.value
-      const p = pc.value
-      if (p === null)
-        return null
-      const line = pcToLine.get(p)
+      const pc = current.value.pc
+      const line = pc === null ? null : pcToLine.get(pc)
       return line ? { line } : null
     },
-    get stdout() { return stdout.value },
-    get error() { return adapterError.value },
+    get stdout() { return output.slice(0, current.value.outputLength) },
+    get error() { return current.value.error },
+  }
+
+  function userLine(pc: number, fallback = 0) {
+    const line = pcToLine.get(pc)
+    return line && line <= sourceLineCount ? line : fallback
   }
 
   /**
@@ -573,234 +511,168 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     return { map, list }
   }
 
-  /**
-   * Refresh cached memory copies. When diffing (every step after the
-   *  first), differing byte runs become byte WriteEvents + writtenBytes
-   *  entries. Must run BEFORE the step event is emitted.
-   */
-  function refreshMemoryCache(m: JsSpimModule, emitWrites: boolean): void {
-    const nextData = m.getUserData().slice()
-    const nextStack = m.getStack().slice()
-    if (emitWrites) {
-      const runs = [
-        ...diffWindowBytes(cachedData, DATA_SEG_START, nextData, DATA_SEG_START),
-        ...diffWindowBytes(cachedStack, STACK_TOP - cachedStack.length * 4, nextStack, STACK_TOP - nextStack.length * 4),
-      ]
-      for (const run of runs) {
-        for (let a = run.address; a < run.address + run.length; a++)
-          writtenBytes.add(a)
-        emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address: run.address, length: run.length } } satisfies WriteEvent)
-      }
-    }
-    cachedData = nextData
-    cachedStack = nextStack
+  function clearRun() {
+    generation++
+    loading = false
+    timeline = createInstructionHistory(firstInstruction())
+    output = ''
+    seenNoise.clear()
+    batch = []
+    nextSeq = 0
+    initialSp = 0
+    pcToDisasm.clear()
+    pcToLine.clear()
+    disasmList = []
+    sourceLineCount = source.value.split('\n').length
   }
 
-  function writeSourceAndAssemble(m: JsSpimModule): void {
-    const fs = window.FS
-    if (!fs)
-      throw new Error('JsSpim FS global not available — module may not be fully loaded')
-    const bytes = new TextEncoder().encode(source.value)
-    const stream = fs.open('input.s', 'w+')
-    fs.write(stream, bytes, 0, bytes.byteLength, 0)
-    fs.close(stream)
-    m.init()
-    pc.value = m.getSpecialRegVals()[0]
-    pcToLine = buildPcToLine(m)
-    const idx = buildDisasmIndex(m)
-    pcToDisasm = idx.map
-    disasmList = idx.list
-    initialSp = m.getGeneralRegVals()[29]
-    // Seed the memory cache and per-byte write tracking from the freshly
-    // assembled image. refreshMemoryCache(m, false) populates cachedData /
-    // cachedStack without emitting writes; then the program's non-zero
-    // .data bytes seed writtenBytes so initialized data reads as "written"
-    // while untouched zeros stay uninitialized. Runs on both init and reset.
-    refreshMemoryCache(m, false)
-    writtenBytes = new Set<number>()
-    for (let i = 0; i < cachedData.length; i++) {
-      const word = cachedData[i]
-      if (word === 0)
-        continue
-      for (let b = 0; b < 4; b++) {
-        if ((word >>> (b * 8)) & 0xFF)
-          writtenBytes.add(DATA_SEG_START + i * 4 + b)
-      }
+  function report(e: unknown, kind: AdapterError['kind']): AdapterError {
+    const message = e instanceof Error ? e.message : String(e)
+    batch.push({ seq: nextSeq++, at: null, kind: 'error', errorKind: kind, message })
+    return { kind, message, at: null }
+  }
+
+  function failToStart(e: unknown, kind: 'unsupported' | 'parse') {
+    loading = false
+    const error = report(e, kind)
+    timeline = createInstructionHistory({ ...firstInstruction(), error, events: batch, outputLength: output.length })
+    version.value++
+  }
+
+  function assemble(m: JsSpimModule, emitStep: boolean) {
+    try {
+      const fs = window.FS
+      if (!fs)
+        throw new Error('JsSpim FS global not available — module may not be fully loaded')
+      const bytes = new TextEncoder().encode(source.value)
+      const stream = fs.open('input.s', 'w+')
+      fs.write(stream, bytes, 0, bytes.byteLength, 0)
+      fs.close(stream)
+      m.init()
+      pcToLine = buildPcToLine(m)
+      const idx = buildDisasmIndex(m)
+      pcToDisasm = idx.map
+      disasmList = idx.list
+      const registers = m.getGeneralRegVals().slice()
+      initialSp = registers[29]
+      const pc = m.getSpecialRegVals()[0] >>> 0
+      if (emitStep)
+        batch.push({ seq: nextSeq++, at: null, kind: 'step' })
+      timeline = createInstructionHistory({
+        ...firstInstruction(),
+        done: false,
+        registers,
+        pc,
+        anchorLine: userLine(pc),
+        outputLength: output.length,
+        events: batch,
+      }, m.getUserData().slice(), m.getStack().slice())
+      loading = false
+      version.value++
+    }
+    catch (e) {
+      failToStart(e, 'parse')
     }
   }
 
   function init(): void {
     if (disposed)
       return
-    lastStep.value = emptyEffects()
-    stepBatch = null
-    eventLog.value = []
-    nextSeq = 0
-    stdout.value = ''
-    seenNoise.clear()
-    adapterError.value = null
-    halted.value = true
-    loading.value = true
-
-    const currentGeneration = ++generation
-    const assemble = (m: JsSpimModule) => {
-      if (disposed || currentGeneration !== generation)
-        return
-      moduleRef.value = m
-      try {
-        writeSourceAndAssemble(m)
-        halted.value = false
-        loading.value = false
-        version.value++
-        emit({ seq: nextSeq++, at: null, kind: 'step' } satisfies StepEvent)
-      }
-      catch (e) {
-        const message = e instanceof Error ? e.message : String(e)
-        adapterError.value = { kind: 'parse', message, at: null }
-        loading.value = false
-        emit({ seq: nextSeq++, at: null, kind: 'error', errorKind: 'parse', message } satisfies ErrorEvent)
-        version.value++
-      }
-    }
+    clearRun()
     // Prepared sessions assemble synchronously so a first Step executes once.
-    if (moduleRef.value) {
-      assemble(moduleRef.value)
+    if (module) {
+      assemble(module, true)
+      return
     }
-    else {
-      loadJsSpimOnce().then(assemble).catch((e) => {
-        if (disposed || currentGeneration !== generation)
-          return
-        const message = e instanceof Error ? e.message : String(e)
-        adapterError.value = { kind: 'unsupported', message, at: null }
-        loading.value = false
-        emit({ seq: nextSeq++, at: null, kind: 'error', errorKind: 'unsupported', message } satisfies ErrorEvent)
-        version.value++
-      })
-    }
+    loading = true
+    version.value++
+    const requested = generation
+    loadJsSpimOnce().then((m) => {
+      if (requested !== generation)
+        return
+      module = m
+      assemble(m, true)
+    }).catch((e) => {
+      if (requested === generation)
+        failToStart(e, 'unsupported')
+    })
   }
 
   function step() {
-    lastStep.value = emptyEffects()
-    // Loading: keep the Run loop alive, no-op until module is ready.
-    if (loading.value)
+    if (loading)
       return { done: false, hitBreakpoint: false }
-    const m = moduleRef.value
-    if (!m || halted.value)
+    const previous = timeline.current
+    if (!module || previous.done)
       return { done: true, hitBreakpoint: false }
-    stepBatch = []
-    const prevPc = pc.value
-    const prevRegs = m.getGeneralRegVals().slice()
-    let result: -1 | 0 | 1
+    if (timeline.position < timeline.lastStep) {
+      timeline.seek(timeline.position + 1)
+      const { done, hitBreakpoint } = timeline.current
+      version.value++
+      return { done, hitBreakpoint }
+    }
+
+    batch = []
+    let result: -1 | 0 | 1 = 0
+    let error: AdapterError | null = null
     try {
-      result = m.step(1, true)
+      result = module.step(1, true)
     }
     catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      adapterError.value = { kind: 'runtime', message, at: null }
-      emit({
-        seq: nextSeq++,
-        at: null,
-        kind: 'error',
-        errorKind: 'runtime',
-        message,
-      } satisfies ErrorEvent)
-      // Preserve register and memory differences even when execution throws.
-      pc.value = m.getSpecialRegVals()[0]
-      for (const name of diffRegisterWrites(prevRegs, m.getGeneralRegVals(), GENERAL_REG_NAMES))
-        emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } } satisfies WriteEvent)
-      // Retain any observed partial memory effects from a failed instruction.
-      refreshMemoryCache(m, true)
-      lastStep.value = effectsFromEvents(stepBatch ?? [], true)
-      stepBatch = null
-      halted.value = true
-      version.value++
-      return { done: true, hitBreakpoint: false }
+      error = report(e, 'runtime')
     }
-    pc.value = m.getSpecialRegVals()[0]
-    // A changed register can also be an input. A destination can stay equal.
-    const writes = diffRegisterWrites(prevRegs, m.getGeneralRegVals(), GENERAL_REG_NAMES)
-    const disasm = prevPc !== null ? pcToDisasm.get(prevPc >>> 0) : undefined
-    if (disasm) {
+
+    const pc = module.getSpecialRegVals()[0] >>> 0
+    const registers = module.getGeneralRegVals().slice()
+    const disasm = previous.pc !== null ? pcToDisasm.get(previous.pc) : undefined
+    if (disasm && !error) {
       for (const name of parseRegisterReads(disasm, GENERAL_REG_NAMES))
-        emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, to: null } satisfies RefEvent)
+        batch.push({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, to: null })
     }
-    for (const name of writes)
-      emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } } satisfies WriteEvent)
-    // Memory: diff the cached data/stack views against this step's snapshot,
-    // emitting byte WriteEvents + updating writtenBytes. Must run before the
-    // version bump / step event so all per-step events precede the step.
-    refreshMemoryCache(m, true)
-    lastStep.value = effectsFromEvents(stepBatch ?? [], true)
-    stepBatch = null
+    // Preserve observed changes even when the simulator throws mid-instruction.
+    for (const name of diffRegisterWrites(previous.registers, registers, GENERAL_REG_NAMES))
+      batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } })
+    const change = timeline.diffMemory(module.getUserData(), module.getStack(), (address, length) => {
+      batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address, length } })
+    })
+    if (!error) {
+      batch.push({ seq: nextSeq++, at: null, kind: 'step' })
+      if (result === 0)
+        batch.push({ seq: nextSeq++, at: null, kind: 'halt', reason: 'exit' })
+    }
+    const status = { done: result === 0, hitBreakpoint: result === -1 }
+    timeline.append({
+      ...status,
+      pc,
+      anchorLine: userLine(pc, previous.anchorLine),
+      registers,
+      error,
+      outputLength: output.length,
+      effects: effectsFromEvents(batch, true),
+      events: batch,
+    }, change)
     version.value++
-    emit({
-      seq: nextSeq++,
-      at: null,
-      kind: 'step',
-    } satisfies StepEvent)
-    if (result === 0) {
-      halted.value = true
-      emit({
-        seq: nextSeq++,
-        at: null,
-        kind: 'halt',
-        reason: 'exit',
-      } satisfies HaltEvent)
-      return { done: true, hitBreakpoint: false }
-    }
-    return { done: false, hitBreakpoint: result === -1 }
+    return status
   }
 
-  function reset(): void {
-    generation++
-    loading.value = false
-    halted.value = true
-    lastStep.value = emptyEffects()
-    stepBatch = null
-    eventLog.value = []
-    nextSeq = 0
-    stdout.value = ''
-    seenNoise.clear()
-    adapterError.value = null
-    pc.value = null
-    // Re-assemble against a freshly-init'd SPIM so registers, memory, $sp,
-    // and the PC are wiped. Without this, reset() left the module in its
-    // last-stepped state and the user-visible viz panes stayed populated.
-    const m = moduleRef.value
-    if (m) {
-      try {
-        writeSourceAndAssemble(m)
-        halted.value = false
-      }
-      catch (e) {
-        const message = e instanceof Error ? e.message : String(e)
-        adapterError.value = { kind: 'parse', message, at: null }
-      }
-    }
+  function reset() {
+    clearRun()
+    if (module)
+      assemble(module, false)
+    else
+      version.value++
+  }
+
+  function invalidate() {
+    clearRun()
     version.value++
   }
 
-  // If the source code changes while the adapter is initialized, the user
-  // needs to re-init to assemble fresh. We don't auto-reinit here — the host
-  // already calls init() on Run/Step after edits.
-  const stopSourceWatch = watch(source, () => {
-    generation++
-    loading.value = false
-    lastStep.value = emptyEffects()
-    adapterError.value = null
-    pc.value = null
-    halted.value = true
-  })
-
-  function dispose(): void {
+  const stopSourceWatch = watch(source, invalidate)
+  function dispose() {
     disposed = true
-    generation++
-    loading.value = false
-    halted.value = true
-    moduleRef.value = null
+    module = null
     stopSourceWatch()
-    lastStep.value = emptyEffects()
-    eventLog.value = []
+    invalidate()
   }
 
   return {
@@ -809,9 +681,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     contractVersion: CONTRACT_VERSION,
     state,
     version,
-    recentEvents: eventLog,
-    source: null,
-    lastStep,
+    history,
+    recentEvents: computed(() => {
+      void version.value
+      return timeline.recentEvents()
+    }),
+    source: createMipsSource({ state }, source, () => current.value.anchorLine),
+    lastStep: computed(() => current.value.effects),
     memory: {
       get regions() {
         void version.value
@@ -823,7 +699,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       },
       isByteWritten(addr) {
         void version.value
-        return isByteWrittenImpl(addr)
+        return timeline.written.has(addr)
       },
       // SPIM has no allocation/free concept — nothing is ever "dead", only
       // written or not.

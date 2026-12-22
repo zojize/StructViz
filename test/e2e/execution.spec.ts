@@ -81,7 +81,7 @@ test('stepping back from a failed operation removes its partial writes and error
   await expect(back).toBeDisabled()
 })
 
-test('Step Back pauses a run and is available only for the current program and supported language', async ({ page }) => {
+test('Step Back pauses a run and follows the current program across edits and language switches', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('sim-speed', '1500'))
   const step = await openProgram(page, 'javascript', 'let n = 1; n++; n++;')
   const back = page.getByTestId('btn-step-back')
@@ -104,11 +104,14 @@ test('Step Back pauses a run and is available only for the current program and s
   await step.click()
   await expect(back).toBeEnabled()
   for (const language of ['cpp', 'mips', 'javascript']) {
-    await page.getByRole('combobox').selectOption(language)
-    if (language === 'javascript')
-      await expect(back).toBeDisabled()
-    else
-      await expect(back).toHaveCount(0)
+    await page.getByRole('combobox', { name: 'Programming language' }).selectOption(language)
+    await expect(step).toHaveAttribute('data-ready', 'true')
+    await expect(back).toBeDisabled()
+    await step.click()
+    await expect(back).toBeEnabled()
+    await back.click()
+    await expect(back).toBeDisabled()
+    await expect(step).toHaveAttribute('data-step', '0')
   }
 })
 
@@ -180,6 +183,12 @@ ${'\n'.repeat(110)}
   const span = page.locator('.monaco-editor .view-lines .execution-error')
   await expect(span.first()).toBeInViewport()
   expect((await span.allTextContents()).join('')).toBe('*p')
+  await page.getByTestId('btn-step-back').click()
+  await expect(span).toHaveCount(0)
+  await expect(page.getByRole('alert').filter({ hasText: /null/i })).toHaveCount(0)
+  await expect(page.locator('.monaco-editor .operand-write')).toHaveText('p')
+  await step.click()
+  await expect(span.first()).toBeInViewport()
 })
 
 test('MIPS keeps input registers distinct from observed register changes', async ({ page }) => {
@@ -205,4 +214,105 @@ main:
   await step.click()
   await expect(t0).toHaveAttribute('data-access', 'read')
   await expect(t1).toHaveAttribute('data-access', '')
+})
+
+test('C++ Step Back restores a deleted node, its aliases, and the prior write before resuming to a breakpoint', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
+  const step = await openProgram(page, 'cpp', `struct Node { int value; Node *next; };
+
+int main() {
+  Node *head = new Node;
+  head->value = 41;
+  Node *alias = head;
+  alias->value++;
+  delete head;
+  breakpoint();
+  return 0;
+}`)
+  const back = page.getByTestId('btn-step-back')
+  const run = page.getByTestId('btn-run')
+  const node = page.locator('[data-testid^="heap-cell-"]')
+  const graph = page.locator('[data-testid^="ds-item-"]')
+  await run.click()
+  await expect(step).toHaveAttribute('data-step', '6')
+  await expect(run).toBeVisible()
+  await expect(node).toHaveCount(0)
+  await expect(graph).toHaveCount(2)
+  await back.click()
+  await back.click()
+  await expect(node).toContainText('42')
+  await expect(graph).toHaveCount(3)
+  await expect(page.locator('.monaco-editor .operand-read.operand-write')).toHaveText('value')
+  await back.click()
+  await expect(node).toContainText('41')
+  await expect(page.locator('.monaco-editor .operand-read')).toHaveText(['head'])
+  await run.click()
+  await expect(step).toHaveAttribute('data-step', '6')
+  await expect(run).toBeVisible()
+  await expect(node).toHaveCount(0)
+  await expect(graph).toHaveCount(2)
+})
+
+test('MIPS Step Back restores memory, registers, disassembly, stack visibility and output through exit', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
+  const step = await openProgram(page, 'mips', `.data
+result: .word 0
+.text
+.globl main
+main:
+  la $s0, result
+  li $t0, 42
+  addiu $sp, $sp, -4
+  sw $t0, 0($sp)
+  sw $t0, 0($s0)
+  move $a0, $t0
+  li $v0, 1
+  syscall
+  addiu $sp, $sp, 4
+  li $v0, 10
+  syscall`)
+  const back = page.getByTestId('btn-step-back')
+  const run = page.getByTestId('btn-run')
+  const data = page.locator('[data-loc="10010000"]')
+  const current = page.getByTestId('disassembly-view').locator('[data-current="true"]')
+  const stack = page.getByTestId('close-stack')
+  const output = page.getByTestId('terminal-panel')
+  await run.click()
+  await expect(output).toContainText('42')
+  await expect(run).toBeVisible()
+  await expect(data).toHaveText('2a')
+  const finalPosition = await step.getAttribute('data-step')
+  await back.click()
+  await expect(output).toHaveCount(0)
+  await expect(current).toContainText('syscall')
+  await step.click()
+  await expect(step).toHaveAttribute('data-step', finalPosition!)
+  await expect(output).toContainText('42')
+  await expect(output).not.toContainText(/42\s*42/)
+  for (let i = 0; i < 7; i++) await back.click()
+  await expect(data).toHaveText('00')
+  await expect(stack).toBeVisible()
+  await expect(current).toContainText('sw $t0, 0($s0)')
+  await expect(page.getByTestId('register-row-$t0')).toHaveAttribute('data-access', 'read')
+  await step.click()
+  await expect(data).toHaveText('2a')
+  for (let i = 0; i < 3; i++) await back.click()
+  await expect(stack).toHaveCount(0)
+  await expect(page.getByTestId('register-row-$t0')).toHaveAttribute('data-access', 'write')
+  await expect(page.getByTestId('register-row-$t0')).toContainText('42')
+  await back.click()
+  await expect(page.getByTestId('register-row-$t0')).toContainText('0x00000000')
+  await back.click()
+  await back.click()
+  await expect(page.locator('.foreign-code-zone-header')).toContainText('startup trap handler')
+  await step.click()
+  await expect(page.locator('.foreign-code-zone-header')).toHaveCount(0)
+  await run.click()
+  await expect(step).toHaveAttribute('data-step', finalPosition!)
+  await expect(output).toContainText('42')
+  await expect(run).toBeVisible()
+  await page.getByTestId('btn-reset').click()
+  await expect(back).toBeDisabled()
+  await expect(output).toHaveCount(0)
+  await expect(data).toHaveText('00')
 })

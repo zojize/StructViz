@@ -1,7 +1,7 @@
 import type { InterpreterContext } from './runtime/types'
 import type { AdapterHandle } from '~/language-support/contract/adapter'
 
-export function installDevSnapshot(adapter: AdapterHandle, templates: string[], isRunning: () => boolean, context: Readonly<InterpreterContext>) {
+export function installDevSnapshot(adapter: AdapterHandle, templates: string[], isRunning: () => boolean, getContext: () => Readonly<InterpreterContext>) {
   const addr = (n: number) => `0x${n.toString(16).padStart(4, '0')}`
   ;(window as unknown as { __viz: unknown }).__viz = {
     templates,
@@ -42,6 +42,7 @@ export function installDevSnapshot(adapter: AdapterHandle, templates: string[], 
         .sort((a, b) =>
           a.source.localeCompare(b.source) || a.target.localeCompare(b.target),
         )
+      const context = getContext()
       const pausedAt = context.currentNode
         ? { line: context.currentNode.startPosition.row + 1, text: context.currentNode.text.slice(0, 80) }
         : null
