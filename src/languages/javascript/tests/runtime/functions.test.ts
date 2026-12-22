@@ -105,6 +105,54 @@ describe('recursion (per-call frames)', () => {
 })
 
 describe('flat scope model (NO closures)', () => {
+  it('reports a lexical capture instead of reading or changing a same-named global', () => {
+    const cases = [
+      'function outer(x) { function inner() { return x; } return inner(); } console.log(outer(2));',
+      '{ function update() { x++; } let x = 2; update(); }',
+      'function make() { let x = 2; class Box { constructor() { this.value = x; } } return new Box(); } make();',
+    ]
+    for (const source of cases) {
+      const result = run(parser, `let x = 1; ${source}`)
+      expect(result.error?.kind).toBe('unsupported')
+      expect(result.error?.message).toContain('x')
+      expect(result.stdout).toBe('')
+      expect(result.context.globals.get('x')?.value).toBe(1)
+    }
+  })
+
+  it('allows global reads and parameter shadowing in a nested function', () => {
+    const result = run(parser, `let base = 1;
+      function outer(x) { function add(x) { return x + base; } return add(4); }
+      console.log(outer(2));`)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('5\n')
+  })
+
+  it('resolves parameters, block declarations and uninitialized bindings before global functions', () => {
+    const global = 'function answer() { return 1; }'
+    expect(run(parser, `${global} function call(answer) { return answer(); } call(3);`).error?.message).toContain('answer is not a function')
+    expect(run(parser, `${global} { answer(); const answer = 3; }`).error?.message).toContain('before initialization')
+    const result = run(parser, `${global} { console.log(answer()); function answer() { return 2; } } console.log(answer());`)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('2\n1\n')
+  })
+
+  it('keeps functions inside their declaring scope and rejects undeclared inherited names', () => {
+    for (const source of ['{ function local() {} } local();', 'toString();', 'constructor();'])
+      expect(run(parser, source).error?.message).toContain('is not defined')
+  })
+
+  it('allows nested recursion without exposing the nested function globally', () => {
+    const result = run(parser, `function outer() {
+      function down(n) { if (n === 0) return 42; return down(n - 1); }
+      return down(2);
+    }
+    console.log(outer());
+    down(2);`)
+    expect(result.stdout).toBe('42\n')
+    expect(result.error?.message).toBe('down is not defined')
+  })
+
   it('a callee CANNOT see the callers locals', () => {
     // `inner` is called from `outer`, but `local` is outer's local — a flat
     // scope chain (own frame + globals only) must NOT resolve it.

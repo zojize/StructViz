@@ -35,14 +35,18 @@ Increment the version after init, step, reset and other visible state changes.
 - Optional `ValuesLens.scopeStack()` enables nested scope layers. It returns one
   shared `global` scope and `frames` in module-to-youngest-call order. Each frame
   has an opaque key, a display label, and lexical `scopes` ordered outer-to-inner,
-  excluding that shared global. The module frame contains top-level block layers;
+  excluding that shared global. An optional `compactLabel` distinguishes calls
+  at smaller scales. The module frame contains top-level block layers and
   call frames start with their parameter/body layer. Keep empty live layers so a
   block remains visible before its first binding initializes. Return at most one
   `activeFrameKey` and its innermost `activeScopeKey` (`global.key` at module
   level); both are null before initialization, after completion, and on error.
   Scope membership comes from these arrays, never from parsing language-specific
   keys. Bindings and globals reuse the same ValueNodes exposed by `scopes()` and
-  `roots()`; repeated visual projections do not create new object identities.
+  `roots()`. Repeated projections preserve the same object identities.
+  An optional `ValueScope.returnValue` exposes the result during a return pause.
+  Include it in `roots()` and `at()` until the caller resumes, with no variable
+  name. Keep its reference target alive through the handoff.
 - `Loc.key`: stable identity across steps. Real byte locations have numeric
   addresses; object locations use opaque keys and `address: null`. A reference's
   `isNull` is authoritative; address zero is not universally reserved.
@@ -50,7 +54,9 @@ Increment the version after init, step, reset and other visible state changes.
   values. `container: 'instance' | 'mapping'` selects attribute cards or key/value
   tables in both object views. Resolve language/type defaults inside the producer.
 - `contract/source.ts`: plain one-based source ranges, variable occurrences and
-  paused-statement read/write targets. ASTs and editor objects stay private.
+  paused-statement read/write targets. The optional `current().accesses` provides
+  one-based, end-exclusive operand ranges, including both roles for updates.
+  Keep ASTs and editor objects private.
 - `contract/effects.ts`: complete `lastStep` reads, observed writes and inferred
   changes. Publish a full operation independently of the 256-event history; retain
   partial effects on a failed operation. Clear them on init/reset. A value target's
@@ -59,10 +65,15 @@ Increment the version after init, step, reset and other visible state changes.
 - Memory regions describe their own scroll anchor and initial address. The memory
   lens may label reserved byte spans; the UI does not guess from region names.
 
-The existing `ref` events report references rather than all scalar reads. Do not
-claim complete read instrumentation where a runtime does not provide it. C++ and
-MIPS report memory differences; JS reports observed field writes. The source lens
-separately describes the paused statement, not the last completed operation.
+A statement can span several calls. Keep the caller's operand records with its
+frame. Publish each callee's own statement on pause, then restore the caller's
+records when its expression completes. Capture indices and pointer targets
+during evaluation to avoid repeating side effects.
+
+JavaScript records binding and field accesses. C++ reports evaluated operands
+and byte changes. MIPS reports explicit register inputs and byte/register
+changes. A reference event alone cannot distinguish reading a reference from
+installing a new edge.
 
 Run `bun run test -- run` and `bun run test:e2e` after integration. Architecture
 tests prohibit shared UI imports of runtimes/parser types and cross-language

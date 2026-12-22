@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import type { ScopeFrameLayout, ScopeSize, ScopeToken } from './model'
 import type { Loc, ValueNode } from '~/language-support/contract/values'
-import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useMediaQuery, useResizeObserver, useSessionStorage } from '@vueuse/core'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
+import StoreStatus from '~/components/StoreView/StoreStatus.vue'
 import { useObjectInspection } from '~/composables/useObjectInspection'
-import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { useActiveAdapter } from '~/language-support/injection'
 import { buildScopeFrames, constrainScopePosition, layoutScopeFrames } from './model'
+import { referenceLane } from './referenceLane'
+import ScopeToolbar from './ScopeToolbar.vue'
 import ScopeValue from './ScopeValue.vue'
+import { useScopeCamera } from './useScopeCamera'
 
 const adapter = useActiveAdapter()
 const inspection = useObjectInspection()!
@@ -18,30 +21,55 @@ const sizes = reactive(new Map<string, ScopeSize>())
 const positions = reactive(new Map<string, { x: number, y: number }>())
 const hoverFrame = shallowRef<string | null>(null)
 const pinnedFrame = shallowRef<string | null>(null)
-const focusActive = shallowRef(false)
-const manualCamera = shallowRef(false)
+const viewSize = shallowRef<ScopeSize>()
+const overview = useSessionStorage('scope-overview', false)
+const compact = computed(() => (viewSize.value?.width ?? Infinity) < 540)
 const arrangingKey = shallowRef<string | null>(null)
 const moveAnnouncement = shallowRef('')
 const frames = computed(() => {
   const values = adapter.value.values
   const stack = values?.scopeStack?.()
+  if (!stack?.activeFrameKey && !adapter.value.recentEvents.value.length && !values?.roots().length)
+    return []
   return values && stack ? buildScopeFrames(stack, values) : []
 })
-const layout = computed(() => layoutScopeFrames(frames.value, sizes))
-const activeFrame = computed(() => layout.value.frames.find(frame => frame.active))
-const roots = computed(() => adapter.value.values?.roots() ?? [])
-const objectCount = computed(() => roots.value.filter(node => node.scope === 'heap').length)
-const executionLabel = computed(() => activeFrame.value?.label ?? (adapter.value.state.error ? 'Execution stopped' : roots.value.length ? 'Program finished' : 'Step or run to begin'))
+const layout = computed(() => layoutScopeFrames(frames.value, sizes, compact.value, overview.value ? viewSize.value : undefined))
+const status = computed(() => {
+  const current = adapter.value
+  if (current.state.error)
+    return 'Execution stopped'
+  return current.state.halted && current.recentEvents.value.length ? 'Program finished' : ''
+})
 const tokenIndex = computed(() => new Map(layout.value.frames.flatMap(frame => frame.tokens.map(token => [token.key, { frame, token }] as const))))
 const arranging = computed(() => arrangingKey.value ? tokenIndex.value.get(arrangingKey.value)?.token : undefined)
-const { panOffset, zoom, didDrag, getDragDelta, getActiveDragKey, setZoom, zoomIn, zoomOut, cancelDrag } = usePannableCanvas({
-  canvasRef: viewport,
-  ignorePanSelector: '[data-token-key]',
-  minZoom: 0.001,
-  hasContent: () => frames.value.length > 0,
-  contentBounds: () => ({ minX: 0, minY: 0, maxX: layout.value.width, maxY: layout.value.height, maxItemW: 220, maxItemH: 300 }),
-  onDragEnd: moveToken,
+const {
+  panOffset,
+  zoom,
+  didDrag,
+  getDragDelta,
+  getActiveDragKey,
+  cancelDrag,
+  activeFrame,
+  focusedFrame,
+  visibleFrames,
+  show,
+  zoomBy,
+  pan,
+} = useScopeCamera(viewport, layout, overview, moveToken)
+const coarse = useMediaQuery('(pointer: coarse)')
+// Tiny cards are a preview. Open the entire frame as one target and restore
+// the individual controls at a scale where they can be manipulated.
+const miniature = computed(() => overview.value && zoom.value < (coarse.value ? 1 : 0.5))
+watch(miniature, (small) => {
+  if (small) {
+    arrangingKey.value = null
+    onLeave()
+  }
 })
+function inspectCall(key: string) {
+  show(false, key)
+  viewport.value?.focus({ preventScroll: true })
+}
 function moveToken(key: string, dx: number, dy: number) {
   const item = tokenIndex.value.get(key)
   if (!item)
@@ -68,26 +96,9 @@ function measure(key: string, size: ScopeSize) {
   if (size.width > 0 && size.height > 0 && (old?.width !== size.width || old.height !== size.height))
     sizes.set(key, size)
 }
-function fit(active = focusActive.value) {
-  focusActive.value = active
-  manualCamera.value = false
-  const element = viewport.value
-  if (!element || !element.clientWidth || !element.clientHeight)
-    return
-  element.scrollLeft = 0
-  element.scrollTop = 0
-  const frame = active ? activeFrame.value ?? layout.value.frames[0] : undefined
-  const bounds = frame
-    ? { x: frame.x + frame.rect.x - 24, y: frame.y + frame.rect.y - 52, width: frame.rect.width + 48, height: frame.rect.height + 84 }
-    : { x: 0, y: 0, width: layout.value.width, height: layout.value.height }
-  const targetZoom = Math.min(1, (element.clientWidth - 24) / bounds.width, (element.clientHeight - 24) / bounds.height)
-  setZoom(targetZoom)
-  panOffset.x = (element.clientWidth - bounds.width * zoom.value) / 2 - bounds.x * zoom.value
-  panOffset.y = (element.clientHeight - bounds.height * zoom.value) / 2 - bounds.y * zoom.value
-}
 function resetLayout() {
   positions.clear()
-  fit()
+  show(overview.value)
 }
 function onContext(frame: ScopeFrameLayout, node?: ValueNode) {
   hoverFrame.value = frame.key
@@ -103,12 +114,17 @@ function onLeave() {
 watch(inspection.pinned, (loc) => {
   pinnedFrame.value = loc ? hoverFrame.value ?? activeFrame.value?.key ?? null : null
 })
+watch([overview, () => focusedFrame.value?.key], () => {
+  if (hoverFrame.value && !visibleFrames.value.some(frame => frame.key === hoverFrame.value))
+    onLeave()
+  if (arrangingKey.value && !visibleFrames.value.some(frame => frame.tokens.some(token => token.key === arrangingKey.value)))
+    arrangingKey.value = null
+})
 function clearViewState() {
   positions.clear()
   sizes.clear()
   hoverFrame.value = null
   pinnedFrame.value = null
-  manualCamera.value = false
   arrangingKey.value = null
   cancelDrag()
 }
@@ -127,21 +143,12 @@ watch(() => adapter.value.version.value, () => {
   if (!keys.size)
     clearViewState()
 })
-watch(() => [layout.value.width, layout.value.height, activeFrame.value?.key], async () => {
-  await nextTick()
-  if (!manualCamera.value)
-    fit()
-}, { immediate: true })
-useResizeObserver(viewport, () => {
-  if (!manualCamera.value)
-    fit()
+useResizeObserver(viewport, ([entry]) => {
+  const { width, height } = entry.contentRect
+  if (width > 0 && height > 0)
+    viewSize.value = { width, height }
   scheduleArrows()
 })
-useEventListener(viewport, 'pointerdown', (event) => {
-  if (!(event.target as HTMLElement).closest('[data-token-key]'))
-    manualCamera.value = true
-})
-useEventListener(viewport, 'wheel', () => manualCamera.value = true)
 useEventListener(window, 'keydown', (event) => {
   if (event.key === 'Escape') {
     inspection.clear()
@@ -158,13 +165,10 @@ interface ReferenceArrow {
   toPos: { x: number, y: number }
   toSize: { w: number, h: number }
   fromFieldY?: number
+  laneX?: number
   isSelf: boolean
 }
 const arrows = shallowRef<ReferenceArrow[]>([])
-function tokenElement(frameKey: string, loc: Loc) {
-  return Array.from(content.value?.querySelectorAll<HTMLElement>('[data-token-key]') ?? [])
-    .find(element => element.dataset.tokenKey === `${frameKey}/${loc.key}`)
-}
 function visible(element: HTMLElement) {
   const clip = element.closest<HTMLElement>('[data-scope-scroll]')?.getBoundingClientRect()
   const rect = element.getBoundingClientRect()
@@ -184,9 +188,9 @@ function measureArrows() {
   }
   const owns = (frame: ScopeFrameLayout) => frame.tokens.some(token => token.node.loc.key === selected.root.loc.key)
   const preferred = hoverFrame.value ?? pinnedFrame.value
-  const frame = layout.value.frames.find(frame => frame.key === preferred && owns(frame))
-    ?? layout.value.frames.find(frame => frame.active && owns(frame))
-    ?? layout.value.frames.find(owns)
+  const frame = visibleFrames.value.find(frame => frame.key === preferred && owns(frame))
+    ?? visibleFrames.value.find(frame => frame.active && owns(frame))
+    ?? visibleFrames.value.find(owns)
   if (!frame) {
     arrows.value = []
     return
@@ -194,13 +198,26 @@ function measureArrows() {
   const references = selected.pointer
     ? (selected.pointer.isNull ? [] : [selected])
     : selected.scope === 'heap' ? adapter.value.values?.referrersOf(selected.loc) ?? [] : []
+  if (!references.length) {
+    arrows.value = []
+    return
+  }
   const result: ReferenceArrow[] = []
+  const elements = new Map<string, HTMLElement>()
+  for (const token of content.value.querySelectorAll<HTMLElement>('[data-token-key]')) {
+    if (token.closest<HTMLElement>('[data-frame-key]')?.dataset.frameKey === frame.key)
+      elements.set(token.dataset.locKey!, token)
+  }
+  const boxes = new Map<string, ReturnType<typeof sceneRect>>()
+  for (const [key, element] of elements)
+    boxes.set(key, sceneRect(element.querySelector<HTMLElement>('[data-scope-scroll], .binding-value') ?? element))
+  const obstacles = [...boxes.values()]
   for (const reference of references) {
     const target = reference.pointer?.targetRoot
     if (!target)
       continue
-    const sourceElement = tokenElement(frame.key, reference.root.loc)
-    const targetElement = tokenElement(frame.key, target.loc)
+    const sourceElement = elements.get(reference.root.loc.key)
+    const targetElement = elements.get(target.loc.key)
     if (!sourceElement || !targetElement)
       continue
     const field = reference.loc.key === reference.root.loc.key
@@ -208,8 +225,8 @@ function measureArrows() {
       : Array.from(sourceElement.querySelectorAll<HTMLElement>('[data-field-addr]')).find(element => element.dataset.fieldAddr === reference.loc.key)
     if (field && !visible(field))
       continue
-    const from = sceneRect(sourceElement.querySelector<HTMLElement>('[data-scope-scroll], .binding-value') ?? sourceElement)
-    const to = sceneRect(targetElement.querySelector<HTMLElement>('[data-scope-scroll], .binding-value') ?? targetElement)
+    const from = boxes.get(reference.root.loc.key)!
+    const to = boxes.get(target.loc.key)!
     const fieldRect = field ? sceneRect(field) : undefined
     result.push({
       id: reference.loc.key,
@@ -220,6 +237,7 @@ function measureArrows() {
       toPos: to,
       toSize: to,
       fromFieldY: fieldRect ? fieldRect.y + fieldRect.h / 2 : undefined,
+      laneX: field ? undefined : referenceLane(from, to, obstacles),
       isSelf: sourceElement === targetElement,
     })
   }
@@ -239,75 +257,46 @@ function scheduleArrows() {
     measureArrows()
   })
 }
-watch(() => [inspection.active.value, hoverFrame.value, pinnedFrame.value, layout.value, positions.size, ...positions.values(), zoom.value, panOffset.x, panOffset.y, getActiveDragKey(), getDragDelta(getActiveDragKey() ?? '')], scheduleArrows, { immediate: true })
-useEventListener(viewport, 'scroll', (event) => {
-  const surface = viewport.value
-  if (surface && event.target === surface && (surface.scrollLeft || surface.scrollTop)) {
-    // Native focus navigation may scroll overflow:hidden. Fold that into the
-    // camera so subsequent zoom/pan gestures keep the same coordinate system.
-    manualCamera.value = true
-    panOffset.x -= surface.scrollLeft
-    panOffset.y -= surface.scrollTop
-    surface.scrollLeft = 0
-    surface.scrollTop = 0
-  }
-  scheduleArrows()
-}, { capture: true })
-const status = computed(() => {
-  const node = inspection.active.value
-  if (!node)
-    return 'Hover to trace · click to pin · use handles to arrange'
-  return `${node.label} ${node.pointer?.targetRoot ? `→ ${node.pointer.targetRoot.loc.key}` : `= ${node.display || node.loc.key}`}`
-})
+watch(() => [inspection.active.value, hoverFrame.value, pinnedFrame.value, visibleFrames.value, positions.size, ...positions.values(), zoom.value, panOffset.x, panOffset.y, getActiveDragKey(), getDragDelta(getActiveDragKey() ?? '')], scheduleArrows, { immediate: true })
+useEventListener(viewport, 'scroll', scheduleArrows, { capture: true })
 </script>
 
 <template>
-  <section class="scope-layers-view" data-testid="scope-layers-view">
-    <header class="scope-toolbar">
-      <div class="min-w-0 flex items-center gap-1.5 text-[11px]">
-        <span v-if="activeFrame" class="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-vitesse" />
-        <span class="truncate text-vitesse">{{ executionLabel }}</span>
-        <span class="ml-1 whitespace-nowrap text-[10px] text-gray-400">{{ objectCount }} objects</span>
-      </div>
-      <div class="toolbar-group flex-shrink-0">
-        <button class="view-button" :aria-pressed="!focusActive" @click="fit(false)">
-          All calls
-        </button>
-        <button class="view-button" :aria-pressed="focusActive" @click="fit(true)">
-          Active call
-        </button>
-        <button class="icon-btn" title="Zoom out" @click="manualCamera = true; zoomOut()">
-          <span class="i-carbon-zoom-out" />
-        </button>
-        <button class="icon-btn" title="Zoom in" @click="manualCamera = true; zoomIn()">
-          <span class="i-carbon-zoom-in" />
-        </button>
-        <button class="icon-btn" title="Reset scope layout" @click="resetLayout">
-          <span class="i-carbon-reset" />
-        </button>
-      </div>
-    </header>
-    <div ref="viewport" class="scope-viewport">
+  <section class="scope-layers-view" :class="{ compact }" data-testid="scope-layers-view">
+    <ScopeToolbar
+      :frames="frames" :overview="overview" :focused-key="focusedFrame?.key" :status="status"
+      @follow="show(false)" @overview="show(true)" @focus-call="show(false, $event)"
+      @zoom-in="zoomBy('in')" @zoom-out="zoomBy('out')" @reset="resetLayout"
+    />
+    <div ref="viewport" class="scope-viewport" role="region" aria-label="Scope layers" tabindex="0" @keydown.self="pan">
       <div class="scope-pan-surface" aria-hidden="true" />
       <div ref="content" class="scope-content" :style="{ transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom})` }">
-        <div v-for="frame in layout.frames" :key="frame.key" class="scope-frame" :data-frame-key="frame.key" :data-active="frame.active" :style="{ transform: `translate(${frame.x + frame.rect.x}px, ${frame.y + frame.rect.y}px)`, width: `${frame.rect.width}px`, height: `${frame.rect.height}px` }">
-          <div class="scope-origin" :style="{ transform: `translate(${-frame.rect.x}px, ${-frame.rect.y}px)` }">
-            <div class="frame-heading" :style="{ left: `${frame.rect.x}px`, top: `${frame.rect.y - 42}px`, width: `${frame.rect.width}px` }">
-              <strong>{{ frame.label }}</strong><span :class="frame.active ? 'text-vitesse' : 'text-gray-400'">{{ frame.active ? '● Current' : activeFrame ? 'Suspended' : '' }}</span>
-            </div>
-            <div v-for="(layer, i) in [...frame.layers].reverse()" :key="layer.key" :data-scope-key="layer.key" class="scope-boundary" :class="{ global: layer.kind === 'global', current: layer.current, suspended: !frame.active && !!activeFrame }" :style="{ left: `${layer.rect.x}px`, top: `${layer.rect.y}px`, width: `${layer.rect.width}px`, height: `${layer.rect.height}px`, zIndex: i }">
+        <div v-for="frame in visibleFrames" :key="frame.key" class="scope-frame" :data-frame-key="frame.key" :data-active="frame.active" :style="{ transform: `translate(${frame.x + frame.rect.x}px, ${frame.y + frame.rect.y}px)`, width: `${frame.rect.width}px`, height: `${frame.rect.height}px` }">
+          <button
+            v-if="overview && frame.rect.width * zoom >= 24 && frame.rect.height * zoom >= 24"
+            class="frame-heading" :class="{ miniature }" type="button"
+            :aria-label="`Inspect ${frame.label}`" :title="frame.label"
+            :style="{ transform: `translateX(-50%) scale(${1 / zoom})`, width: `${frame.rect.width * zoom}px`, height: miniature ? `${frame.rect.height * zoom}px` : undefined }"
+            @click="inspectCall(frame.key)"
+          >
+            <span v-if="layout.headingSpace * zoom >= 32 && frame.rect.width * zoom >= 44">
+              {{ frame.compactLabel && frame.rect.width * zoom < frame.label.length * 7 + 12 ? frame.compactLabel : frame.label }}
+            </span>
+          </button>
+          <div class="scope-origin" :inert="miniature" :style="{ transform: `translate(${-frame.rect.x}px, ${-frame.rect.y}px)` }">
+            <div v-for="(layer, i) in frame.layers.toReversed()" :key="layer.key" :data-scope-key="layer.key" class="scope-boundary" :class="{ global: layer.kind === 'global', current: layer.current, suspended: !frame.active && !!activeFrame }" :style="{ left: `${layer.rect.x}px`, top: `${layer.rect.y}px`, width: `${layer.rect.width}px`, height: `${layer.rect.height}px`, zIndex: i }">
               <span class="scope-label">{{ layer.kind === 'global' ? 'Global · shared' : layer.label }}</span>
             </div>
-            <div v-for="token in frame.tokens" :key="token.key" :data-token-key="`${frame.key}/${token.node.loc.key}`" :data-loc-key="token.node.loc.key" class="scope-token" :style="{ transform: `translate(${position(frame, token).x}px, ${position(frame, token).y}px)`, left: `${-token.width / 2}px`, top: `${-token.height / 2}px`, zIndex: frame.layers.length + 1 }" @pointerenter="onContext(frame, token.node)" @pointerleave="onLeave" @focusin="onContext(frame)" @click.capture="onContext(frame)">
-              <ScopeValue :node="token.node" :kind="token.kind" :drag-key="token.key" :suppress-click="didDrag" @measure="measure(token.node.loc.key, $event)" @move="(dx, dy) => moveToken(token.key, dx, dy)" @arrange="arrangingKey = arrangingKey === token.key ? null : token.key" />
+            <div v-for="token in frame.tokens" :key="token.key" :data-token-key="`${frame.key}/${token.node.loc.key}`" :data-loc-key="token.node.loc.key" :data-return-value="token.returning" class="scope-token" :style="{ transform: `translate(${position(frame, token).x}px, ${position(frame, token).y}px)`, left: `${-token.width / 2}px`, top: `${-token.height / 2}px`, zIndex: frame.layers.length + 1 }" @pointerenter="onContext(frame, token.node)" @pointerleave="onLeave" @focusin="onContext(frame)" @click.capture="onContext(frame)">
+              <ScopeValue :node="token.node" :miniature="miniature" :kind="token.kind" :drag-key="token.key" :suppress-click="didDrag" @measure="measure(token.node.loc.key, $event)" @move="(dx, dy) => moveToken(token.key, dx, dy)" @arrange="arrangingKey = arrangingKey === token.key ? null : token.key" />
             </div>
           </div>
         </div>
-        <svg class="reference-overlay" aria-label="Inspected references">
-          <CanvasArrow v-for="arrow in arrows" :key="arrow.id" v-bind="arrow" direction="dynamic" highlighted data-testid="scope-layer-reference" @hover-field="inspectArrow($event, arrow.frameKey)" />
+        <svg class="reference-overlay" aria-hidden="true">
+          <CanvasArrow v-for="arrow in arrows" :key="arrow.id" v-bind="arrow" direction="dynamic" color="var(--access-write)" highlighted data-testid="scope-layer-reference" @hover-field="inspectArrow($event, arrow.frameKey)" />
         </svg>
       </div>
-      <p v-if="!layout.frames.length" class="m-8 text-center text-xs text-gray-400">
+      <p v-if="!layout.frames.length && !status" class="m-8 text-center text-xs text-slate-600 dark:text-slate-300">
         Step or run to inspect scopes and objects.
       </p>
     </div>
@@ -333,15 +322,8 @@ const status = computed(() => {
       <div class="sr-only" role="status">
         {{ moveAnnouncement }}
       </div>
-      <div class="flex items-center justify-between gap-2" role="status">
-        <span class="truncate">{{ status }}</span><button v-if="inspection.pinned.value" class="whitespace-nowrap text-purple-400" @click="inspection.clear()">
-          Clear pin ×
-        </button>
-      </div>
-      <div class="mt-1 text-[9px] text-gray-400">
-        Global centers share identities · object placement does not imply scope ownership
-      </div>
     </footer>
+    <StoreStatus />
   </section>
 </template>
 
@@ -352,24 +334,12 @@ const status = computed(() => {
   height: 100%;
   min-height: 0;
 }
-.scope-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid #9ca3af25;
+.compact {
+  --binding-width: 116px;
 }
-.view-button {
-  padding: 4px 6px;
-  font-size: 10px;
-  color: #9ca3af;
-  border-radius: 4px;
-  white-space: nowrap;
-}
-.view-button[aria-pressed='true'] {
-  color: #4d9375;
-  background: #4d937515;
+.scope-viewport:focus-visible {
+  outline: 2px solid var(--access-write);
+  outline-offset: -2px;
 }
 .scope-viewport {
   position: relative;
@@ -402,16 +372,44 @@ const status = computed(() => {
 }
 .frame-heading {
   position: absolute;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  font: 12px sans-serif;
-  color: #6b7280;
-  touch-action: none;
+  z-index: 1;
+  left: 50%;
+  bottom: 100%;
+  transform-origin: center bottom;
+  height: 28px;
+  border-radius: 6px;
+  font: 600 12px sans-serif;
+  color: #475569;
+  cursor: pointer;
+}
+.frame-heading.miniature {
+  bottom: 0;
 }
 .frame-heading span {
-  font-size: 9px;
+  display: block;
+  line-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.frame-heading.miniature span {
+  position: absolute;
+  inset: auto 0 100%;
+}
+.frame-heading:hover,
+.frame-heading:focus-visible {
+  background: #9ca3af25;
+}
+.scope-frame[data-active='true'] .frame-heading span {
+  color: #116344;
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
+.dark .frame-heading {
+  color: #cbd5e1;
+}
+.dark .scope-frame[data-active='true'] .frame-heading span {
+  color: #86efac;
 }
 .scope-boundary {
   position: absolute;
@@ -432,15 +430,21 @@ const status = computed(() => {
 }
 .scope-label {
   display: block;
-  padding: 10px 18px;
-  font: 11px monospace;
-  color: #9873df;
+  padding: 8px 14px;
+  font: 0.75rem monospace;
+  color: #7040b4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .global .scope-label {
-  color: #6394bf;
+  color: #32618c;
+}
+.dark .scope-label {
+  color: #c4b5fd;
+}
+.dark .global .scope-label {
+  color: #93c5fd;
 }
 .scope-token {
   position: absolute;
@@ -455,18 +459,13 @@ const status = computed(() => {
   pointer-events: none;
   z-index: 100;
 }
-.scope-footer {
-  padding: 8px 12px;
-  border-top: 1px solid #9ca3af25;
-  font: 10px monospace;
-  color: #9873df;
-}
 .move-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin-bottom: 6px;
+  padding: 4px 10px;
+  font: 0.75rem monospace;
 }
 .move-controls button {
   min-width: 24px;
@@ -478,15 +477,6 @@ const status = computed(() => {
   .move-controls button {
     min-width: 44px;
     min-height: 44px;
-  }
-}
-.dark .frame-heading {
-  color: #afb5c1;
-}
-@media (max-width: 600px) {
-  .scope-toolbar {
-    align-items: start;
-    flex-direction: column;
   }
 }
 </style>

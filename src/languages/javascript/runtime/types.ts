@@ -76,6 +76,7 @@ export interface JsBinding {
 export type JsScope = Map<string, JsBinding> & {
   blockId?: number
   source?: SyntaxNode
+  functions?: Map<string, JsFunctionDef>
   /** Classes have lexical lifetime; null marks a declaration still in its TDZ. */
   classes?: Map<string, JsClassDef | null>
 }
@@ -83,6 +84,7 @@ export type JsScope = Map<string, JsBinding> & {
 export interface JsClassDef {
   name: string
   constructor: SyntaxNode | null
+  enclosingNames?: ReadonlySet<string>
 }
 
 /**
@@ -96,12 +98,19 @@ export interface JsFrame {
   frameId: number
   name: string
   scopes: JsScope[]
+  /** Block unsupported captures before lookup reaches a same-named global. */
+  enclosingNames?: ReadonlySet<string>
+  /** Inputs to the current expression survive steps in a nested call. */
+  pendingAccesses: JsAccess[]
+  /** Present only while paused at an explicit return statement. */
+  returnValue?: JsValue
 }
 
 export interface JsFunctionDef {
   name: string
-  params: string[]
+  params: SyntaxNode[]
   body: SyntaxNode
+  enclosingNames?: ReadonlySet<string>
 }
 
 // ── Completion records ────────────────────────────────────────────
@@ -154,6 +163,12 @@ export interface JsFieldTarget {
   path: (string | number)[]
 }
 
+export interface JsAccess {
+  kind: 'read' | 'write'
+  target: JsFieldTarget
+  node: SyntaxNode
+}
+
 /** Heap allocation (object/array literal creation) — from the heap.alloc funnel. */
 export interface InterpAllocEvent {
   kind: 'alloc'
@@ -198,7 +213,6 @@ export interface JsHeap {
 }
 
 export interface JsContext {
-  functions: Record<string, JsFunctionDef>
   /** Call stack; `frames[0]` is always the global frame (frameId 0). */
   frames: JsFrame[]
   /** The outermost global scope (=== frames[0].scopes[0]); top-level bindings. */
@@ -206,6 +220,10 @@ export interface JsContext {
   heap: JsHeap
   /** Node the interpreter is paused at — drives editor highlight (Task 6). */
   currentNode?: SyntaxNode
+  /** Completed statement, including operands evaluated before a call. */
+  statementAccesses: JsAccess[]
+  /** Reads made since the last yield, including any suspended caller. */
+  stepReads: JsFieldTarget[]
   /** Accumulated console.log output. */
   stdout: string
   /** True once the program's top-level generator has run to completion. */
@@ -226,20 +244,9 @@ export interface JsContext {
   /** Append one event to the current batch (used by evaluate / heap / gc). */
   emit: (event: InterpEvent) => void
   /**
-   * In-flight GC roots: values already evaluated but not yet landed in a
-   * binding or a reachable heap object — held only on the JS/generator stack
-   * across a `yield`. The per-step collector runs AT a yield, so without these
-   * a fresh value that is airborne at that moment (a return value awaiting its
-   * completion; accumulated call arguments while a sibling argument's call
-   * yields; a literal under construction while a nested call yields; a binary
-   * LHS awaiting its RHS) would be swept before the caller can root it — e.g.
-   * `return { value, next }` in a factory, which the caller then receives as a
-   * dangling ref. The evaluator pushes a holder ARRAY at each such site and
-   * pops it once the values land; `gc.ts` marks from every holder IN ADDITION
-   * to frame bindings. Persists across steps (a push before a yield is popped
-   * on the next step's resume) and is emptied by balanced pops; reset() clears
-   * it. Each entry is a live array the evaluator may keep appending to (the
-   * argument accumulator), so GC always sees the current contents.
+   * Expressions can suspend while evaluating an argument, literal or operand.
+   * Keep their intermediate values reachable until the generator resumes.
+   * A returned value lives on the returning frame during its pause.
    */
   pendingRoots: JsValue[][]
 }

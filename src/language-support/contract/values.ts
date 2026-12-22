@@ -138,12 +138,16 @@ export interface ValueScope {
   readonly label: string
   readonly kind: 'local' | 'caller' | 'global'
   readonly bindings: readonly ValueNode[]
+  /** Result in transit to the caller while paused at a return. */
+  readonly returnValue?: ValueNode
 }
 
 /** One live invocation, independent of how a language spells its location keys. */
 export interface ValueScopeFrame {
   readonly key: string
   readonly label: string
+  /** Short, distinct call name for a zoomed-out stack. */
+  readonly compactLabel?: string
   /**
    * Lexical layers ordered outermost → innermost, excluding the shared global.
    * The module frame contains only entered top-level blocks. A call starts with

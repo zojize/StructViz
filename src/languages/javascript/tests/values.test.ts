@@ -373,6 +373,18 @@ describe('jsValuesLens · arrow hints (@arrow-* on object-literal properties)', 
 // ── children() / arity / laziness ─────────────────────────────────
 
 describe('jsValuesLens · children + arity', () => {
+  it('renders only stored slots in sparse arrays and preserves named edges', () => {
+    const { adapter, lens } = makeHarness('const a = []; a[10000000] = 2; a[1] = null; a.extra = {}; console.log(a);')
+    stepToEnd(adapter)
+    const arr = rootByKey(lens, '#1')!
+    expect(arr.label).toBe('Array[10000001]')
+    expect(arr.arity).toBe(3)
+    expect(arr.children().map(n => n.label)).toEqual(['[1]', '[10000000]', 'extra'])
+    expect(lens.at(loc('#1[10000000]'))!.display).toBe('2')
+    expect(lens.referrersOf(loc('#2')).map(n => n.label)).toEqual(['extra'])
+    expect(adapter.state.stdout).toBe('[<1 empty slot>, null, <9999998 empty slots>, 2]\n')
+  })
+
   it('lists object properties in insertion order with per-value kinds + paths', () => {
     const { adapter, lens } = makeHarness(PROG_OBJECT)
     stepToEnd(adapter)

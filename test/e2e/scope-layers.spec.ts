@@ -33,6 +33,103 @@ function layerArrows(page: Page) {
   return page.getByTestId('scope-layer-reference')
 }
 
+test('the overview wraps deep recursion and its readable headings open suspended calls', async ({ page }) => {
+  await openLayers(page, 'function down(n) { if (n > 1) return down(n - 1); return n; } down(12);')
+  await stepUntil(page, async () => (await page.locator('.call-path button').count()) === 13)
+  await page.getByRole('button', { name: 'All calls', exact: true }).click()
+  const frames = page.locator('[data-frame-key]')
+  await expect(frames).toHaveCount(13)
+  const heading = page.getByRole('button', { name: 'Inspect down() · call 3', exact: true })
+  await expect(heading).toBeInViewport()
+  expect((await heading.boundingBox())!.height).toBeGreaterThanOrEqual(24)
+  await heading.focus()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Inspect down() · call 4', exact: true })).toBeFocused()
+  const rows = await frames.evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().top))).size)
+  expect(rows).toBeGreaterThan(1)
+  await heading.click()
+  await expect(frames).toHaveCount(1)
+  await expect(frames).toHaveAttribute('data-frame-key', 'f3')
+  await expect(token(page, 'f3:n', 'f3')).toContainText('10')
+  await expect(token(page, 'f3:n', 'f3').getByRole('button', { name: 'Move n' })).toBeEnabled()
+  await expect(page.locator('.call-path [aria-current="step"]')).toContainText('call 12')
+  await page.getByTestId('btn-step').click()
+  await expect(frames).toHaveAttribute('data-frame-key', 'f12')
+})
+
+test('a miniature frame only mounts its visible rows and opens the full object', async ({ page }) => {
+  await openLayers(page, `const items = [${Array.from({ length: 60 }, (_, i) => i).join(', ')}];
+function visit(n) { if (n > 1) return visit(n - 1); return items[0]; }
+visit(12);`)
+  await stepUntil(page, async () => await page.locator('.call-path button').count() === 13)
+  await page.getByRole('button', { name: 'All calls', exact: true }).click()
+  const call = page.locator('[data-frame-key="f3"]')
+  await expect(call.locator('.store-field')).toHaveCount(12)
+  await call.getByRole('button', { name: 'Inspect visit() · call 3', exact: true }).click()
+  await expect(call.locator('.store-field')).toHaveCount(60)
+  const last = call.locator('.store-field').last()
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toBeInViewport()
+  await expect(last).toContainText('59')
+})
+
+test('the active call follows execution while inspecting a caller preserves the paused statement', async ({ page }) => {
+  await openLayers(page, `const shared = { count: 0 };
+function stamp(obj) {
+  obj.count = obj.count + 1;
+  return obj;
+}
+function inspect(obj) {
+  const alias = obj;
+  return stamp(alias);
+}
+const result = inspect(shared);`)
+  const nav = page.getByRole('navigation', { name: 'Call stack' })
+  const frames = page.locator('[data-frame-key]')
+  const status = page.locator('.store-status [role="status"]')
+  const obj = token(page, 'f2:obj', 'f2').getByRole('button', { name: 'obj #1' })
+  await stepUntil(page, () => obj.isVisible())
+  await expect(nav.getByRole('button')).toHaveCount(3)
+  const current = nav.getByRole('button', { name: /stamp\(\)/ })
+  await expect(current).toHaveAttribute('aria-current', 'step')
+  await expect(current).toHaveAttribute('aria-pressed', 'true')
+  await expect(frames).toHaveCount(1)
+  await expect(obj).toHaveAttribute('data-store-access', 'read')
+  await expect(page.getByRole('button', { name: '#1.count: 1' })).toHaveAttribute('data-store-access', 'read write')
+  await expect(page.locator('.monaco-editor .operand-write')).toHaveText('count')
+  await expect(page.locator('.monaco-editor .operand-read')).toHaveText(['obj', 'obj', 'count'])
+  await expect(status).toContainText('Read obj, #1.count')
+  await expect(status).toContainText('Write #1.count')
+  await obj.hover()
+  await expect(status).toContainText('obj → #1')
+  await expect(status).toContainText('obj (inspect() · call 1)')
+  await expect(token(page, 'f0:shared', 'f2').locator('[data-shared-reference]')).toHaveCount(1)
+  const caller = nav.getByRole('button', { name: /inspect\(\)/ })
+  await caller.click()
+  await expect(current).toHaveAttribute('aria-current', 'step')
+  await expect(caller).toHaveAttribute('aria-pressed', 'true')
+  await expect(frames).toHaveAttribute('data-frame-key', 'f1')
+  await expect(frames).toHaveAttribute('data-active', 'false')
+  await expect(page.locator('.monaco-editor .operand-write')).toHaveText('count')
+  await page.getByTestId('btn-step').click()
+  await expect(frames).toHaveAttribute('data-frame-key', 'f2')
+  const result = page.getByRole('button', { name: 'Return value #1', exact: true })
+  await expect(result).toBeVisible()
+  await result.focus()
+  await expect(layerArrows(page)).toHaveCount(1)
+  await expect(page.locator('.monaco-editor .bg-cyan-500')).toHaveCount(1)
+  await expect(page.locator('.monaco-editor .operand-read')).toHaveText('obj')
+  await page.getByTestId('btn-step').click()
+  await expect(frames).toHaveAttribute('data-frame-key', 'f1')
+  await expect(result).toBeVisible()
+  await page.getByTestId('btn-step').click()
+  await expect(result).toHaveCount(0)
+  await expect(nav).toHaveCount(0)
+  await expect(token(page, 'f0:result')).toContainText('#1')
+  await page.getByTestId('btn-step').click()
+  await expect(page.locator('[data-store-access], .monaco-editor .operand-write, .monaco-editor .operand-read')).toHaveCount(0)
+})
+
 test('real bindings trace, rebind and become null while collected objects disappear', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -82,6 +179,7 @@ function inspect(obj) {
 { const marker = "module"; inspect(shared); }
 console.log(escaped.note);`)
   const shadow = page.locator('[data-token-key^="f1/"][data-loc-key$=":alias"]').filter({ hasText: '#2' })
+  await page.getByRole('button', { name: 'All calls', exact: true }).click()
   await stepUntil(page, () => shadow.isVisible())
   await shadow.hover()
   await expect(page.locator('.monaco-editor .bg-cyan-500')).toHaveCount(2)
@@ -256,8 +354,9 @@ test('releasing a drag outside the canvas does not leave the card attached to th
 
 test('tabbing to an offscreen binding keeps its reference arrow on the target', async ({ page }) => {
   await openLayers(page, 'const shared = {value: 1};\nfunction visit(obj, n) { if (n > 0) visit(obj, n - 1); return obj; }\nconst result = visit(shared, 2);')
-  await stepUntil(page, async () => await page.locator('[data-frame-key]').count() === 4)
+  await stepUntil(page, async () => await page.getByRole('navigation', { name: 'Call stack' }).getByRole('button').count() === 4)
   await page.getByRole('button', { name: 'All calls', exact: true }).click()
+  await expect(page.locator('[data-frame-key]')).toHaveCount(4)
   for (let i = 0; i < 5; i++)
     await page.getByTitle('Zoom in', { exact: true }).click()
   const binding = token(page, 'f3:obj', 'f3')
@@ -304,6 +403,24 @@ test('collecting a pressed card releases capture so other cards can still be dra
 test.describe('touch interaction', () => {
   test.use({ hasTouch: true })
 
+  test('a phone keeps labels legible and reveals a write inside a tall card', async ({ page }) => {
+    const items = Array.from({ length: 36 }, (_, index) => index)
+    await openLayers(page, `const a = [${items.join(',')}]; function mark(items) { items[31]++; } mark(a);`)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('button', { name: 'Visualize', exact: true }).click()
+    const field = page.locator('.store-field[data-store-access~="write"]')
+    await stepUntil(page, () => field.isVisible())
+    await expect(field).toHaveAttribute('data-store-access', 'read write')
+    await expect(field).toBeInViewport({ ratio: 0.99 })
+    const size = await page.locator('.binding-name').first().evaluate((el) => {
+      const zoom = new DOMMatrix(getComputedStyle(el.closest('.scope-content')!).transform).a
+      return Number.parseFloat(getComputedStyle(el).fontSize) * zoom
+    })
+    expect(size).toBeGreaterThanOrEqual(12)
+    await expect(page.getByRole('button', { name: 'Active call', exact: true })).toBeInViewport()
+    await expect(page.locator('.store-status')).toContainText('Write #1[31]')
+  })
+
   test('swiping scrolls object fields while modifier-wheel still zooms the canvas', async ({ page }) => {
     await openLayers(page, 'const tall = {a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9,j:10,k:11,l:12,m:13,n:14,o:15,p:16};\nlet alias = tall;\nalias.a = 2;')
     await stepUntil(page, () => token(page, 'f0:alias').isVisible())
@@ -336,9 +453,10 @@ test.describe('touch interaction', () => {
 
 test('all calls fits a deep recursive stack and active call enlarges its frame', async ({ page }) => {
   await openLayers(page, 'function visit(n) { const local = {value: n}; if (n > 0) visit(n - 1); return local; }\nconst result = visit(8);')
-  await stepUntil(page, async () => await page.locator('[data-frame-key]').count() === 10)
+  await stepUntil(page, async () => await page.getByRole('navigation', { name: 'Call stack' }).getByRole('button').count() === 10)
   await expect(page.locator('[data-frame-key][data-active="true"]')).toHaveCount(1)
   await page.getByRole('button', { name: 'All calls', exact: true }).click()
+  await expect(page.locator('[data-frame-key]')).toHaveCount(10)
   await expect(page.getByRole('button', { name: 'All calls', exact: true })).toHaveAttribute('aria-pressed', 'true')
   async function clippedFrames(activeOnly = false) {
     return page.locator(activeOnly ? '[data-frame-key][data-active="true"]' : '[data-frame-key]').evaluateAll((elements) => {

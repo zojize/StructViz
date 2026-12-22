@@ -55,22 +55,32 @@ export function diffRegisterWrites(
   return writes
 }
 
-/**
- * Register operands of a SPIM disassembly line, in appearance order,
- * deduped. Looks only at the decoded instruction (between the two hex
- * columns and the `;` comment). SPIM prints numeric names (`$8`) — mapped
- * through `names` (hardware order 0-31); symbolic names pass through
- * lowercased.
- */
-export function parseRegisterOperands(disasmLine: string, names: readonly string[]): string[] {
-  const decoded = disasmLine
-    .replace(/^\[0x[0-9a-f]+\]\s*0x[0-9a-f]+\s*/i, '')
-    .split(';')[0]
+// JsSpim prints decoded instructions, even for assembler pseudo-ops. Classify
+// positions before deduplicating, since a destination can also be an input.
+const destinationFirst = new Set(`add addi addiu addu and andi clo clz ext jalr
+  lb lbu lh lhu ll lui lw lwu mfhi mflo movn movz mul nor or ori rotr rotrv
+  seb seh sll sllv slt slti sltiu sltu sra srav srl srlv sub subu wsbh xor xori`.split(/\s+/))
+const inputsOnly = new Set(`beq beql bgez bgezal bgezall bgezl bgtz bgtzl
+  blez blezl bltz bltzal bltzall bltzl bne bnel div divu ins jr lwl lwr madd
+  maddu msub msubu mthi mtlo mult multu sb sc sh sw swl swr teq teqi tge tgei
+  tgeiu tgeu tlt tlti tltiu tltu tne tnei`.split(/\s+/))
+
+/** Explicit general-register inputs only. Omit unknown and implicit operands. */
+export function parseRegisterReads(line: string, names: readonly string[]): string[] {
+  const decoded = line.replace(/^\s*\[0x[0-9a-f]+\]\s*0x[0-9a-f]+\s*/i, '').split(';')[0].trim()
+  const opcode = decoded.split(/\s/, 1)[0].toLowerCase()
+  const operands = decoded.slice(opcode.length).split(',')
+  if (destinationFirst.has(opcode) && !(opcode === 'jalr' && operands.length === 1))
+    operands.shift()
+  else if (opcode === 'mtc0' || opcode === 'mtc1')
+    operands.length = 1
+  else if (opcode !== 'jalr' && !inputsOnly.has(opcode))
+    return []
   const out: string[] = []
-  for (const m of decoded.matchAll(/\$(\d+|[a-z]+\d?)/gi)) {
+  for (const m of operands.join(',').matchAll(/\$(\d+|[a-z]+\d*)/gi)) {
     const tok = m[1]
     const name = /^\d+$/.test(tok) ? names[Number(tok)] : `$${tok.toLowerCase()}`
-    if (name && !out.includes(name))
+    if (name && names.includes(name) && !out.includes(name))
       out.push(name)
   }
   return out

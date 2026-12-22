@@ -280,10 +280,7 @@ Re-clamps on: pan gesture, wheel scroll, canvas resize (splitpane drag), and aft
 
 ## Current-expression highlighting
 
-DS view items receive `statementLhsAddresses` and `statementRhsAddresses` props from
-`useStatementAddresses`. Items involved in the current expression get a background tint:
-
-- **LHS** (write target): `bg-blue-500/10`
-- **RHS** (read source): `bg-green-500/10`
-- **Hover boost**: When hovering an item that also has a code highlight, the tint
-  intensifies to `bg-blue-500/20`
+`useStatementHighlights` matches the active adapter's statement targets to cells
+and object paths. A write tints the destination blue, and a read tints the source
+green. An update can have both roles. The object inspector and graph use the
+same field identities and reference targets.

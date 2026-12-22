@@ -66,33 +66,29 @@ function onPointerUp(event: PointerEvent) {
         How to use
       </h2>
 
-      <p class="mb-4 text-xs text-gray-500 dark:text-gray-500">
-        Interprets a subset of C++ — enough to visualize common data structures and
-        algorithms: structs, pointers, arrays, <code>new</code>/<code>delete</code>,
-        functions, loops, conditionals. Runtime errors (null dereferences, use-after-free,
-        out-of-bounds, etc.) surface as toasts with the offending line highlighted.
-      </p>
-
       <div class="text-xs text-gray-600 leading-relaxed space-y-5 dark:text-gray-400">
         <section>
           <h3 class="mb-1.5 text-sm text-gray-700 font-medium dark:text-gray-300">
-            Editor &amp; templates
+            Following execution
           </h3>
           <ul class="list-disc pl-4 space-y-1">
-            <li>Write or edit C++ in the left panel.</li>
-            <li>Pick a template from the dropdown in the top-left to load example code.</li>
             <li>
-              <span class="inline-flex items-center gap-1 align-middle">
-                <span class="pointer-events-none icon-btn h-6! w-6!"><div class="i-carbon-share" /></span>
-              </span>
-              copies a share link (your code compressed into the URL).
+              In C++ and JavaScript, yellow marks the statement you just stepped through.
+              A <span class="operand-read">dotted underline</span> marks a read and a
+              <span class="operand-write">solid underline</span> marks a write. An update such as <code>i++</code> has both.
             </li>
-            <li>
-              <span class="inline-flex items-center gap-1 align-middle">
-                <span class="pointer-events-none icon-btn h-6! w-6! bg-gray-100! dark:bg-white/5!"><div class="i-carbon-information" /></span>
-              </span>
-              opens this help panel.
-            </li>
+            <li>In MIPS, yellow follows the program counter. Register highlights show inputs and changed values from the previous instruction.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h3 class="mb-1.5 text-sm text-gray-700 font-medium dark:text-gray-300">
+            JavaScript scopes
+          </h3>
+          <ul class="list-disc pl-4 space-y-1">
+            <li>Choose <b>scope-layers</b> and step into a function. Select a caller to inspect its locals until the next step, or choose <b>All calls</b> to compare frames.</li>
+            <li>Hover or pin a reference to follow its arrow. Dashed outlines mark other references to the same object. The same ID, such as <code>#1</code>, always refers to the same object within a run.</li>
+            <li>At <code>return</code>, inspect <b>Return value</b> before the call disappears. Switch to <b>Inspector</b> to see the object graph.</li>
           </ul>
         </section>
 
@@ -130,15 +126,13 @@ function onPointerUp(event: PointerEvent) {
                   <span class="pointer-events-none icon-btn"><div class="i-carbon-skip-forward-filled" /></span>
                 </span>
               </span>
-              executes one statement at a time.
+              advances to the next step.
             </li>
             <li>
-              The speed slider on the right of the playback bar controls how fast
-              <i>Run</i> steps (50&thinsp;ms &rarr; 1500&thinsp;ms between steps).
+              In C++, add <code>breakpoint()</code> where you want <i>Run</i> to pause.
             </li>
             <li>
-              Code that calls <code>breakpoint()</code> pauses execution there —
-              every template ends with one so <i>Run</i> lands on a stable state.
+              Use <b>Copy share link</b> to share your language and source code.
             </li>
           </ul>
         </section>

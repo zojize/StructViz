@@ -39,7 +39,7 @@ const isArrowSource = computed(() => {
   <span
     class="cursor-pointer font-mono hover:underline"
     :class="[
-      isNull ? 'text-red-400' : 'text-green-400',
+      isNull ? 'text-rose-700 dark:text-rose-300' : 'text-green-800 dark:text-green-300',
       isArrowSource ? 'underline decoration-current decoration-2 underline-offset-2' : '',
     ]"
     :data-pointer-source="sourceLoc?.key"

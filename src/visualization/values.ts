@@ -1,4 +1,9 @@
-import type { Loc, ValueNode, ValuesLens } from '~/language-support/contract/values'
+import type { Loc, ValueNode, ValueScope, ValuesLens } from '~/language-support/contract/values'
+
+/** A pending return is inspectable alongside locals, without inventing a variable. */
+export function scopeEntries(scope: ValueScope): readonly ValueNode[] {
+  return scope.returnValue ? [scope.returnValue, ...scope.bindings] : scope.bindings
+}
 
 export interface PointerArrow {
   source: Loc

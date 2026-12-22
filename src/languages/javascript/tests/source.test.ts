@@ -11,7 +11,142 @@ beforeAll(async () => {
 })
 afterAll(() => parser.delete())
 
+function program(source: string) {
+  const code = shallowRef(source)
+  const tree = shallowRef(parser.parse(source)!)
+  const scope = effectScope()
+  const adapter = scope.run(() => useJsAdapter(code, tree))!
+  adapter.init()
+  const effects = () => {
+    const { reads, writes } = adapter.source!.statement()
+    const names = (targets: typeof reads) => targets.map(t => t.kind === 'value' ? [t.loc.key, ...t.path ?? []] : t.kind)
+    return { reads: names(reads), writes: names(writes) }
+  }
+  const step = () => {
+    adapter.step()
+    return effects()
+  }
+  const dispose = () => {
+    adapter.dispose()
+    scope.stop()
+    tree.value.delete()
+  }
+  return { adapter, step, effects, dispose }
+}
+
 describe('javaScript source lens', () => {
+  it('marks the failing identifier independently of earlier statements on its line', ({ onTestFinished }) => {
+    const code = 'let n = 0; console.log(n++, unknown);'
+    const p = program(code)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const at = p.adapter.state.error?.at
+    const column = code.indexOf('unknown') + 1
+    expect(at).toEqual({ line: 1, column, length: 7 })
+    expect(p.adapter.source!.errorRange(at!)).toEqual({ startLine: 1, startColumn: column, endLine: 1, endColumn: column + 7 })
+  })
+
+  it('exposes a return value only during the return pause, with its source and the caller’s object identity', ({ onTestFinished }) => {
+    const p = program('function make(n) { return { n }; }\nconst item = make(2);')
+    onTestFinished(p.dispose)
+    p.step()
+    const values = p.adapter.values!
+    const result = values.scopes!()[0].returnValue!
+    expect(result?.display).toBe('#1')
+    expect(result.varName).toBeNull()
+    expect(values.at(result.loc)).toBe(result)
+    expect(p.adapter.source!.occurrences(result.loc)).toEqual([{ startLine: 1, startColumn: 27, endLine: 1, endColumn: 32 }])
+    expect(values.scopeStack!().frames.at(-1)?.scopes[0].returnValue).toBe(result)
+    p.step()
+    expect(values.at(result.loc)).toBeNull()
+    expect(values.at({ key: 'f0:item', address: null })?.pointer?.target.key).toBe(result.pointer?.target.key)
+  })
+
+  it('keeps yielding on an empty, infinite loop', ({ onTestFinished }) => {
+    const p = program('for (;;) {}')
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 5; i++) {
+      p.step()
+      expect(p.adapter.state.error).toBeNull()
+      expect(p.adapter.source!.current().range).toEqual({ startLine: 1, startColumn: 1, endLine: 1, endColumn: 4 })
+    }
+  })
+
+  it('traces the actual element and index before an update, without re-evaluating them', ({ onTestFinished }) => {
+    const p = program('let i = 0; const a = [2, 7]; a[i++] += a[1];')
+    onTestFinished(p.dispose)
+    expect(p.effects()).toEqual({ reads: [], writes: [] })
+    expect(p.step()).toEqual({ reads: [], writes: [['f0:i']] })
+    p.step()
+    const actual = p.step()
+    expect(actual.reads).toEqual([['f0:a'], ['f0:i'], ['#1', 0], ['f0:a'], ['#1', 1]])
+    expect(actual.writes).toEqual([['f0:i'], ['#1', 0]])
+    expect(p.effects()).toEqual(actual)
+    expect(p.adapter.values!.at({ key: 'f0:i', address: null })!.display).toBe('1')
+    expect(p.adapter.values!.at({ key: '#1[0]', address: null })!.display).toBe('9')
+    expect(p.adapter.lastStep.value.reads).toHaveLength(5)
+    expect(p.step()).toEqual({ reads: [], writes: [] })
+  })
+
+  it('marks executed operands only, with exact source ranges for multiline and same-line statements', ({ onTestFinished }) => {
+    const code = 'let a = 1; let b = 0; b =\n  a || b;'
+    const p = program(code)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    expect(p.step()).toEqual({ reads: [['f0:a']], writes: [['f0:b']] })
+    expect(p.adapter.source!.current()).toMatchObject({
+      range: { startLine: 1, startColumn: 23, endLine: 2, endColumn: 10 },
+      accesses: {
+        reads: [{ startLine: 2, startColumn: 3, endLine: 2, endColumn: 4 }],
+        writes: [{ startLine: 1, startColumn: 23, endLine: 1, endColumn: 24 }],
+      },
+    })
+    p.adapter.reset()
+    expect(p.effects()).toEqual({ reads: [], writes: [] })
+    expect(p.adapter.source!.current().range).toBeNull()
+  })
+
+  it('keeps suspended expressions separate and restores their inputs on return', ({ onTestFinished }) => {
+    const p = program('const a = 3; function f(a) { return a + 1; } const result = a + f(a);')
+    onTestFinished(p.dispose)
+    p.step()
+    expect(p.step()).toEqual({ reads: [['f1:a']], writes: [] })
+    expect(p.step()).toEqual({ reads: [['f0:a'], ['f0:a']], writes: [['f0:result']] })
+    expect(p.adapter.lastStep.value.reads).toEqual([])
+  })
+
+  it('resolves shadowed bindings, aliased fields and simultaneous reads and writes', ({ onTestFinished }) => {
+    const p = program('const x = { n: 1 }; { const x = { n: 5 }; const y = x; y.n = x.n + 1; } x.n++;')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    p.step()
+    expect(p.step()).toEqual({ reads: [['f0:s1:y'], ['f0:s1:x'], ['#2', 'n']], writes: [['#2', 'n']] })
+    expect(p.step()).toEqual({ reads: [['f0:x'], ['#1', 'n']], writes: [['#1', 'n']] })
+  })
+
+  it('records push destinations as writes, even for references, and pop as a read and write', ({ onTestFinished }) => {
+    const p = program('const a = []; const x = {}; a.push(x); let out = a.pop();')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    expect(p.step()).toEqual({ reads: [['f0:a'], ['f0:x']], writes: [['#1', 0]] })
+    expect(p.adapter.lastStep.value.reads).toHaveLength(2)
+    expect(p.step()).toEqual({ reads: [['f0:a'], ['#1', 0]], writes: [['#1', 0], ['f0:out']] })
+  })
+
+  it('clears the previous statement on error and keeps observed partial effects', ({ onTestFinished }) => {
+    const p = program('let i = 0; console.log(i++, unknown);')
+    onTestFinished(p.dispose)
+    p.step()
+    expect(p.step()).toEqual({ reads: [], writes: [] })
+    expect(p.adapter.state.error?.kind).toBe('runtime')
+    expect(p.adapter.lastStep.value.reads).toHaveLength(1)
+    expect(p.adapter.lastStep.value.writes).toHaveLength(1)
+  })
+
   it('finds addressless variable occurrences while excluding strings and property names', () => {
     const code = shallowRef('let x = 1;\nlet object = { x: "x" };\nx = x + 1;')
     const tree = shallowRef(parser.parse(code.value)!)

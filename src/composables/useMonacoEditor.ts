@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { SourceRange } from '~/language-support/contract/source'
+import type { SourceContext, SourceRange } from '~/language-support/contract/source'
 import { useEventListener } from '@vueuse/core'
 // @ts-expect-error: no types
 import { constrainedEditor } from 'constrained-editor-plugin'
@@ -36,6 +36,13 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     })
     editor.value = editorInstance
     decorations.value = editorInstance.createDecorationsCollection()
+    // The alert, output and phone tabs can resize the editor after a step.
+    // Reveal the same statement in the new viewport without moving the caret.
+    editorInstance.onDidLayoutChange(({ width, height }) => {
+      const span = decorations.value?.getRange(0)
+      if (span && width && height)
+        editorInstance.revealRangeInCenterIfOutsideViewport(span)
+    })
 
     const model = editorInstance.getModel()!
     const constrained = constrainedEditor(monaco)
@@ -96,18 +103,6 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
 
   // ---- Highlighting ----
 
-  function highlightRange(startRow: number, startCol: number, endRow: number, endCol: number, className: string, hoverMessage?: string) {
-    decorations.value?.clear()
-    decorations.value?.append([{
-      range: new monaco.Range(startRow, startCol, endRow, endCol),
-      options: {
-        isWholeLine: false,
-        className,
-        ...(hoverMessage ? { hoverMessage: { value: hoverMessage } } : {}),
-      },
-    }])
-  }
-
   function clearHighlight() {
     decorations.value?.clear()
   }
@@ -116,21 +111,30 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
 
   let lastFunctionLine: number | undefined
 
-  function highlightCurrentRange(range: SourceRange, functionLine?: number) {
+  function highlightCurrentRange(range: SourceRange, functionLine?: number, accesses?: SourceContext['accesses']) {
     if (!editor.value)
       return
-    decorations.value?.clear()
-    decorations.value?.append([{
+    const highlights: monaco.editor.IModelDeltaDecoration[] = [{
       range: new monaco.Range(range.startLine, range.startColumn, range.endLine, range.endColumn),
       options: { isWholeLine: range.wholeLine ?? false, className: 'bg-yellow-500 bg-op-20' },
-    }])
-    if (range.wholeLine)
-      editor.value.revealLineInCenterIfOutsideViewport(range.startLine)
+    }]
+    for (const kind of ['reads', 'writes'] as const) {
+      const seen = new Set<string>()
+      for (const operand of accesses?.[kind] ?? []) {
+        const span = new monaco.Range(operand.startLine, operand.startColumn, operand.endLine, operand.endColumn)
+        if (seen.has(span.toString()))
+          continue
+        seen.add(span.toString())
+        highlights.push({ range: span, options: { inlineClassName: kind === 'reads' ? 'operand-read' : 'operand-write' } })
+      }
+    }
+    decorations.value?.set(highlights)
     if (functionLine !== undefined) {
       if (lastFunctionLine !== undefined && functionLine !== lastFunctionLine)
         editor.value.revealLineInCenter(functionLine)
       lastFunctionLine = functionLine
     }
+    editor.value.revealLineInCenterIfOutsideViewport(range.startLine)
   }
 
   /**
@@ -188,7 +192,12 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
   }
 
   function highlightError(range: SourceRange, message: string) {
-    highlightRange(range.startLine, range.startColumn, range.endLine, range.endColumn, 'bg-red-500 bg-op-20', message)
+    const span = new monaco.Range(range.startLine, range.startColumn, range.endLine, range.endColumn)
+    decorations.value?.set([{
+      range: span,
+      options: { inlineClassName: 'execution-error', hoverMessage: { value: message } },
+    }])
+    editor.value?.revealRangeInCenterIfOutsideViewport(span)
   }
 
   function resetTracking() {

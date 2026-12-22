@@ -8,12 +8,7 @@ defineEmits<{
 
 const adapter = useActiveAdapter()
 
-/** Stdout from the active adapter. cpp returns '' so the
- *  terminal stays empty for them; the user can still see the panel
- *  exists. */
 const stdout = computed(() => adapter.value.state.stdout)
-const error = computed(() => adapter.value.state.error)
-
 const scroller = useTemplateRef<HTMLElement>('scroller')
 
 /** Auto-scroll to bottom on new output, like a real terminal. */
@@ -40,20 +35,18 @@ watch(stdout, () => {
       </div>
       <button
         data-testid="terminal-close"
-        class="i-carbon-close h-3.5 w-3.5 cursor-pointer text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
+        class="inline-grid h-6 w-6 cursor-pointer place-items-center rounded text-gray-600 hover:bg-gray-500/10 dark:text-gray-300"
         title="Hide terminal"
         @click="$emit('close')"
-      />
+      >
+        <span class="i-carbon-close text-sm" />
+      </button>
     </div>
     <div
       ref="scroller"
       class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-gray-100 px-2 py-1 text-[11.5px] text-gray-700 leading-snug font-mono dark:bg-gray-800 dark:text-gray-300"
     >
-      <span v-if="stdout">{{ stdout }}</span>
-      <span v-else class="text-gray-400 italic dark:text-gray-600">(no output yet)</span>
-      <div v-if="error" class="mt-2 border-l-2 border-accent-rose/60 pl-2 text-accent-rose">
-        {{ error.message }}
-      </div>
+      <span>{{ stdout }}</span>
     </div>
   </div>
 </template>

@@ -22,6 +22,41 @@ async function stepUntil(page: Page, test: () => Promise<boolean>) {
   expect(await test()).toBe(true)
 }
 
+test('keyboard resizing reports the live scope divider position', async ({ page }) => {
+  await openStore(page, 'const value = 1;')
+  const split = page.getByRole('separator', { name: 'Scopes width' })
+  await expect(split).toHaveAttribute('aria-valuenow', '43')
+  await expect(split).toHaveAttribute('aria-valuemin', '20')
+  await expect(split).toHaveAttribute('aria-valuemax', '80')
+  const pane = page.getByRole('region', { name: 'Scopes', exact: true })
+  const width = (await pane.boundingBox())!.width
+  await split.press('ArrowRight')
+  await expect.poll(async () => Number(await split.getAttribute('aria-valuenow'))).toBeGreaterThan(43)
+  await expect.poll(async () => (await pane.boundingBox())!.width).toBeGreaterThan(width)
+  await split.press('ArrowLeft')
+  await expect(split).toHaveAttribute('aria-valuenow', '43')
+})
+
+test('the inspector, graph and editor distinguish assignments, updates and skipped operands', async ({ page }) => {
+  await openStore(page, 'let n = 1; const obj = { count: 2 }; obj.count += n; false && obj.count++; n++;')
+  const count = page.locator('[data-field-addr="#1.count"]')
+  const binding = page.getByTestId('binding-f0:n')
+  await stepUntil(page, async () => await count.count() > 0 && await count.first().getAttribute('data-store-access') === 'read write')
+  await expect(count).toHaveCount(2)
+  for (const el of await count.all()) {
+    await expect(el).toHaveAttribute('data-store-access', 'read write')
+    await expect(el).toHaveAccessibleDescription('Read and written')
+  }
+  await expect(binding).toHaveAttribute('data-store-access', 'read')
+  await page.getByTestId('btn-step').click()
+  await expect(page.locator('[data-store-access], .monaco-editor .operand-read, .monaco-editor .operand-write')).toHaveCount(0)
+  await page.getByTestId('btn-step').click()
+  await expect(binding).toHaveAttribute('data-store-access', 'read write')
+  await expect(page.locator('.monaco-editor .operand-read.operand-write')).toHaveText('n')
+  await page.getByTestId('btn-reset').click()
+  await expect(page.locator('[data-store-access], .monaco-editor .operand-read, .monaco-editor .operand-write')).toHaveCount(0)
+})
+
 // Exercise the real interpreter and Monaco editor, not a scripted prototype.
 test('scope references trace, rebind, retain dragged positions, and clear on return', async ({ page }) => {
   const errors: string[] = []
@@ -80,6 +115,7 @@ test('null and collection remove arrows without conflating equal-valued objects'
   await page.getByTestId('binding-f0:first').hover()
   await expect(page.locator('[data-testid=store-reference-overlay] > path')).toHaveCount(0)
   await expect(page.getByTestId('scope-object-view').getByRole('status')).toContainText('first = null')
+  await expect(page.getByTestId('ds-item-f0:first')).toContainText('null')
 })
 
 test('responsive layout keeps one inspector and preserves the editor', async ({ page }) => {

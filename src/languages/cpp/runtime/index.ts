@@ -7,6 +7,7 @@ import { evaluate } from './evaluate'
 import { asserts, getGeneratorReturn } from './helpers'
 import { computeStructLayout } from './layout'
 import { createAddressSpace } from './memory'
+import { InterpreterError } from './types'
 
 export type { MemoryManager } from './memory'
 export { NULL_ADDRESS } from './types'
@@ -28,6 +29,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     callStack: [] as { env: Record<string, import('./types').EnvEntry>[] }[],
     memory: markRaw(mem),
     currentNode: undefined as import('web-tree-sitter').Node | undefined,
+    trace: markRaw({ statement: [] as import('./types').CppAccess[], step: [] as import('./types').CppAccess[] }),
     hitBreakpoint: false,
     memoryVersion: 0,
     endianness: 'le' as 'le' | 'be',
@@ -70,6 +72,8 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     context.envStack = []
     context.callStack = []
     context.currentNode = undefined
+    context.trace.statement = []
+    context.trace.step = []
     context.memoryVersion = 0
     context.endianness = 'le'
     mem.reset()
@@ -168,7 +172,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
           const typeNode = node.childForFieldName('type')!
           const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
           for (const declarator of declarators) {
-            const { type, name, value } = getGeneratorReturn(processDeclaration(
+            const { type, name, value, identifier } = getGeneratorReturn(processDeclaration(
               typeNode,
               declarator,
               context,
@@ -181,7 +185,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
             else {
               address = mem.alloc(type, 'global', value!)
             }
-            context.globalEnv[name] = { type, address }
+            context.globalEnv[name] = { type, address, declaration: identifier.startIndex }
             // Capture a `@viz-layout` comment directly above this file-scope
             // declaration (mirrors the function-body case in evaluate.ts).
             recordVarLayout(node, name, context)
@@ -205,6 +209,8 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
 
   function step(): { done: boolean, breakpoint: boolean } {
     asserts(gen)
+    context.trace.statement = []
+    context.trace.step = []
     try {
       const done = !!gen.next().done
       // Trigger Vue reactivity: version bump on mem.space propagates through
@@ -218,6 +224,8 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
       return { done, breakpoint: bp }
     }
     catch (e) {
+      if (e instanceof InterpreterError && e.node)
+        context.currentNode = markRaw(e.node)
       isActive.value = false
       throw e
     }

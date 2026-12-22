@@ -18,19 +18,19 @@ const emit = defineEmits<{
     <div
       v-if="error"
       role="alert"
-      class="mx-2 mb-2 flex items-start gap-2 border border-accent-rose/20 rounded-lg bg-accent-rose/10 px-3 py-2"
+      class="mx-2 mb-2 flex items-start gap-2 border border-accent-rose/20 rounded-lg bg-accent-rose/10 px-3 py-2 text-rose-800 dark:text-rose-200"
     >
-      <div class="i-carbon-warning-alt mt-0.5 shrink-0 text-accent-rose" />
+      <div class="i-carbon-warning-alt mt-0.5 shrink-0" />
       <div class="min-w-0 flex-1">
-        <p class="text-xs text-accent-rose font-medium">
+        <p class="text-xs font-medium">
           {{ error.message }}
         </p>
-        <p v-if="error.line" class="mt-0.5 text-[10px] text-accent-rose/60 font-mono">
+        <p v-if="error.line" class="mt-0.5 text-[11px] font-mono">
           line {{ error.line }}
         </p>
       </div>
-      <button aria-label="Dismiss error" class="shrink-0 text-accent-rose/60 hover:text-accent-rose" @click="emit('close')">
-        <div class="i-carbon-close text-xs" />
+      <button aria-label="Dismiss error" class="inline-grid h-6 w-6 shrink-0 place-items-center rounded hover:bg-rose-500/10" @click="emit('close')">
+        <div class="i-carbon-close text-sm" />
       </button>
     </div>
   </Transition>

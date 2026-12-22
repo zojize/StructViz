@@ -1,7 +1,7 @@
 import type { InjectionKey, ShallowRef } from 'vue'
 import type { HoverHighlight } from './useHoverHighlight'
 import type { AdapterHandle } from '~/language-support/contract/adapter'
-import type { Loc } from '~/language-support/contract/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed, inject, provide, shallowRef, watch } from 'vue'
 import { arrowOf } from '~/visualization/values'
 
@@ -13,6 +13,26 @@ export function provideObjectInspection(adapter: Readonly<ShallowRef<AdapterHand
   const enabled = computed(() => !!adapter.value.values?.scopes)
   const activeLoc = computed(() => enabled.value ? hover.fieldLoc.value ?? hover.loc.value ?? pinned.value : null)
   const active = computed(() => activeLoc.value ? adapter.value.values?.at(activeLoc.value) ?? null : null)
+  const target = computed(() => {
+    const node = active.value
+    return node?.pointer?.targetRoot ?? (node?.scope === 'heap' ? node : null)
+  })
+  const ambiguousNames = computed(() => {
+    const scopes = adapter.value.values?.scopes?.() ?? []
+    const counts = new Map<string, number>()
+    const owners = new Map<string, string>()
+    for (const scope of scopes) {
+      for (const binding of scope.bindings)
+        counts.set(binding.label, (counts.get(binding.label) ?? 0) + 1)
+    }
+    for (const scope of scopes) {
+      for (const binding of scope.bindings) {
+        if (counts.get(binding.label)! > 1)
+          owners.set(binding.loc.key, scope.label)
+      }
+    }
+    return owners
+  })
   function clear() {
     pinned.value = null
     hover.clear()
@@ -38,6 +58,13 @@ export function provideObjectInspection(adapter: Readonly<ShallowRef<AdapterHand
     pinned: computed(() => pinned.value),
     activeLoc,
     active,
+    target,
+    owner(node: ValueNode) {
+      return ambiguousNames.value.get(node.loc.key)
+    },
+    sharesTarget(node: ValueNode) {
+      return !!target.value && node.loc.key !== activeLoc.value?.key && node.pointer?.targetRoot?.loc.key === target.value.loc.key
+    },
     inspect(loc: Loc | null) {
       hover.setField(null)
       hover.setHover(loc, loc ? 'ds' : null)

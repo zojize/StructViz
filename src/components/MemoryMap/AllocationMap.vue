@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { Loc, ValueNode } from '~/language-support/contract/values'
-import { Pane, Splitpanes } from 'splitpanes'
+import { Pane } from 'splitpanes'
 import { computed, useTemplateRef, watch } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
+import PaneSplit from '~/components/PaneSplit.vue'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStatementHighlights } from '~/composables/useStatementHighlights'
 import { useActiveAdapter } from '~/language-support/injection'
@@ -197,7 +198,7 @@ watch(hover.fieldLoc, (loc) => {
   <div ref="memory-map-container" data-testid="memory-map" class="h-full overflow-hidden p-2">
     <!-- Splitpane-wrapped stack / heap columns — mirrors the ByteMap layout
          so both views have the same draggable divider and column gutter. -->
-    <Splitpanes class="h-full">
+    <PaneSplit label="Stack width" class="h-full">
       <!-- Stack column -->
       <Pane :size="50" :min-size="15" data-testid="stack-column" class="min-h-0 flex flex-col border border-gray-200 rounded-lg dark:border-gray-800">
         <!-- Sticky header -->
@@ -373,7 +374,7 @@ watch(hover.fieldLoc, (loc) => {
           </div>
         </div>
       </Pane>
-    </Splitpanes>
+    </PaneSplit>
   </div>
 </template>
 

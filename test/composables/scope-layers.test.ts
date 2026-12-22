@@ -2,6 +2,24 @@ import type { ScopeFrame, ScopePoint, ScopeRect, ScopeSize, ScopeToken } from '~
 import type { ValueNode, ValueScope, ValueScopeStack, ValuesLens } from '~/language-support/contract/values'
 import { describe, expect, it } from 'vitest'
 import { buildScopeFrames, constrainScopePosition, layoutScopeFrames } from '~/components/ScopeLayers/model'
+import { referenceLane } from '~/components/ScopeLayers/referenceLane'
+
+describe('scope reference paths', () => {
+  const from = { x: 30, y: 0, w: 160, h: 48 }
+  const to = { x: -115, y: 252, w: 210, h: 120 }
+  const left = { x: -59, y: 155, w: 160, h: 48 }
+  const right = { x: 119, y: 155, w: 160, h: 48 }
+  it('uses the open gap between intervening bindings', () => {
+    const x = referenceLane(from, to, [from, right, left, to])!
+    expect(x).toBeGreaterThan(left.x + left.w)
+    expect(x).toBeLessThan(right.x)
+  })
+  it('keeps a clear path direct and considers moved cards', () => {
+    expect(referenceLane(from, to, [from, right, to])).toBeUndefined()
+    const x = referenceLane(from, to, [left, right, { x: 45, y: 63, w: 120, h: 48 }])!
+    expect(x < left.x || x > right.x + right.w).toBe(true)
+  })
+})
 
 function value(key: string, options: { heap?: boolean, target?: ValueNode, children?: ValueNode[] } = {}): ValueNode {
   const children = options.children ?? []
@@ -133,6 +151,29 @@ describe('scope layer store projection', () => {
 })
 
 describe('scope rectangle layout', () => {
+  it('fits deep calls in reading order and keeps frame-local card positions stable on resize', () => {
+    const frames = Array.from({ length: 33 }, (_, i) => ({ ...frameWith([value('n')], [], true), key: `f${i}` }))
+    const wide = layoutScopeFrames(frames, new Map(), false, { width: 840, height: 540 })
+    const tall = layoutScopeFrames(frames, new Map(), false, { width: 350, height: 760 })
+    const rows = (layout: typeof wide) => new Set(layout.frames.map(f => f.y + f.rect.y)).size
+    expect(rows(wide)).toBeGreaterThan(1)
+    expect(rows(tall)).toBeGreaterThan(rows(wide))
+    expect(wide.frames[16].tokens).toEqual(tall.frames[16].tokens)
+    for (const scene of [wide, tall]) {
+      const rectangles = scene.frames.map(frame => ({
+        x: frame.x + frame.rect.x,
+        y: frame.y + frame.rect.y - scene.headingSpace,
+        width: frame.rect.width,
+        height: frame.rect.height + scene.headingSpace,
+      }))
+      for (const [i, rect] of rectangles.entries()) {
+        expect(contains({ x: 0, y: 0, width: scene.width, height: scene.height }, rect)).toBe(true)
+        for (const previous of rectangles.slice(0, i))
+          expect(overlaps(previous, rect)).toBe(false)
+      }
+    }
+  })
+
   it('wraps many global values without overlaps or unbounded row width', () => {
     const bindings = Array.from({ length: 18 }, (_, i) => value(`b${i}`))
     const objects = Array.from({ length: 100 }, (_, i) => value(`#${i}`, { heap: true }))

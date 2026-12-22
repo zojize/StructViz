@@ -4,6 +4,18 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { getJsParser, getVar, run, toPlain } from './harness'
 
 let parser: Parser
+
+it('preserves missing slots, trailing commas and inline comments in array literals', () => {
+  const result = run(parser, 'const a = [, /* empty */ , 7, ,]; console.log(a.length, a[0], a[2], a[3]);')
+  expect(result.error).toBeNull()
+  expect(result.stdout).toBe('4 undefined 7 undefined\n')
+})
+
+it('allows absent for-loop clauses and pauses on each implicit test', () => {
+  const result = run(parser, 'let i = 0; for (;;) { if (++i === 3) break; } for (; i < 5;) i++; console.log(i);')
+  expect(result.error).toBeNull()
+  expect(result.stdout).toBe('5\n')
+})
 beforeAll(async () => {
   parser = await getJsParser()
 })
@@ -148,11 +160,28 @@ describe('runtime errors carry the source line', () => {
 })
 
 describe('array mutation semantics', () => {
+  it('evaluates all push and pop arguments before changing the array', () => {
+    const result = run(parser, 'const a = [1]; a.push(2, a.length); console.log(a); let i = 0; a.pop(i++); console.log(i);')
+    expect(result.stdout).toBe('[1, 2, 1]\n1\n')
+  })
+
+  it('keeps null distinct from an empty array slot in the terminal', () => {
+    expect(run(parser, 'console.log([null, undefined]);').stdout).toBe('[null, undefined]\n')
+  })
+
   it('preserves null when popping an element', () => {
     const result = run(parser, 'const a = [null]; const value = a.pop(); console.log(value, a.length, a.pop());')
     expect(result.error).toBeNull()
     expect(result.stdout).toBe('null 0 undefined\n')
     expect(getVar(result.context, 'value')).toBeNull()
+  })
+
+  it('joins sparse values using the logical gaps, including leading and trailing holes', () => {
+    const result = run(parser, `const a = [, 7, , null, 9, , ]; a.length = 8; console.log('a=' + a);`)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('a=,7,,,9,,,\n')
+    const huge = run(parser, `const a = []; a[1000000] = 7; console.log('a=' + a);`)
+    expect(huge.error?.message).toBe('Array too long to convert to a string')
   })
 
   it('removes truncated elements and creates holes when length grows again', () => {

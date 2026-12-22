@@ -31,7 +31,7 @@ import 'splitpanes/dist/splitpanes.css'
 
 useHead({
   title: 'StructViz',
-  meta: [{ name: 'description', content: 'Interactive C++ data structure visualizer' }],
+  meta: [{ name: 'description', content: 'Step through C++, JavaScript and MIPS programs to explore scopes, objects, memory and registers.' }],
 })
 
 const queryParams = new URLSearchParams(window.location.search)
@@ -68,18 +68,12 @@ const showScopeLayers = computed(() => hasScopeLayers.value && scopeView.value !
 const hasMemory = computed(() => activeAdapter.value.memory !== null)
 const isActive = computed(() => !activeAdapter.value.state.halted)
 
-/** Terminal pane visibility. Hidden by default; auto-opens on first
- *  stdout/error so the editor area stays uncluttered for cpp programs
- *  that don't print. User can dismiss via the X button; subsequent
- *  output reopens it. Reset and language switch hide the terminal. */
+// The alert owns errors. Opening an output pane for the same message
+// would shrink the editor just as it reveals the failed expression.
 const terminalVisible = shallowRef(false)
-watch(
-  () => activeAdapter.value.state.stdout || activeAdapter.value.state.error?.message,
-  (val) => {
-    if (val)
-      terminalVisible.value = true
-  },
-)
+watch(() => activeAdapter.value.state.stdout, (output) => {
+  terminalVisible.value = Boolean(output)
+})
 
 const changedAddresses = computed(() => {
   const effects = activeAdapter.value.lastStep.value
@@ -193,17 +187,20 @@ const executionError = shallowRef<{ message: string, line?: number } | null>(que
 // Source inspection supplies ranges and context labels; the editor renders them.
 let lastUserLine = 0
 watch(() => [activeAdapter.value.version.value, activeAdapter.value.source?.current()] as const, ([, source]) => {
-  if (!source || activeAdapter.value.state.error)
+  if (activeAdapter.value.state.error)
     return
-  if (source.availability === 'user' && source.range) {
+  if (source?.availability === 'user' && source.range) {
     lastUserLine = source.range.startLine
     if (!activeAdapter.value.state.halted || source.highlightWhenHalted)
-      editorRef.value?.highlightCurrentRange(source.range, source.functionLine)
+      editorRef.value?.highlightCurrentRange(source.range, source.functionLine, source.accesses)
+    else
+      editorRef.value?.clearHighlight()
     editorRef.value?.hideForeignCodeZone()
     return
   }
+  editorRef.value?.clearHighlight()
   const pc = activeAdapter.value.state.pc
-  const entries = source.availability === 'foreign' && pc != null
+  const entries = source?.availability === 'foreign' && pc != null
     ? activeAdapter.value.disassembly?.window(pc, 3, 3)
     : undefined
   if (!entries?.length || pc == null) {
@@ -214,7 +211,7 @@ watch(() => [activeAdapter.value.version.value, activeAdapter.value.source?.curr
     const cls = entry.address === pc ? 'foreign-code-zone-line current' : 'foreign-code-zone-line'
     return `<div class="${cls}">${escapeHtml(entry.text)}</div>`
   }).join('')
-  const html = `<div class="foreign-code-zone-header">${escapeHtml(source.label ?? 'external code')} · pc=0x${pc.toString(16).padStart(8, '0')}</div>${lines}`
+  const html = `<div class="foreign-code-zone-header">${escapeHtml(source?.label ?? 'external code')} · pc=0x${pc.toString(16).padStart(8, '0')}</div>${lines}`
   editorRef.value?.showForeignCodeZone(lastUserLine, html)
 })
 
@@ -233,6 +230,7 @@ watch(() => activeAdapter.value.state.error, (err) => {
     return
   executionError.value = { message: err.message, line: err.at?.line }
   const range = activeAdapter.value.source?.errorRange(err.at)
+  editorRef.value?.clearHighlight()
   if (range)
     editorRef.value?.highlightError(range, err.message)
   pause()
@@ -265,6 +263,12 @@ watch([language, selectedTemplateName], () => {
 const editedWhileActive = shallowRef(false)
 watch(code, () => {
   inspection.clear()
+  clearSelection()
+  terminalVisible.value = false
+  executionError.value = null
+  editorRef.value?.clearHighlight()
+  editorRef.value?.hideForeignCodeZone()
+  lastUserLine = 0
   scopeRunId.value++
   languageSession.cancelPending()
   editedWhileActive.value = isActive.value
@@ -363,6 +367,7 @@ function initializeIfNeeded() {
   if (!isActive.value || editedWhileActive.value) {
     editedWhileActive.value = false
     scopeRunId.value++
+    inspection.clear()
     activeAdapter.value.init()
   }
 }

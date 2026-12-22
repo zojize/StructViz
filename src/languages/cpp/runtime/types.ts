@@ -28,7 +28,7 @@ export const NULL_ADDRESS = 0
 export type CppValue
   = | number
     | boolean
-    | { type: 'pointer', address: number }
+    | { type: 'pointer', address: number, pointee?: CppType }
     | { type: 'array', base: number, length: number, elementType: CppType }
     | { type: 'struct', name: string, base: number }
 
@@ -67,11 +67,19 @@ export interface AddressSpace {
 export interface EnvEntry {
   type: CppType
   address: number
+  /** Source offset of this declaration, shared by recursive invocations. */
+  declaration: number
+}
+
+export interface NamedDeclaration {
+  type: CppType
+  name: string
+  identifier: SyntaxNode
 }
 
 export interface FunctionDef {
   returnType: CppType
-  params: { name: string, type: CppType }[]
+  params: NamedDeclaration[]
   body: SyntaxNode
 }
 
@@ -80,6 +88,13 @@ export type FieldMeta = ArrowFieldMeta
 
 /** Alias of the language-neutral `StructAnnotations` — kept for existing importers. */
 export type StructMeta = StructAnnotations
+
+export interface CppAccess {
+  kind: 'read' | 'write'
+  node: SyntaxNode
+  address: number
+  length: number
+}
 
 export interface InterpreterContext {
   structs: Record<string, Record<string, CppType>>
@@ -103,6 +118,8 @@ export interface InterpreterContext {
   /** The full MemoryManager — call .findAllocation(), .readScalar(), .space.version etc. */
   memory: MemoryManager
   currentNode?: SyntaxNode
+  /** A caller can span several steps while a callee runs. */
+  trace?: { statement: CppAccess[], step: CppAccess[] }
   /** Set by breakpoint() builtin — signals play mode to pause */
   hitBreakpoint?: boolean
   /** Monotonically-increasing counter bumped by step() / init() — drives Vue reactivity in views that consume memory. */

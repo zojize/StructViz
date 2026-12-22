@@ -33,7 +33,7 @@ export interface JsInterpreter {
 
 function freshGlobalFrame(): { frame: JsFrame, scope: JsScope } {
   const scope: JsScope = new Map()
-  return { frame: { frameId: 0, name: 'global', scopes: [scope] }, scope }
+  return { frame: { frameId: 0, name: 'global', scopes: [scope], pendingAccesses: [] }, scope }
 }
 
 /**
@@ -56,11 +56,12 @@ export function createJsInterpreter(): JsInterpreter {
     events.push(event)
   }
   const context: JsContext = {
-    functions: {},
     frames: [frame],
     globals: scope,
     heap: createHeap(emit),
     currentNode: undefined,
+    statementAccesses: [],
+    stepReads: [],
     stdout: '',
     halted: true,
     stepCount: 0,
@@ -74,11 +75,12 @@ export function createJsInterpreter(): JsInterpreter {
 
   function reset(): void {
     const next = freshGlobalFrame()
-    context.functions = {}
     context.frames = [next.frame]
     context.globals = next.scope
     context.heap = createHeap(emit)
     context.currentNode = undefined
+    context.statementAccesses = []
+    context.stepReads.length = 0
     context.stdout = ''
     context.halted = true
     context.stepCount = 0
@@ -110,13 +112,10 @@ export function createJsInterpreter(): JsInterpreter {
     // closure keeps targeting it). Evaluation appends alloc/write/ref/stdout
     // during gen.next(), in occurrence order.
     context.events.length = 0
+    context.stepReads.length = 0
     const res = gen.next()
     context.stepCount++
-    // Mark-and-sweep at the COMPLETED-statement boundary: mid-statement
-    // temporaries are already unwound (the expression evaluator returned up
-    // the JS stack before this yield), so nothing live is collected. Frees
-    // are appended AFTER the statement's events and BEFORE the step boundary,
-    // mirroring jsspim's per-step ordering.
+    // Suspended expressions and frame returns are still live at this yield.
     for (const id of collectGarbage(context))
       context.emit({ kind: 'free', id, reason: 'gc-unreachable' })
     if (res.done) {

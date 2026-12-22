@@ -1,6 +1,6 @@
 import type { JsHeap, JsValue } from './types'
-import { arrayLength } from './heap'
-import { isJsUndefined, isRef } from './types'
+import { arrayIndices, arrayLength, getProp } from './heap'
+import { isJsUndefined, isRef, JsInterpreterError } from './types'
 
 // ── Truthiness ────────────────────────────────────────────────────
 export function isTruthy(v: JsValue): boolean {
@@ -65,14 +65,23 @@ export function jsToString(v: JsValue, heap: JsHeap, seen: Set<number> = new Set
         return ''
       seen.add(v.ref)
       const n = arrayLength(obj)
+      // String coercion requires one comma per gap. Limit the resulting
+      // string and generate sparse runs without materializing the holes.
+      if (n > 1_000_000)
+        throw new JsInterpreterError('Array too long to convert to a string')
       const parts: string[] = []
-      for (let i = 0; i < n; i++) {
-        const el = obj.props.get(String(i))
-        // JS Array.toString renders null/undefined holes as empty string.
-        parts.push(el === undefined || el === null || isJsUndefined(el) ? '' : jsToString(el, heap, seen))
+      let cursor = 0
+      for (const index of arrayIndices(obj)) {
+        const el = obj.props.get(String(index))!
+        if (el === null || isJsUndefined(el))
+          continue
+        parts.push(','.repeat(index - cursor), jsToString(el, heap, seen))
+        cursor = index
       }
+      if (n > 0)
+        parts.push(','.repeat(n - 1 - cursor))
       seen.delete(v.ref)
-      return parts.join(',')
+      return parts.join('')
     }
     return '[object Object]'
   }
@@ -181,8 +190,18 @@ function expandRef(id: number, heap: JsHeap): string {
   if (obj.kind === 'array') {
     const n = arrayLength(obj)
     const parts: string[] = []
-    for (let i = 0; i < n; i++)
-      parts.push(formatProp(obj.props.get(String(i)) ?? { undefined: true }))
+    let next = 0
+    function gaps(end: number) {
+      const count = end - next
+      if (count > 0)
+        parts.push(`<${count} empty ${count === 1 ? 'slot' : 'slots'}>`)
+    }
+    for (const index of arrayIndices(obj)) {
+      gaps(index)
+      parts.push(formatProp(getProp(obj, String(index))))
+      next = index + 1
+    }
+    gaps(n)
     return `[${parts.join(', ')}]`
   }
   const parts: string[] = []

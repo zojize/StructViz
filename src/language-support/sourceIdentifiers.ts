@@ -1,4 +1,5 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { SourceLocation } from './contract/adapter'
 import type { SourceRange } from './contract/source'
 
 /**
@@ -28,4 +29,21 @@ export function findEnclosingScope(node: SyntaxNode, scopeTypes: readonly string
 
 export function nodeRange(node: SyntaxNode): SourceRange {
   return { startLine: node.startPosition.row + 1, startColumn: node.startPosition.column + 1, endLine: node.endPosition.row + 1, endColumn: node.endPosition.column + 1 }
+}
+
+export function nodeLocation(node?: SyntaxNode): SourceLocation | null {
+  if (!node)
+    return null
+  return { line: node.startPosition.row + 1, column: node.startPosition.column + 1, length: node.endIndex - node.startIndex }
+}
+
+/** The brackets denote the selected slot. Nested index expressions have their own effects. */
+export function bracketRanges(node: SyntaxNode, literal: boolean): SourceRange[] {
+  const open = node.children.find(child => child.type === '[')
+  const close = node.lastChild
+  if (!open || close?.type !== ']')
+    return [nodeRange(node)]
+  const first = nodeRange(open)
+  const last = nodeRange(close)
+  return literal ? [{ ...first, endLine: last.endLine, endColumn: last.endColumn }] : [first, last]
 }

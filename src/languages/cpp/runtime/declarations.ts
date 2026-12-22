@@ -1,6 +1,6 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
-import type { CppType, CppValue, InterpreterContext } from './types'
+import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
 import { asserts, castIfNull, checksDefined, getGeneratorReturn } from './helpers'
 import { NULL_ADDRESS } from './types'
@@ -40,17 +40,17 @@ export function setEvaluate(fn: typeof _evaluate) {
   _evaluate = fn
 }
 
+interface Declaration extends NamedDeclaration {
+  params?: NamedDeclaration[]
+  value?: CppValue
+}
+
 export function* processDeclaration(
   type: SyntaxNode,
   declarator: SyntaxNode,
   context: InterpreterContext,
   mem: MemoryManager,
-): Generator<void, {
-  type: CppType
-  name: string
-  params?: { type: CppType, name: string }[]
-  value?: CppValue
-}> {
+): Generator<void, Declaration> {
   asserts(['type_identifier', 'primitive_type'].includes(type.type))
   asserts([
     'identifier',
@@ -67,28 +67,26 @@ export function* processDeclaration(
 
   return yield* helper(baseType, declarator)
 
-  function* helper(baseType: CppType, declarator: SyntaxNode): Generator<void, {
-    type: CppType
-    name: string
-    params?: { type: CppType, name: string }[]
-    value?: CppValue
-  }> {
+  function* helper(baseType: CppType, declarator: SyntaxNode): Generator<void, Declaration> {
     switch (declarator.type) {
       case 'field_identifier':
         // Struct field declarations only need type and name, no allocation
         return {
           type: baseType,
+          identifier: declarator,
           name: declarator.text,
         }
       case 'identifier':
         return {
           type: baseType,
+          identifier: declarator,
           name: declarator.text,
           value: (yield* initializeValue(baseType, context, mem))!,
         }
       case 'function_declarator':
         return {
           type: baseType,
+          identifier: declarator.childForFieldName('declarator')!,
           name: declarator.childForFieldName('declarator')!.text,
           params: declarator
             .childForFieldName('parameters')!

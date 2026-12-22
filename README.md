@@ -2,7 +2,7 @@
 
 An interactive data structure visualizer for C++, JavaScript, and MIPS. Step through code and inspect values, references, memory, and registers supported by each runtime.
 
-> **Note:** StructViz interprets a subset of C++ — not the full language, but enough to visualize common data structures and algorithms.
+C++ and JavaScript support teaching subsets. See [C++ support](src/languages/cpp/README.md) and [JavaScript support](src/languages/javascript/README.md) for details.
 
 ## Features
 
@@ -14,19 +14,37 @@ An interactive data structure visualizer for C++, JavaScript, and MIPS. Step thr
 - **Current-expression highlighting** — see which variables are being read/written at each step
 - **Annotation system** — customize arrow rendering with JSDoc-like comments on struct fields
 
-## Scope and object inspection
+## Inspect scopes and references
 
-Select **JavaScript → scope-layers** for the live rounded scope view, or
-**scope-and-objects** to explore shared objects, class instances,
-shadowed names and cycles. Hover a binding or field to trace its target; click to
-pin it through execution steps. Drag graph cards to arrange objects, use the
-background to pan, and use the zoom or Auto-layout controls to adjust the view.
-**Scope layers** displays each live call as nested rounded rectangles, using the
-same object cards. Shared global projections preserve object IDs across calls.
-Use **Active call** to focus, or switch to **Inspector** for the table and graph.
-Plain objects use key/value tables; class instances use named attribute cards.
-The JavaScript runtime supports a teaching subset, including basic constructors;
-see [JavaScript support](src/languages/javascript/README.md) for its limits.
+Choose **JavaScript → scope-layers** and step into `inspect`, then `stamp`.
+The innermost rectangle holds the shared globals. Each surrounding layer holds
+the variables introduced by a function or block.
+
+- **Active call** follows execution at normal size. Select a caller in the call
+  stack to inspect its paused state until the next step. **All calls** fits the
+  whole stack on the canvas. Select a call heading or a miniature frame to open
+  it at full size.
+- Hover or focus a binding to follow its arrow. A repeated ID such as `#1`
+  identifies one object within the run. Dashed outlines show its other references.
+  Click to pin and press Escape to clear. Inspect **Return value** before stepping
+  back to the caller.
+- Drag a handle to move a card inside its scope. With the handle focused, use
+  arrow keys or activate the move buttons. Drag the background to pan, or focus
+  the canvas and use arrow keys.
+- Switch to **Inspector** for the scope list, object cards and draggable graph.
+  The **scope-and-objects** example includes class instances, mappings and a cycle.
+
+## Read execution highlights
+
+In C++ and JavaScript the yellow background marks the paused statement.
+A dotted underline marks a read and a solid underline marks a write. An update
+such as `i++` shows both. In `a[i] = 4`, the brackets mark the written slot and
+`i` is read. In `*ptr = 4`, the pointer is read and the pointed-to value changes.
+A red wavy underline marks the failing expression when the interpreter can
+identify it. The terminal keeps any output printed before the error.
+
+In MIPS the editor follows the program counter. Register highlights describe
+inputs and value changes from the preceding instruction.
 
 ## Supported C++ Subset
 

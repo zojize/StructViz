@@ -1,4 +1,3 @@
-// src/composables/adapters/cpp.ts
 import type { useCppInterpreter } from './runtime'
 import type {
   AdapterEvent,
@@ -12,6 +11,7 @@ import type { StepEffects } from '~/language-support/contract/effects'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
 import { emptyEffects } from '~/language-support/effects'
+import { nodeLocation } from '~/language-support/sourceIdentifiers'
 import { MEMORY_SIZE } from './runtime/types'
 import { cppValuesLens } from './values'
 
@@ -59,14 +59,7 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
   const currentLocation = computed(() => {
     // eslint-disable-next-line ts/no-unused-expressions
     ctx.memoryVersion
-    const node = ctx.currentNode
-    if (!node)
-      return null
-    return {
-      line: node.startPosition.row + 1,
-      column: node.startPosition.column + 1,
-      length: node.text.length,
-    }
+    return nodeLocation(ctx.currentNode)
   })
 
   const adapterError = ref<AdapterState['error']>(null)
@@ -229,7 +222,10 @@ export function useCppAdapter(cpp: ReturnType<typeof useCppInterpreter>): Adapte
           start = -1
         }
       }
-      lastStep.value = { reads: [], writes: [], changes }
+      const operands = (kind: 'read' | 'write') => ctx.trace.step
+        .filter(access => access.kind === kind)
+        .map(({ address, length }) => ({ kind: 'byte' as const, address, length }))
+      lastStep.value = { reads: operands('read'), writes: operands('write'), changes }
     }
   }
 

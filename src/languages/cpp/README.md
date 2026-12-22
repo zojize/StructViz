@@ -2,12 +2,13 @@
 
 `index.ts` exports the language definition and creates its session. `runtime/`
 contains the teaching-subset interpreter, memory allocator, evaluator and layout
-logic. `adapter.ts` translates execution and byte differences into contract v3;
-`values.ts` translates allocations into the common value model. `source.ts` and
-`statementTargets.ts` own C++ syntax and paused-statement inspection.
+logic. `adapter.ts` publishes observed reads, stores and byte differences.
+`values.ts` translates allocations into the common value model. `source.ts`
+maps evaluated operands to source spans and the first byte of each target
+cell. The runtime saves caller operands while executing a callee.
 
-Capabilities: values, memory (switchable endianness), symbols, source ranges and
-statement targets. Struct annotations become per-value display/edge hints.
+The interpreter exposes memory with switchable endianness, typed values,
+symbols and source inspection. Struct annotations supply layout and edge hints.
 Address zero is reserved by this runtime, not by the shared UI.
 
 `templates/` owns example programs, picker categories and selection defaults.
@@ -15,5 +16,5 @@ Address zero is reserved by this runtime, not by the shared UI.
 `bun run build:tree-sitter-cpp`. `tests/` contains runtime, adapter, value and source
 tests; run `bun run test -- run src/languages/cpp/tests`.
 
-This is a C++ subset, not a native compiler. Existing supported syntax and runtime
-semantics are unchanged. `devSnapshot.ts` owns the browser regression snapshot.
+The interpreter implements a teaching subset of C++.
+`devSnapshot.ts` supplies browser regression snapshots.

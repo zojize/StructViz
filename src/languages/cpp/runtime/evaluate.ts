@@ -1,9 +1,10 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
-import type { CppType, CppValue, InterpreterContext } from './types'
+import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { markRaw } from 'vue'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
 import { asserts, castIfNull, checksDefined, getGeneratorReturn, isTruthy } from './helpers'
+import { sizeOf } from './layout'
 import { NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
 const MAX_CALL_DEPTH = 128
@@ -76,6 +77,33 @@ class Continue extends Error {
 
 // ── helpers ───────────────────────────────────────────────────────
 
+function recordAccess(context: InterpreterContext, kind: 'read' | 'write', operand: SyntaxNode, address: number, type: CppType) {
+  const trace = context.trace
+  if (!trace)
+    return
+  const node = operand.childForFieldName('field') ?? operand
+  const length = sizeOf(type, name => context.structLayouts[name])
+  const access = { kind, node, address, length }
+  trace.statement.push(access)
+  trace.step.push(access)
+}
+
+function readOperand(context: InterpreterContext, node: SyntaxNode, addr: number, type: CppType): CppValue {
+  const value = readValue(context.memory, addr, type)
+  recordAccess(context, 'read', node, addr, type)
+  return value
+}
+
+/** End a block's lifetime on normal exits, break, continue and return. */
+function leaveScope(context: InterpreterContext) {
+  const scope = context.envStack.pop()!
+  for (const { address } of Object.values(scope)) {
+    const alloc = context.memory.findAllocation(address)
+    if (alloc?.region === 'stack')
+      alloc.dead = true
+  }
+}
+
 /** Read a scalar or pointer value from memory at the given address+type. */
 function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   if (typeof type === 'string') {
@@ -83,7 +111,7 @@ function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   }
   if (type.type === 'pointer') {
     const raw = mem.readScalar(addr, type) as number
-    return { type: 'pointer', address: raw }
+    return { type: 'pointer', address: raw, pointee: type.to }
   }
   if (type.type === 'array') {
     // `type.size` is the declared length of this array dimension and `type.of` is
@@ -146,11 +174,11 @@ function writeValue(mem: MemoryManager, addr: number, type: CppType, value: CppV
 
 // ── lvalue ────────────────────────────────────────────────────────
 
-function lvalue(
+function* lvalue(
   node: SyntaxNode,
   context: InterpreterContext,
   mem: MemoryManager,
-): [type: CppType, address: number] {
+): Generator<void, [type: CppType, address: number]> {
   switch (node.type) {
     case 'identifier': {
       context.currentNode = markRaw(node)
@@ -173,15 +201,16 @@ function lvalue(
       const field = node.childForFieldName('field')!.text
       const operator = node.childForFieldName('operator')!
       if (operator.text === '.') {
-        const [type, addr] = lvalue(argument, context, mem)
+        const [type, addr] = yield* lvalue(argument, context, mem)
         asserts(typeof type === 'object' && type.type === 'struct')
         const { address: fieldAddr, type: fieldType } = mem.fieldAddress(addr, field)
         return [fieldType, fieldAddr]
       }
       else if (operator.text === '->') {
-        const [type, addr] = lvalue(argument, context, mem)
+        const [type, addr] = yield* lvalue(argument, context, mem)
         asserts(typeof type === 'object' && type.type === 'pointer')
         const ptrAddress = mem.readScalar(addr, type) as number
+        recordAccess(context, 'read', argument, addr, type)
         if (ptrAddress === NULL_ADDRESS)
           throw new NullPointerError(node)
         const targetAlloc = mem.findAllocation(ptrAddress)
@@ -196,9 +225,8 @@ function lvalue(
       const array = node.childForFieldName('argument')!
       const index = node.childForFieldName('indices')!
       asserts(index.namedChildCount === 1, 'Unsupported: multiple indices')
-      const [type, addr] = lvalue(array, context, mem)
-      // BUG FIX: use getGeneratorReturn to properly exhaust the generator
-      const indexValue = getGeneratorReturn(evaluate(index.namedChildren[0], context, mem))
+      const [type, addr] = yield* lvalue(array, context, mem)
+      const indexValue = yield* evaluate(index.namedChildren[0], context, mem)
       asserts(typeof indexValue === 'number')
       if (typeof type === 'object' && type.type === 'array') {
         // Use elementAddressTyped so multi-dimensional arrays (where inner rows share
@@ -210,6 +238,7 @@ function lvalue(
         // Pointer subscript: ptr[n] == *(ptr + n).  Read the pointer value, then
         // offset by index * stride (same logic as binary pointer arithmetic).
         const ptrValue = mem.readScalar(addr, type) as number
+        recordAccess(context, 'read', array, addr, type)
         const stride = pointerStride(mem, ptrValue)
         return [type.to, ptrValue + indexValue * stride]
       }
@@ -217,11 +246,12 @@ function lvalue(
     }
     case 'pointer_expression': {
       const pointer = node.childForFieldName('argument')!
-      const [type, addr] = lvalue(pointer, context, mem)
+      const [type, addr] = yield* lvalue(pointer, context, mem)
       const operator = node.childForFieldName('operator')!
       asserts(operator.text === '*')
       asserts(typeof type === 'object' && type.type === 'pointer')
       const ptrAddress = mem.readScalar(addr, type) as number
+      recordAccess(context, 'read', pointer, addr, type)
       if (ptrAddress === NULL_ADDRESS)
         throw new NullPointerError(node)
       return [type.to, ptrAddress]
@@ -240,11 +270,11 @@ function* processAssignment(
   context: InterpreterContext,
   mem: MemoryManager,
 ): Generator<void, CppValue> {
-  const [type, addr] = lvalue(lhs, context, mem)
+  const [type, addr] = yield* lvalue(lhs, context, mem)
   if (op !== '=') {
     op = op.slice(0, -1)
     // Read current value for compound assignment
-    const currentValue = readValue(mem, addr, type)
+    const currentValue = readOperand(context, lhs, addr, type)
     // Pointer compound assignment (ptr += n, ptr -= n) — stride-scaled
     if (typeof currentValue === 'object' && currentValue.type === 'pointer' && typeof value === 'number') {
       const stride = pointerStride(mem, currentValue.address)
@@ -262,6 +292,7 @@ function* processAssignment(
   }
   const newValue = castIfNull(type, value)
   writeValue(mem, addr, type, newValue)
+  recordAccess(context, 'write', lhs, addr, type)
   return newValue
 }
 
@@ -290,8 +321,8 @@ export function* evaluate(
       return n
     }
     case 'identifier': {
-      const [type, addr] = lvalue(node, context, mem)
-      return readValue(mem, addr, type)
+      const [type, addr] = yield* lvalue(node, context, mem)
+      return readOperand(context, node, addr, type)
     }
     case 'parenthesized_expression': {
       return yield* evaluate(node.namedChildren[0], context, mem)
@@ -299,20 +330,22 @@ export function* evaluate(
     case 'compound_statement': {
       context.envStack.push({})
       let returnValue: CppValue | null = undefined!
-      for (const child of node.namedChildren) {
-        const ret = yield* evaluate(child, context, mem)
-        if (ret !== undefined) {
-          returnValue = ret
-          break
+      try {
+        for (const child of node.namedChildren) {
+          const ret = yield* evaluate(child, context, mem)
+          if (ret !== undefined) {
+            returnValue = ret
+            break
+          }
         }
       }
-
-      const poppedEnv = context.envStack.pop()!
-      for (const { address } of Object.values(poppedEnv)) {
-        const alloc = mem.findAllocation(address)
-        if (alloc)
-          alloc.dead = true
+      catch (e) {
+        // Runtime errors keep the faulting scope available for inspection.
+        if (e instanceof Break || e instanceof Continue)
+          leaveScope(context)
+        throw e
       }
+      leaveScope(context)
 
       const isFunctionBody = node.parent!.type === 'function_definition'
       if (isFunctionBody) {
@@ -419,21 +452,24 @@ export function* evaluate(
       return unaryOps[op](operand)
     }
     case 'update_expression': {
-      const [type, addr] = lvalue(node.childForFieldName('argument')!, context, mem)
+      const operand = node.childForFieldName('argument')!
+      const [type, addr] = yield* lvalue(operand, context, mem)
       const isPostfix = node.firstChild!.isNamed
       const op = node.childForFieldName('operator')!.text
       asserts(op === '++' || op === '--')
-      const old = readValue(mem, addr, type)
+      const old = readOperand(context, operand, addr, type)
       // Pointer increment/decrement (stride-scaled)
       if (typeof old === 'object' && old.type === 'pointer') {
         const stride = pointerStride(mem, old.address)
         const delta = (op === '++' ? 1 : -1) * stride
         const newVal: CppValue = { type: 'pointer', address: old.address + delta }
         writeValue(mem, addr, type, newVal)
+        recordAccess(context, 'write', operand, addr, type)
         return isPostfix ? old : newVal
       }
       const newVal = binaryOps[op[0]](old, 1)
       writeValue(mem, addr, type, newVal)
+      recordAccess(context, 'write', operand, addr, type)
       return isPostfix ? old : newVal
     }
     case 'assignment_expression': {
@@ -447,8 +483,8 @@ export function* evaluate(
       )
     }
     case 'subscript_expression': {
-      const [type, addr] = lvalue(node, context, mem)
-      return readValue(mem, addr, type)
+      const [type, addr] = yield* lvalue(node, context, mem)
+      return readOperand(context, node, addr, type)
     }
     case 'pointer_expression': {
       const argument = node.childForFieldName('argument')!
@@ -461,25 +497,14 @@ export function* evaluate(
         const targetAlloc = mem.findAllocation(pointer.address)
         if (targetAlloc?.dead)
           throw new UseAfterFreeError(pointer.address, node)
-        // Determine the pointee type: try lvalue first (works for identifiers and
-        // subscript/field expressions), fall back to describeByte for computed
-        // pointers like (p + 1) that aren't lvalues.
-        let pointeeType: CppType
-        try {
-          const [ptrType] = lvalue(argument, context, mem)
-          asserts(typeof ptrType === 'object' && ptrType.type === 'pointer')
-          pointeeType = ptrType.to
-        }
-        catch {
-          const desc = mem.describeByte(pointer.address)
-          asserts(desc, `Cannot dereference pointer at ${pointer.address}: no allocation`)
-          pointeeType = desc.leafType
-        }
-        return readValue(mem, pointer.address, pointeeType)
+        // Re-evaluating the operand to discover its type could repeat i++.
+        const pointeeType = pointer.pointee ?? mem.describeByte(pointer.address)?.leafType
+        asserts(pointeeType, `Cannot dereference pointer at ${pointer.address}: no allocation`)
+        return readOperand(context, node, pointer.address, pointeeType)
       }
       else if (operator.text === '&') {
-        const [, addr] = lvalue(argument, context, mem)
-        return { type: 'pointer', address: addr }
+        const [pointee, addr] = yield* lvalue(argument, context, mem)
+        return { type: 'pointer', address: addr, pointee }
       }
       throw new UnsupportedError(operator.text, node)
     }
@@ -489,7 +514,7 @@ export function* evaluate(
       // Filter by id since Tree-sitter creates new wrapper objects per access
       const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
       for (const declarator of declarators) {
-        const { type, name, value } = yield* processDeclaration(
+        const { type, name, value, identifier } = yield* processDeclaration(
           typeNode,
           declarator,
           context,
@@ -505,7 +530,8 @@ export function* evaluate(
         else {
           addr = mem.alloc(type, 'stack', value ?? undefined)
         }
-        context.envStack.at(-1)![name] = { type, address: addr }
+        context.envStack.at(-1)![name] = { type, address: addr, declaration: identifier.startIndex }
+        recordAccess(context, 'write', identifier, addr, type)
         // Capture a `@viz-layout` comment sitting directly above this
         // function-body declaration (the demo template's shape).
         recordVarLayout(node, name, context)
@@ -531,40 +557,40 @@ export function* evaluate(
       const { params, body } = context.functions[func.text]
       const argumentsNode = node.childForFieldName('arguments')!.namedChildren
       asserts(argumentsNode.length === params.length)
-      const args: [string, { type: CppType, value: CppValue }][] = []
+      const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {
-        const { name, type } = params[i]
-        args.push([name, {
-          type,
-          value: castIfNull(type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))),
-        }])
+        args.push(castIfNull(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
       }
 
-      const newEnv: Record<string, { type: CppType, address: number }> = {}
-      for (const [name, arg] of args) {
-        let addr: number
-        if (typeof arg.value === 'object' && (arg.value.type === 'struct' || arg.value.type === 'array')) {
-          addr = arg.value.base
-        }
-        else {
-          addr = mem.alloc(arg.type, 'stack', arg.value)
-        }
-        newEnv[name] = { type: arg.type, address: addr }
+      const newEnv: Record<string, EnvEntry> = {}
+      for (const [i, value] of args.entries()) {
+        const { name, type, identifier } = params[i]
+        const address = typeof value === 'object' && (value.type === 'struct' || value.type === 'array')
+          ? value.base
+          : mem.alloc(type, 'stack', value)
+        newEnv[name] = { type, address, declaration: identifier.startIndex }
       }
 
       context.callStack.push({ env: context.envStack })
       context.envStack = [newEnv]
 
-      return yield* evaluate(body, context, mem)
+      const trace = context.trace
+      const caller = trace?.statement
+      if (trace)
+        trace.statement = []
+      const result = yield* evaluate(body, context, mem)
+      if (trace && caller)
+        trace.statement = caller
+      return result
     }
     case 'field_expression': {
       const argument = node.childForFieldName('argument')!
       const field = node.childForFieldName('field')!.text
       const operator = node.childForFieldName('operator')!
       if (operator.text === '.') {
-        const [type, addr] = lvalue(node, context, mem)
-        return readValue(mem, addr, type)
+        const [type, addr] = yield* lvalue(node, context, mem)
+        return readOperand(context, node, addr, type)
       }
       else if (operator.text === '->') {
         const argumentValue = checksDefined(yield* evaluate(argument, context, mem))
@@ -575,7 +601,7 @@ export function* evaluate(
         if (targetAlloc?.dead)
           throw new UseAfterFreeError(argumentValue.address, node)
         const { address: fieldAddr, type: fieldType } = mem.fieldAddress(argumentValue.address, field)
-        return readValue(mem, fieldAddr, fieldType)
+        return readOperand(context, node, fieldAddr, fieldType)
       }
       throw new UnsupportedError(node.text, node)
     }
@@ -618,9 +644,10 @@ export function* evaluate(
     }
     case 'delete_expression': {
       asserts(node.childCount !== 4, 'Unsupported: delete expression with array')
-      const [type, addr] = lvalue(node.lastNamedChild!, context, mem)
+      const [type, addr] = yield* lvalue(node.lastNamedChild!, context, mem)
       asserts(typeof type === 'object' && type.type === 'pointer')
       const ptrAddress = mem.readScalar(addr, type) as number
+      recordAccess(context, 'read', node.lastNamedChild!, addr, type)
       if (ptrAddress === NULL_ADDRESS)
         throw new NullPointerError(node)
       mem.free(ptrAddress)
@@ -687,82 +714,68 @@ export function* evaluate(
     }
     case 'do_statement': {
       const body = node.childForFieldName('body')!
-      const conditionNode = node.childForFieldName('condition')!
-      let returnValue: CppValue | null | undefined = undefined!
-      let condition!: boolean
-      do {
+      const condition = node.childForFieldName('condition')!
+      while (true) {
         try {
-          returnValue = yield* evaluate(body, context, mem)
+          const result = yield* evaluate(body, context, mem)
+          if (result !== undefined)
+            return result
         }
         catch (e) {
           if (e instanceof Break)
             break
-          if (e instanceof Continue) {
-            condition = isTruthy(checksDefined(yield* evaluate(conditionNode, context, mem)))
-            continue
-          }
-          throw e
+          if (!(e instanceof Continue))
+            throw e
         }
-        if (returnValue !== undefined)
-          return returnValue
-        condition = isTruthy(checksDefined(yield* evaluate(conditionNode, context, mem)))
-      } while (condition)
+        const repeat = isTruthy(checksDefined(yield* evaluate(condition, context, mem)))
+        setCurrentNode(condition)
+        yield
+        if (!repeat)
+          break
+      }
       return
     }
     case 'for_statement': {
       const init = node.childForFieldName('initializer')
-      const conditionNode = node.childForFieldName('condition')
-      const updateNode = node.childForFieldName('update')
+      const condition = node.childForFieldName('condition')
+      const update = node.childForFieldName('update')
       const body = node.childForFieldName('body')!
       if (init) {
         context.envStack.push({})
         yield* evaluate(init, context, mem)
+        if (init.type !== 'declaration') {
+          setCurrentNode(init)
+          yield
+        }
       }
-      let condition = conditionNode
-        ? isTruthy(checksDefined(yield* evaluate(conditionNode, context, mem)))
-        : true
-      let returnValue: CppValue | null | undefined = undefined!
-      while (condition) {
+      let result: CppValue | null | undefined
+      while (true) {
+        const repeat = !condition || isTruthy(checksDefined(yield* evaluate(condition, context, mem)))
+        // An omitted test still provides a pause point in an empty loop.
+        setCurrentNode(condition ?? node.firstChild!)
+        yield
+        if (!repeat)
+          break
         try {
-          returnValue = yield* evaluate(body, context, mem)
+          result = yield* evaluate(body, context, mem)
+          if (result !== undefined)
+            break
         }
         catch (e) {
           if (e instanceof Break)
             break
-          if (e instanceof Continue) {
-            if (updateNode) {
-              yield* evaluate(updateNode, context, mem)
-              setCurrentNode(updateNode)
-              yield
-            }
-            if (conditionNode) {
-              condition = isTruthy(checksDefined(yield* evaluate(conditionNode, context, mem)))
-              setCurrentNode(conditionNode)
-              yield
-            }
-            continue
-          }
-          throw e
+          if (!(e instanceof Continue))
+            throw e
         }
-        if (returnValue !== undefined) {
-          if (init)
-            context.envStack.pop()
-          return returnValue
-        }
-        if (updateNode) {
-          yield* evaluate(updateNode, context, mem)
-          setCurrentNode(updateNode)
-          yield
-        }
-        if (conditionNode) {
-          condition = isTruthy(checksDefined(yield* evaluate(conditionNode, context, mem)))
-          setCurrentNode(conditionNode)
+        if (update) {
+          yield* evaluate(update, context, mem)
+          setCurrentNode(update)
           yield
         }
       }
       if (init)
-        context.envStack.pop()
-      return
+        leaveScope(context)
+      return result
     }
     case 'comment':
       return

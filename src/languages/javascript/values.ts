@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { JsBinding, JsHeapObject, JsInterpreter, JsValue } from './runtime'
 import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValueScope, ValueScopeStack, ValuesLens } from '~/language-support/contract/values'
-import { arrayLength, getProp } from './runtime/heap'
+import { arrayIndex, arrayIndices, arrayLength, getProp } from './runtime/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
 
 /**
@@ -40,9 +40,8 @@ import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
  *  - boolean        → 'bool',       display 'true'/'false'
  *
  * Heap object root: kind 'struct' (object) / 'array' (array); label 'Object' /
- *  'Array[n]'; arity = prop count (object) / length (array); children = property
- *  leaves in insertion order (object) / elements ascending (array). Display is
- *  '' (aggregates have no scalar text).
+ *  'Array[n]'. Arity counts stored entries. A sparse array's label reports
+ *  its logical length without allocating children for the gaps.
  *
  * Totality: nothing throws. `at(number)` → null (JS has no addresses); a stale
  *  `#id` (object was GC-collected → removed from the heap) → null; a malformed
@@ -265,7 +264,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
       display: '', // aggregates have no scalar text
       path: [],
       get root() { return node },
-      arity: count,
+      arity: isArray ? obj.props.size - 1 : count,
       children() {
         if (cachedChildren)
           return cachedChildren
@@ -292,11 +291,11 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
   function buildHeapChildren(obj: JsHeapObject, root: ValueNode): readonly ValueNode[] {
     const out: ValueNode[] = []
     if (obj.kind === 'array') {
-      const n = arrayLength(obj)
-      for (let i = 0; i < n; i++) {
-        // Path element is the numeric index (mirrors the interpreter's write/ref
-        // event path convention: array index → path:[<number>]).
+      for (const i of arrayIndices(obj))
         out.push(buildLeaf(elemLoc(obj.id, i), `[${i}]`, getProp(obj, String(i)), [i], root))
+      for (const [key, v] of obj.props) {
+        if (key !== 'length' && arrayIndex(key) === null)
+          out.push(buildLeaf(propLoc(obj.id, key), key, v, [key], root))
       }
       return out
     }
@@ -332,7 +331,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
 
     function considerFrameBindings(frameIdx: number, kind: ValueScope['kind']): void {
       const frame = ctx.frames[frameIdx]
-      const groups = new Map<string, { key: string, label: string, kind: ValueScope['kind'], bindings: ValueNode[] }>()
+      const groups = new Map<string, { key: string, label: string, kind: ValueScope['kind'], bindings: ValueNode[], returnValue?: ValueNode }>()
       for (let s = frame.scopes.length - 1; s >= 0; s--) {
         const scope = frame.scopes[s]
         const key = scope.blockId === undefined ? `f${frame.frameId}` : `f${frame.frameId}:s${scope.blockId}`
@@ -342,6 +341,12 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
           group = { key, label: scope.blockId === undefined ? label : `${label} · block L${(scope.source?.startPosition.row ?? 0) + 1}`, kind, bindings: [] }
           groups.set(key, group)
           scopeGroups.push(group)
+        }
+        if (s === frame.scopes.length - 1 && frame.returnValue !== undefined) {
+          const loc = bindingLoc(frame.frameId, '<return>')
+          group.returnValue = buildLeaf(loc, 'Return value', frame.returnValue, [], null, kind)
+          roots.push(group.returnValue)
+          rootByKey.set(loc.key, group.returnValue)
         }
         for (const [name, binding] of scope) {
           const node = considerBinding(name, binding, frame.frameId, kind)
@@ -371,6 +376,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
     const scopeFrames = frames.map((frame, index) => ({
       key: `f${frame.frameId}`,
       label: index === 0 ? 'Module' : `${frame.name}() · call ${frame.frameId}`,
+      compactLabel: index === 0 ? 'Module' : `Call ${frame.frameId}`,
       scopes: frameGroups.get(frame.frameId)!.filter(scope => scope !== global),
     }))
     const activeFrame = ctx.halted ? null : scopeFrames[currentIdx]
@@ -413,11 +419,9 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
     const heapRoot = heapRootById.get(Number(m[1]))
     if (!heapRoot)
       return null
-    for (const child of heapRoot.children()) {
-      if (child.loc.key === key)
-        return child
-    }
-    return null
+    for (const child of heapRoot.children())
+      atCache.set(child.loc.key, child)
+    return atCache.get(key) ?? null
   }
 
   function getPointers(): PointerEdge[] {

@@ -12,6 +12,8 @@ const props = defineProps<{
    *  so the views can cross-highlight the field by its key. */
   fieldLoc: Loc
   fromFieldY?: number
+  /** Optional vertical gap between the source and a lower target. */
+  laneX?: number
   isSelf?: boolean
   highlighted?: boolean
   isCycle?: boolean
@@ -95,6 +97,16 @@ const pathData = computed(() => {
 
   // ---- Dynamic: nearest border ----
   if (d === 'dynamic') {
+    if (props.laneX !== undefined) {
+      const x = props.laneX
+      const inside = (left: number, width: number) => Math.max(left + 16, Math.min(x, left + width - 16))
+      const startX = inside(props.fromPos.x, props.fromSize.w)
+      const startY = props.fromPos.y + props.fromSize.h
+      const endX = inside(props.toPos.x, props.toSize.w)
+      const endY = props.toPos.y
+      const path = `M ${startX} ${startY} v 9 H ${x} V ${endY - 12} H ${endX} V ${endY}`
+      return { startX, startY, endX, endY, path }
+    }
     const fromRect = { ...props.fromPos, w: props.fromSize.w, h: props.fromSize.h }
     const toRect = { ...props.toPos, w: props.toSize.w, h: props.toSize.h }
     const toCenter = { x: props.toPos.x + props.toSize.w / 2, y: props.toPos.y + props.toSize.h / 2 }
@@ -205,6 +217,10 @@ const arrowHeadPoints = computed(() => {
   if (props.isSelf) {
     nx = -1
     ny = 0
+  }
+  else if (props.laneX !== undefined) {
+    nx = 0
+    ny = 1
   }
   else if (useLineAngle) {
     const dx = endX - startX

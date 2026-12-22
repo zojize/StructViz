@@ -2,17 +2,23 @@
 import type { ValueNode } from '~/language-support/contract/values'
 import { computed } from 'vue'
 import { useObjectInspection } from '~/composables/useObjectInspection'
-import { useActiveAdapter } from '~/language-support/injection'
-import { effectMatches } from '~/visualization/effects'
+import { useStatementHighlights } from '~/composables/useStatementHighlights'
+import { valueText } from './valueText'
 
-const props = defineProps<{ node: ValueNode, graph?: boolean, suppressClick?: boolean }>()
-const adapter = useActiveAdapter()
+const props = defineProps<{ node: ValueNode, graph?: boolean, suppressClick?: boolean, limit?: number }>()
+const { accessAttributes } = useStatementHighlights()
 const inspection = useObjectInspection()
-const fields = computed(() => props.node.children().filter(node => node.kind !== 'padding'))
+const fields = computed(() => {
+  const result: ValueNode[] = []
+  for (const field of props.node.children()) {
+    if (field.kind !== 'padding')
+      result.push(field)
+    if (result.length === props.limit)
+      break
+  }
+  return result
+})
 const mapping = computed(() => props.node.displayHint?.container === 'mapping')
-function changed(node: ValueNode) {
-  return effectMatches(adapter.value.lastStep.value.writes, node.loc, adapter.value.values)
-}
 </script>
 
 <template>
@@ -25,12 +31,14 @@ function changed(node: ValueNode) {
     </div>
     <button
       v-for="field in fields" :key="field.loc.key" type="button" class="store-field" :data-field-addr="field.loc.key" :data-store-source="graph ? undefined : field.loc.key"
-      :class="{ 'store-inspected': inspection?.activeLoc.value?.key === field.loc.key, 'store-written': changed(field) }"
+      :class="{ 'store-inspected': inspection?.activeLoc.value?.key === field.loc.key }"
+      :data-shared-reference="inspection?.sharesTarget(field) || undefined"
+      v-bind="accessAttributes(field)" :aria-pressed="inspection?.pinned.value?.key === field.loc.key"
       :aria-label="`${node.loc.key}.${field.label}: ${field.display}`"
       @pointerenter="inspection?.inspect(field.loc)" @pointerleave="inspection?.inspect(null)" @focus="inspection?.inspect(field.loc)" @blur="inspection?.inspect(null)" @click.stop="!suppressClick && inspection?.pin(field.loc)"
     >
       <span class="store-field-name">{{ mapping ? JSON.stringify(field.label) : field.label }}{{ graph && !mapping ? ':' : '' }}</span>
-      <span :class="field.pointer ? (field.pointer.isNull ? 'text-red-400' : 'text-green-600 dark:text-green-400') : field.kind === 'string' ? 'text-teal-600 dark:text-teal-300' : field.kind === 'undefined' ? 'text-gray-400 italic' : 'text-orange-600 font-semibold dark:text-orange-300'">{{ field.display }}</span>
+      <span :class="valueText(field)">{{ field.display }}</span>
     </button>
     <div v-if="graph && !mapping && node.kind === 'struct'" class="text-accent-cyan font-semibold">
       }
@@ -46,12 +54,16 @@ function changed(node: ValueNode) {
   display: flex;
   justify-content: space-between;
   padding: 3px 0;
-  font: 8px sans-serif;
+  font: 0.625rem sans-serif;
   text-transform: uppercase;
-  color: #9ca3af;
+  color: #475569;
+}
+.dark .store-field-head {
+  color: #cbd5e1;
 }
 .store-field {
   width: 100%;
+  min-height: 24px;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -60,7 +72,8 @@ function changed(node: ValueNode) {
   border-bottom: 1px solid #9ca3af30;
   background: transparent;
   text-align: left;
-  padding: 4px 0;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
   cursor: pointer;
   font: inherit;
 }
@@ -68,14 +81,14 @@ function changed(node: ValueNode) {
   border-bottom: 0;
 }
 .store-field-name {
-  color: #6b7280;
+  color: #475569;
   overflow-wrap: anywhere;
 }
 .dark .store-field-name {
-  color: #9ca3af;
+  color: #cbd5e1;
 }
 .mapping .store-field-name {
-  color: #0d9488;
+  color: #115e59;
 }
 .dark .mapping .store-field-name {
   color: #5eead4;
@@ -88,8 +101,10 @@ function changed(node: ValueNode) {
   border-top: 1px solid #9ca3af25;
   padding-left: 3px;
 }
-.store-written {
-  background: #eab30820;
+@media (pointer: coarse) {
+  .store-field {
+    min-height: 44px;
+  }
 }
 .store-inspected {
   background: #a78bfa25;

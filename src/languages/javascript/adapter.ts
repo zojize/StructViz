@@ -1,6 +1,7 @@
 import type { MaybeRefOrGetter, Ref } from 'vue'
 import type { Tree } from 'web-tree-sitter'
 import type {
+  AdapterError,
   AdapterEvent,
   AdapterHandle,
   AdapterState,
@@ -17,28 +18,15 @@ import type { StepEffects } from '~/language-support/contract/effects'
 import { computed, ref, shallowRef, toValue, watch } from 'vue'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
 import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
+import { nodeLocation } from '~/language-support/sourceIdentifiers'
 import { createJsInterpreter } from './runtime'
 import { JsInterpreterError, JsUnsupportedError } from './runtime/types'
-import { createJsSource } from './source'
+import { createJsSource, valueTarget } from './source'
 import { jsValuesLens } from './values'
 
 /**
- * useJsAdapter — exposes the AdapterHandle contract over a JS teaching-subset
- * interpreter (src/composables/jsInterp). The object-graph producer: it
- * implements `values` ONLY (design §3.1) — memory/registers/disassembly/symbols
- * are all null, because a JS heap has identities, not addresses/registers/text.
- *
- * Mirrors cpp.ts's shape, with two structural differences from cpp:
- *  - The interpreter is a plain (non-reactive) module, so this composable owns
- *    the reactive `version` counter (bumped post-init/step/reset) that the
- *    values lens self-taps — exactly as jsspim wraps its wasm module.
- *  - Per-step neutral events are recorded BY the interpreter into
- *    `context.events` (Task 5's B4 log) and DRAINED here into the AdapterEvent
- *    ring, rather than constructed at the adapter (jsspim builds its own).
- *
- * Ordering invariant (matches jsspim): a step emits its batch events
- * (alloc/write/ref/free/stdout, in interpreter emit order) BEFORE the `step`
- * boundary event, then a trailing `halt` when the program ends.
+ * Publish the interpreter's store and source locations together after each step.
+ * Batch events precede the step boundary, followed by a halt on completion.
  */
 export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | undefined>, retainTree?: (tree: Tree) => () => void): AdapterHandle {
   const interp = createJsInterpreter()
@@ -69,14 +57,7 @@ export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | 
 
   const currentLocation = computed(() => {
     void version.value
-    const node = ctx.currentNode
-    if (!node)
-      return null
-    return {
-      line: node.startPosition.row + 1,
-      column: node.startPosition.column + 1,
-      length: node.text.length,
-    }
+    return nodeLocation(ctx.currentNode)
   })
 
   const valuesLens = jsValuesLens(interp, version)
@@ -96,16 +77,15 @@ export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | 
     get error() { return adapterError.value },
   }
 
-  /** Classify an interpreter error into the adapter's error taxonomy. */
-  function classify(e: unknown, whenParsing: boolean): { kind: 'parse' | 'runtime' | 'unsupported', message: string, at: { line: number } | null } {
+  function recordError(e: unknown, whenParsing: boolean): AdapterError {
     const message = e instanceof Error ? e.message : String(e)
-    const line = e instanceof JsInterpreterError ? e.line : undefined
+    ctx.currentNode = e instanceof JsInterpreterError ? e.node : undefined
     const kind = e instanceof JsUnsupportedError
       ? 'unsupported'
       : whenParsing
         ? 'parse'
         : 'runtime'
-    return { kind, message, at: line != null ? { line } : null }
+    return { kind, message, at: nodeLocation(ctx.currentNode) }
   }
 
   /**
@@ -171,7 +151,7 @@ export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | 
       emit({ seq: nextSeq++, at: currentLocation.value, kind: 'step' } satisfies StepEvent)
     }
     catch (e) {
-      const { kind, message, at } = classify(e, true)
+      const { kind, message, at } = recordError(e, true)
       ctx.halted = true
       adapterError.value = { kind, message, at }
       emit({ seq: nextSeq++, at, kind: 'error', errorKind: kind, message } satisfies ErrorEvent)
@@ -206,14 +186,16 @@ export function useJsAdapter(code: Ref<string>, jsTree: MaybeRefOrGetter<Tree | 
       // wasting a step and briefly reading as still-active.
       drainEvents()
       ctx.halted = true
-      const { kind, message, at } = classify(e, false)
+      const { kind, message, at } = recordError(e, false)
       adapterError.value = { kind, message, at }
       version.value++
       emit({ seq: nextSeq++, at, kind: 'error', errorKind: kind, message } satisfies ErrorEvent)
       return { done: true, hitBreakpoint: false }
     }
     finally {
-      lastStep.value = effectsFromEvents(stepBatch ?? [])
+      // Reference events also describe new edges (e.g. push). Only evaluation
+      // can distinguish those edges from actual reads, including scalar ones.
+      lastStep.value = { ...effectsFromEvents(stepBatch ?? []), reads: ctx.stepReads.map(valueTarget) }
       stepBatch = null
     }
   }

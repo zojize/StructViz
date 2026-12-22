@@ -37,7 +37,7 @@ const hover = useHoverHighlight()
 const inspection = useObjectInspection()
 const pointerGraph = usePointerGraph(() => adapter.value.values)
 
-/** Top-level value roots (stack locals, dimmed caller frames, globals, heap). */
+/** Top-level value roots (stack locals, caller frames, globals, heap). */
 const roots = computed(() => adapter.value.values?.roots() ?? [])
 
 // ---- Whether anything is shown ----
@@ -260,7 +260,7 @@ onUpdated(() => nextTick(() => {
       const renderedRight = panOffset.x + bounds.maxX * z
       const renderedBottom = panOffset.y + bounds.maxY * z
       const overflows = renderedLeft < 0 || renderedTop < 0
-        || renderedRight > cw || renderedBottom > ch
+        || renderedRight > cw - 16 || renderedBottom > ch - 16
       if (!suppressAutoPanOnce && !manualPositions.size && overflows) {
         autoRelayoutInPlace()
         autoScaleToFit()
@@ -530,6 +530,7 @@ function autoLayout() {
   settlingKeys.clear()
   resetPan()
   measureAndPlace()
+  autoScaleToFit()
 }
 
 /** Step-triggered variant used from onUpdated when new structure overflows
@@ -679,7 +680,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
   <div
     ref="canvasRef"
     data-testid="ds-view"
-    class="relative h-full select-none overflow-hidden p-2"
+    class="relative h-full select-none overflow-hidden"
     :class="hasContent ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
   >
     <!-- Tool bar: zoom + auto-layout. Absolutely positioned so the pannable
@@ -739,6 +740,8 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
         v-for="node in visibleRoots"
         :key="node.loc.key"
         :data-testid="`ds-item-${node.loc.key}`"
+        :data-shared-reference="inspection?.sharesTarget(node) || undefined"
+        v-bind="inspection?.enabled.value ? statementHighlights.accessAttributes(node) : {}"
         :data-drag-key="`item-${node.loc.key}`"
         :data-place-key="`item-${node.loc.key}`"
         class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
@@ -753,7 +756,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
           !isHoverBoosted(node.loc) && isStatementRhs(node.loc) && !isStatementLhs(node.loc) ? 'bg-green-500/10!' : '',
           !hasCodeHighlight(node.loc) && isArrowSourceItem(node) ? 'bg-blue-500/15! ring-1 ring-blue-400/40' : '',
           !hasCodeHighlight(node.loc) && isNodeHighlighted(node.loc) && !isArrowSourceItem(node) ? 'bg-blue-500/10!' : '',
-          node.scope === 'caller' ? 'opacity-40' : '',
+          node.scope === 'caller' ? 'border-dotted' : '',
         ]"
         :style="getItemStyle(`item-${node.loc.key}`)"
         @click="!didDrag && (inspection?.enabled.value ? inspection.pin(node.loc) : onNavigate(node.loc))"
@@ -762,7 +765,8 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       >
         <div class="mb-0.5 flex items-baseline gap-1.5 text-[10px]">
           <span class="text-gray-600 font-semibold dark:text-gray-400">{{ node.label }}</span>
-          <span class="text-gray-400">{{ formatLoc(node.loc) }}</span>
+          <span v-if="node.loc.address !== null || node.scope === 'heap'" class="text-slate-600 dark:text-slate-300">{{ formatLoc(node.loc) }}</span>
+          <span v-else-if="inspection?.owner(node)" class="text-slate-600 dark:text-slate-300">{{ inspection.owner(node) }}</span>
         </div>
         <DSValue
           :node="node"

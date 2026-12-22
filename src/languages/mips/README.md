@@ -6,10 +6,14 @@ runtime output. `helpers.ts` holds simulator translation helpers. `source.ts`
 produces source ranges and labels for foreign code; `editor.ts` registers syntax
 highlighting. `templates/` owns assembly examples and their catalog.
 
-Capabilities: memory, registers, disassembly and source inspection. There is no
-typed values lens or symbol lookup. Last-step byte/register differences are
-reported as changes (not a complete list of stores). Paused-statement targets
-currently return empty arrays.
+The editor follows the program counter. The register panel displays explicit
+general-purpose inputs of recognized decoded instructions and register changes
+from the previous step. A register can be both read and changed. Implicit
+operands and unrecognized instructions provide no read information.
+
+Byte and register differences appear under `lastStep.changes`. A same-value
+store cannot be detected through a difference. The adapter exposes memory,
+registers, disassembly and source inspection. Paused-statement targets are empty.
 
 The upstream compiled simulator stays in the `vendor/jsspim` git submodule.
 `assets/build.ts` serves/copies its wasm.js, wasm.wasm and wasm.data under the

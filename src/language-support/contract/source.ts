@@ -14,6 +14,8 @@ export interface SourceRange {
 export interface SourceContext {
   range: SourceRange | null
   availability: 'user' | 'foreign' | 'none'
+  /** Operand ranges of the displayed statement when the producer can trace them. */
+  accesses?: { reads: readonly SourceRange[], writes: readonly SourceRange[] }
   /** Keep the final instruction highlighted after a machine halts. */
   highlightWhenHalted?: boolean
   functionLine?: number

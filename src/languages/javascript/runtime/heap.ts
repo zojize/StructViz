@@ -48,6 +48,17 @@ export function arrayIndex(key: string): number | null {
   return Number.isInteger(index) && index >= 0 && index < 0xFFFFFFFF && String(index) === key ? index : null
 }
 
+/** A sparse array can have billions of holes but only a few stored slots. */
+export function arrayIndices(arr: JsHeapObject): number[] {
+  const indices: number[] = []
+  for (const key of arr.props.keys()) {
+    const index = arrayIndex(key)
+    if (index !== null)
+      indices.push(index)
+  }
+  return indices.sort((a, b) => a - b)
+}
+
 /** Resize without creating holes; truncation must release every removed reference. */
 export function setArrayLength(arr: JsHeapObject, length: number): void {
   if (length < arrayLength(arr)) {

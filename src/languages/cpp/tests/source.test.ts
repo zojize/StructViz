@@ -13,7 +13,141 @@ beforeAll(async () => {
 })
 afterAll(() => parser.delete())
 
+function program(text: string) {
+  const tree = parser.parse(text)!
+  const cpp = useCppInterpreter(shallowRef(tree))
+  const adapter = useCppAdapter(cpp)
+  const source = createCppSource(adapter, cpp)
+  adapter.init()
+  function step() {
+    adapter.step()
+    expect(adapter.state.error).toBeNull()
+    const { reads, writes } = source.statement()
+    const addresses = (targets: typeof reads) => targets.map(target => target.kind === 'byte' ? target.address : -1)
+    return { reads: addresses(reads), writes: addresses(writes) }
+  }
+  function address(name: string) {
+    return adapter.values!.roots().find(node => node.varName === name)!.loc.address!
+  }
+  function dispose() {
+    adapter.dispose()
+    tree.delete()
+  }
+  return { adapter, cpp, source, step, address, dispose }
+}
+
 describe('c++ source lens', () => {
+  it('separates global, caller, parameter and block bindings with the same name', ({ onTestFinished }) => {
+    const p = program(`int x = 99;
+int read() { return x; }
+int f(int x) {
+  x++;
+  { int x = 2;
+    x++; }
+  return x;
+}
+int main() {
+  int x = 5;
+  return f(x);
+}`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    p.step()
+    const roots = p.adapter.values!.roots().filter(node => node.varName === 'x')
+    expect(roots).toHaveLength(4)
+    const lines = roots.map(root => p.source.occurrences(root.loc).map(range => range.startLine))
+    expect(lines).toEqual([[5, 6], [3, 4, 7], [10, 11], [1, 2]])
+  })
+
+  it('highlights the failing dereference including the operator', ({ onTestFinished }) => {
+    const code = 'int main() { int *p = nullptr; return *p; }'
+    const p = program(code)
+    onTestFinished(p.dispose)
+    p.step()
+    p.adapter.step()
+    const at = p.adapter.state.error?.at
+    const column = code.lastIndexOf('*p') + 1
+    expect(at).toEqual({ line: 1, column, length: 2 })
+    expect(p.source.errorRange(at!)).toEqual({ startLine: 1, startColumn: column, endLine: 1, endColumn: column + 2 })
+  })
+
+  it.for(['for (;;) {}', 'do { continue; } while (true);'])('can pause every iteration of %s', (loop, { onTestFinished }) => {
+    const p = program(`int main() { ${loop} }`)
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 5; i++) {
+      p.step()
+      expect(p.adapter.state.halted).toBe(false)
+      expect(p.cpp.context.currentNode?.text).toBe(loop.startsWith('for') ? 'for' : '(true)')
+      expect(p.cpp.context.envStack).toHaveLength(1)
+    }
+  })
+
+  it('evaluates side effects once when dereferencing a subscript', ({ onTestFinished }) => {
+    const p = program('int main() { int x = 3; int *a[2]; a[0] = &x; int i = 0; int y = *a[i++]; }')
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 5; i++) p.step()
+    expect(p.cpp.context.memory.readScalar(p.address('i'), 'int')).toBe(1)
+    expect(p.cpp.context.memory.readScalar(p.address('y'), 'int')).toBe(3)
+  })
+
+  it('allows a function in an index to pause before the subscript assignment', ({ onTestFinished }) => {
+    const p = program('int index(int x) { return x; } int main() { int a[2]; a[index(1)] = 7; }')
+    onTestFinished(p.dispose)
+    p.step()
+    const a = p.address('a')
+    p.step()
+    expect(p.cpp.context.currentNode?.text).toBe('return x;')
+    expect(p.step().writes).toEqual([a + 4])
+  })
+
+  it('records the evaluated index, compound assignment and same-value stores', ({ onTestFinished }) => {
+    const p = program('int main() { int a[3]; int i = 0; a[i++] += 2; i = 1; }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const i = p.address('i')
+    expect(p.step()).toEqual({ reads: [i, a], writes: [i, a] })
+    expect(p.source.current().accesses?.writes).toHaveLength(3)
+    expect(p.cpp.context.memory.readScalar(i, 'int')).toBe(1)
+    expect(p.cpp.context.memory.readScalar(a, 'int')).toBe(2)
+    expect(p.step()).toEqual({ reads: [], writes: [i] })
+    expect(p.adapter.lastStep.value.changes).toEqual([])
+    expect(p.adapter.lastStep.value.writes).toEqual([{ kind: 'byte', address: i, length: 4 }])
+  })
+
+  it('traces the pointer read separately from the target write and skips short circuits', ({ onTestFinished }) => {
+    const p = program('int main() { int n = 1; int* ptr = &n; *ptr = 4; false && n++; (*ptr); }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const n = p.address('n')
+    const ptr = p.address('ptr')
+    expect(p.step()).toEqual({ reads: [ptr], writes: [n] })
+    expect(p.step()).toEqual({ reads: [], writes: [] })
+    expect(p.step()).toEqual({ reads: [ptr, n], writes: [] })
+  })
+
+  it('keeps argument reads with their caller across nested steps', ({ onTestFinished }) => {
+    const p = program('int inc(int x) { return x + 1; } int main() { int n = 2; int out = inc(n); }')
+    onTestFinished(p.dispose)
+    p.step()
+    const n = p.address('n')
+    const first = p.step()
+    expect(first.reads).toEqual([p.address('x')])
+    expect(p.step()).toEqual({ reads: [n], writes: [p.address('out')] })
+  })
+
+  it('releases block locals on continue and break and expires the for-loop initializer', ({ onTestFinished }) => {
+    const p = program('int main() { int done = 0; for (int i = 0; i < 3; i++) { int temp = i; if (i == 0) continue; break; } done = 1; }')
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 24 && p.cpp.context.currentNode?.text !== 'done = 1;'; i++)
+      p.step()
+    expect(p.cpp.context.currentNode?.text).toBe('done = 1;')
+    expect(p.adapter.values!.roots().filter(root => root.live).map(root => root.varName)).toEqual(['done'])
+  })
+
   it('returns plain ranges and paused targets independently of completed effects', () => {
     const tree = parser.parse('int main() { int x = 1; x = x + 2; return x; }')!
     const cpp = useCppInterpreter(shallowRef(tree))

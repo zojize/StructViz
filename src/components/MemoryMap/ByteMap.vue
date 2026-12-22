@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Loc } from '~/language-support/contract/values'
-import { Pane, Splitpanes } from 'splitpanes'
+import { Pane } from 'splitpanes'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import PaneSplit from '~/components/PaneSplit.vue'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { byteLoc } from '~/language-support/contract/values'
 import { useActiveAdapter } from '~/language-support/injection'
@@ -212,7 +213,7 @@ watch(() => hover.pointerArrow.value?.target.address, (target) => {
       </select>
     </div>
 
-    <Splitpanes class="min-h-0 flex-1" @resize="onSplitStart" @resized="onSplitEnd">
+    <PaneSplit :label="visibleRegions.map(region => `${region.label} width`)" class="min-h-0 flex-1" @resize="onSplitStart" @resized="onSplitEnd">
       <Pane
         v-for="region in visibleRegions"
         :key="region.id"
@@ -246,6 +247,6 @@ watch(() => hover.pointerArrow.value?.target.address, (target) => {
       >
         <RegisterPanel @jump-to="jumpToAddress" />
       </Pane>
-    </Splitpanes>
+    </PaneSplit>
   </div>
 </template>

@@ -1,49 +1,47 @@
 # JavaScript
 
-`index.ts` exports the definition and constructs the session. `runtime/` owns the
-teaching-subset evaluator, environments, heap and tracing collector. `adapter.ts`
-translates runtime events/state; `values.ts` produces addressless values and
-reference edges. `source.ts` returns editor ranges without exporting syntax nodes.
+`index.ts` creates a session with a Tree-sitter parser and the generator-based
+interpreter in `runtime/`. `adapter.ts` exposes state, events and completed-step
+effects. `values.ts` projects the live store and `source.ts` maps syntax nodes
+to editor ranges and paused-statement targets.
 
-Capabilities: values, lexical scope groups, an explicit scope stack and source
-ranges. `scopeStack()` reports the shared global environment separately from the
-module's entered blocks and each live call's parameter/body and nested blocks.
-Frames and layers have stable opaque keys; arrays carry their nesting order, so
-shared views do not decode JavaScript location strings. Empty live blocks remain
-present, and active frame/scope keys clear on reset, completion, error or editing.
-The default **Scope layers** view draws each live call as a separate group of
-rounded rectangles, with shared global values at the center and nested scopes
-outside. It uses the existing object cards and measured layouts for arbitrary
-programs. Drag values to arrange them, hover or pin bindings/fields to trace
-references and highlight the real editor, and use All calls / Active call to fit
-the canvas. A repeated object ID is the same object in another call's projection;
-placement does not imply ownership. Aliases, cycles, returned objects and runtime
-temporaries retain their identities. Source edits/reset discard the previous store.
+## Scopes and identity
 
-The **Inspector** switch preserves the scope table, object list and object graph.
-The `scope-layers` template demonstrates module blocks, nested calls, shadowing,
-shared mutation, and an object escaping its block.
-The existing graph supports dragging, pan, zoom, cycles and shared targets; dragged
-positions persist across steps until reset or Auto-layout. Plain objects render as
-key/value mappings; class instances render as named attribute cards.
+`scopes()` lists the current, caller and module environments. `scopeStack()`
+orders the module and live calls from oldest to youngest. Each frame lists
+its lexical scopes from outermost to innermost. Module blocks stay in the module
+frame. Only the global environment is shared with callees.
 
-Objects use stable identities across aliases, mutation and rebinding. Block scopes
-and recursive calls have distinct binding identities; scope exit and collection
-remove stale inspection targets. Source occurrences resolve lexical declarations,
-so shadowed names do not highlight each other.
+Bindings have distinct locations across shadowing and recursion. References
+point to separate heap roots with stable IDs. The same object can appear in
+several calls. A pending `returnValue` is available while the returning frame
+is live, including references to freshly allocated objects. Collection, scope
+exit, edits and reset remove stale inspection targets.
 
-Objects use opaque Loc keys, `size: 0`,
-and `address: null`. There is no byte memory, register file, disassembly or numeric
-symbol lookup. Completed-step field writes and reference reads are available;
-paused-statement target inspection currently returns empty arrays.
+Objects and arrays have `address: null` and `size: 0`. Sparse arrays display
+their logical length and stored entries. Terminal output summarizes holes.
+String conversion rejects arrays longer than 1,000,000 slots to bound the
+intermediate string.
 
-`templates/` contains examples and their catalog. `assets/grammar.wasm` is rebuilt
-with `bun run build:tree-sitter-javascript`. Run language tests with
-`bun run test -- run src/languages/javascript/tests`.
+## Execution
 
-The `scope-and-objects` example demonstrates class instances, a shared mapping,
-shadowing, mutation, rebinding and a cycle. Basic named classes support `new`,
-constructors and `this` assignments. Inheritance, other methods, class fields and
-complex constructor parameters are unsupported and produce explicit errors.
-This interpreter supports a teaching subset, not the full browser/Node runtime.
-`devSnapshot.ts` owns the browser regression snapshot.
+The evaluator records binding and field accesses as they happen. Short-circuited
+expressions contribute no operands. A step includes work performed before entering
+a call. The paused statement in the callee shows its own operands. The caller
+keeps its pending accesses until its statement completes.
+
+The interpreter supports a teaching subset with named functions, lexical
+`let` and `const`, arrays, objects and basic classes. Class instances support
+`new`, constructors and `this` assignments. Closures, first-class functions,
+inheritance, class fields and general methods are outside the subset.
+If a nested function references an enclosing local, execution stops at that
+reference. A shared global with the same spelling keeps its own value.
+
+Try `scope-layers` for nested calls, mutation, shadowing and a value escaping
+its block. Use `scope-and-objects` for class instances, shared mappings and cycles.
+
+## Development
+
+- Rebuild `assets/grammar.wasm` with `bun run build:tree-sitter-javascript`.
+- Run `bun run test -- run src/languages/javascript/tests` for interpreter and adapter tests.
+- `devSnapshot.ts` supplies the store snapshots for browser regression tests.

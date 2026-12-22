@@ -1,6 +1,6 @@
 // test/adapters/jsspim-helpers.test.ts
 import { describe, expect, it } from 'vitest'
-import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterOperands } from '~/languages/mips/helpers'
+import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterReads } from '~/languages/mips/helpers'
 
 describe('filterSpimOutput', () => {
   it('passes repeated ordinary program output through every time', () => {
@@ -65,29 +65,39 @@ describe('diffRegisterWrites', () => {
   })
 })
 
-describe('parseRegisterOperands', () => {
+describe('parseRegisterReads', () => {
   it('maps numeric register names through the name table', () => {
     const line = '[0x00400024] 0x01098020  add $16, $8, $9   ; 12: add $s0, $t0, $t1'
-    expect(parseRegisterOperands(line, NAMES)).toEqual(['$s0', '$t0', '$t1'])
+    expect(parseRegisterReads(line, NAMES)).toEqual(['$t0', '$t1'])
   })
 
   it('ignores registers in the source comment after ";"', () => {
     const line = '[0x00400020] 0x24080001  addiu $8, $0, 1  ; 5: li $t0, 1'
-    expect(parseRegisterOperands(line, NAMES)).toEqual(['$t0', '$zero'])
+    expect(parseRegisterReads(line, NAMES)).toEqual(['$zero'])
   })
 
   it('handles memory-operand syntax', () => {
     const line = '[0x00400040] 0xaee80000  sw $8, 0($23)    ; 40: sw $t0, 0($s7)'
-    expect(parseRegisterOperands(line, NAMES)).toEqual(['$t0', '$s7'])
+    expect(parseRegisterReads(line, NAMES)).toEqual(['$t0', '$s7'])
+  })
+
+  it('separates source operands from destinations before removing duplicates', () => {
+    expect(parseRegisterReads('addiu $8, $8, 1', NAMES)).toEqual(['$t0'])
+    expect(parseRegisterReads('addiu $8, $9, 0', NAMES)).toEqual(['$t1'])
+    expect(parseRegisterReads('lw $t0, 0($sp)', NAMES)).toEqual(['$sp'])
+    expect(parseRegisterReads('beq $t0, $zero, 4', NAMES)).toEqual(['$t0', '$zero'])
+    expect(parseRegisterReads('jalr $ra, $t0', NAMES)).toEqual(['$t0'])
+    expect(parseRegisterReads('lui $8, 123', NAMES)).toEqual([])
+    expect(parseRegisterReads('unknown $8, $9', NAMES)).toEqual([])
   })
 
   it('returns [] for lines without register operands', () => {
-    expect(parseRegisterOperands('[0x00400050] 0x0000000c  syscall', NAMES)).toEqual([])
+    expect(parseRegisterReads('[0x00400050] 0x0000000c  syscall', NAMES)).toEqual([])
   })
 
   it('dedupes repeated operands', () => {
     const line = '[0x00400030] 0x012a4020  add $8, $8, $8 ; 9: add $t0, $t0, $t0'
-    expect(parseRegisterOperands(line, NAMES)).toEqual(['$t0'])
+    expect(parseRegisterReads(line, NAMES)).toEqual(['$t0'])
   })
 })
 

@@ -172,7 +172,7 @@ function runProgram(code: string) {
         const typeNode = node.childForFieldName('type')!
         const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
         for (const declarator of declarators) {
-          const { type, name, value } = getGeneratorReturn(processDeclaration(
+          const { type, name, value, identifier } = getGeneratorReturn(processDeclaration(
             typeNode,
             declarator,
             context,
@@ -185,7 +185,7 @@ function runProgram(code: string) {
           else {
             address = mem.alloc(type, 'global', value!)
           }
-          context.globalEnv[name] = { type, address }
+          context.globalEnv[name] = { type, address, declaration: identifier.startIndex }
         }
         break
       }

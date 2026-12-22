@@ -17,7 +17,7 @@ import type { StepEffects } from '~/language-support/contract/effects'
 import { ref, shallowRef, watch } from 'vue'
 import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
 import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
-import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterOperands } from './helpers'
+import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterReads } from './helpers'
 
 /**
  * Minimal type surface for the JsSpim Emscripten module — just the methods
@@ -717,17 +717,12 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       return { done: true, hitBreakpoint: false }
     }
     pc.value = m.getSpecialRegVals()[0]
-    // Per-step register events. Writes come from diffing the register file;
-    // reads from the disassembled operands of the instruction we just ran
-    // (registers that changed count as writes, not reads — matches how the
-    // UI tints, where write wins over read anyway).
+    // A changed register can also be an input. A destination can stay equal.
     const writes = diffRegisterWrites(prevRegs, m.getGeneralRegVals(), GENERAL_REG_NAMES)
     const disasm = prevPc !== null ? pcToDisasm.get(prevPc >>> 0) : undefined
     if (disasm) {
-      for (const name of parseRegisterOperands(disasm, GENERAL_REG_NAMES)) {
-        if (!writes.includes(name))
-          emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, to: null } satisfies RefEvent)
-      }
+      for (const name of parseRegisterReads(disasm, GENERAL_REG_NAMES))
+        emit({ seq: nextSeq++, at: null, kind: 'ref', from: { kind: 'register', name }, to: null } satisfies RefEvent)
     }
     for (const name of writes)
       emit({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } } satisfies WriteEvent)
@@ -792,6 +787,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     generation++
     loading.value = false
     lastStep.value = emptyEffects()
+    adapterError.value = null
+    pc.value = null
     halted.value = true
   })
 

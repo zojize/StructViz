@@ -129,7 +129,8 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
             v-for="r in section.rows"
             :key="r.name"
             :data-testid="`register-row-${r.name}`"
-            :data-access="r.written ? 'write' : (r.read ? 'read' : '')"
+            :data-access="r.written && r.read ? 'read write' : r.written ? 'write' : r.read ? 'read' : ''"
+            :aria-description="r.written && r.read ? 'Read and changed' : r.written ? 'Changed' : r.read ? 'Read' : undefined"
             class="border-t border-gray-200/50 text-gray-700 transition-colors dark:border-gray-800/50 dark:text-gray-300"
             :class="[
               r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
@@ -141,7 +142,7 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
             @pointerenter="onRowEnter(r)"
             @pointerleave="onRowLeave()"
           >
-            <td class="py-0.5 pr-3" :title="r.purpose">
+            <td class="py-0.5 pr-3" :class="{ 'operand-read': r.read }" :title="r.purpose">
               {{ r.name }}
             </td>
             <!-- Jumpable rows stamp their hex value as the arrow's tail
