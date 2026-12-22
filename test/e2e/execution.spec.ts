@@ -11,6 +11,107 @@ async function openProgram(page: Page, language: string, code: string) {
   return page.getByTestId('btn-step')
 }
 
+test('Step Back restores the last statement, a returned call, aliases and their highlights', async ({ page }) => {
+  const step = await openProgram(page, 'javascript', `const shared = { count: 1 };
+function add(item) {
+  item.count++;
+  return item;
+}
+const result = add(shared);
+console.log(result.count);`)
+  const back = page.getByRole('button', { name: 'Step Back', exact: true })
+  const output = page.getByTestId('terminal-panel')
+  const reads = page.locator('.monaco-editor .operand-read')
+  const writes = page.locator('.monaco-editor .operand-write')
+  await expect(back).toBeDisabled()
+  await page.getByTestId('btn-run').click()
+  await expect(output).toContainText('2')
+  await expect(page.getByTestId('btn-run')).toBeVisible()
+  await expect(reads).toHaveCount(0)
+
+  await back.press('Enter')
+  await expect(reads).toHaveText(['result', 'count'])
+  await expect(output).toContainText('2')
+  await back.click()
+  await expect(output).toHaveCount(0)
+  await expect(writes).toHaveText('result')
+  await back.click()
+  const returned = page.getByRole('button', { name: 'Return value #1', exact: true })
+  await expect(returned).toBeVisible()
+  await returned.hover()
+  await expect(page.getByTestId('scope-layer-reference')).toHaveCount(1)
+  await expect(reads).toHaveText('item')
+  await back.click()
+  await expect(returned).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '#1.count: 2' })).toHaveAttribute('data-store-access', 'read write')
+  await expect(writes).toHaveText('count')
+  await back.click()
+  await expect(page.getByRole('button', { name: '#1.count: 1' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Call stack' })).toHaveCount(0)
+  await step.click()
+  await expect(page.getByRole('button', { name: '#1.count: 2' })).toBeVisible()
+  await back.click()
+  await back.click()
+  await expect(back).toBeDisabled()
+  await expect(page.locator('[data-token-key], .monaco-editor .operand-write')).toHaveCount(0)
+  await step.click()
+  await expect(page.getByRole('button', { name: '#1.count: 1' })).toBeVisible()
+})
+
+test('stepping back from a failed operation removes its partial writes and error', async ({ page }) => {
+  const step = await openProgram(page, 'javascript', 'let n = 1; console.log(n); console.log(n++, missing);')
+  const back = page.getByTestId('btn-step-back')
+  const error = page.getByRole('alert').filter({ hasText: 'missing' })
+  const n = page.locator('[data-token-key="f0/f0:n"]')
+  for (let i = 0; i < 3; i++) await step.click()
+  await expect(error).toBeVisible()
+  await expect(n).toContainText('2')
+  await back.click()
+  await expect(n).toContainText('1')
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('.monaco-editor .execution-error')).toHaveCount(0)
+  await expect(page.locator('.monaco-editor .operand-read')).toHaveText('n')
+  await expect(page.getByTestId('terminal-panel')).toContainText('1')
+  await step.click()
+  await expect(error).toBeVisible()
+  await back.click()
+  await back.click()
+  await expect(page.getByTestId('terminal-panel')).toHaveCount(0)
+  await page.getByTestId('btn-reset').click()
+  await expect(back).toBeDisabled()
+})
+
+test('Step Back pauses a run and is available only for the current program and supported language', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '1500'))
+  const step = await openProgram(page, 'javascript', 'let n = 1; n++; n++;')
+  const back = page.getByTestId('btn-step-back')
+  const n = page.locator('[data-token-key="f0/f0:n"]')
+  await step.click()
+  await page.getByTestId('btn-run').click()
+  await expect(n).toContainText('2')
+  await back.click()
+  await expect(page.getByTestId('btn-run')).toBeVisible()
+  await expect(n).toContainText('1')
+  await page.locator('.monaco-editor .view-lines').click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText('const m = 12;')
+  await expect(back).toBeDisabled()
+  await step.click()
+  await expect(back).toBeEnabled()
+  await page.getByTestId('template-picker').click()
+  await page.getByRole('button', { name: 'scope-layers', exact: true }).click()
+  await expect(back).toBeDisabled()
+  await step.click()
+  await expect(back).toBeEnabled()
+  for (const language of ['cpp', 'mips', 'javascript']) {
+    await page.getByRole('combobox').selectOption(language)
+    if (language === 'javascript')
+      await expect(back).toBeDisabled()
+    else
+      await expect(back).toHaveCount(0)
+  }
+})
+
 for (const [language, source] of [
   ['cpp', 'int main() { int a[2]; int i = 1; a[i] = 4; int *ptr = &a[1]; *ptr = 5; }'],
   ['javascript', 'const a = [0, 0]; let i = 1; a[i] = 4; a[1]++;'],

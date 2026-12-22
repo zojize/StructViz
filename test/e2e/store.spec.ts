@@ -116,6 +116,21 @@ test('null and collection remove arrows without conflating equal-valued objects'
   await expect(page.locator('[data-testid=store-reference-overlay] > path')).toHaveCount(0)
   await expect(page.getByTestId('scope-object-view').getByRole('status')).toContainText('first = null')
   await expect(page.getByTestId('ds-item-f0:first')).toContainText('null')
+
+  const back = page.getByTestId('btn-step-back')
+  await back.click()
+  await expect(page.getByTestId('object-card-#1')).toBeVisible()
+  await expect(page.getByTestId('ds-item-#1')).toBeVisible()
+  await expect(page.getByTestId('object-card-#2')).toHaveClass(/ring-orange/)
+  await back.click()
+  await expect(page.getByTestId('object-card-#2')).toHaveCount(0)
+  await expect(page.getByTestId('ds-item-#2')).toHaveCount(0)
+  await expect(page.getByTestId('object-card-#1')).toHaveClass(/ring-orange/)
+  await expect(page.locator('[data-testid=store-reference-overlay] > path')).toBeVisible()
+  await expect(page.getByTestId('scope-object-view').getByRole('status')).toContainText('alias → #1')
+  await back.click()
+  await expect(alias).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Clear pin ×' })).toHaveCount(0)
 })
 
 test('responsive layout keeps one inspector and preserves the editor', async ({ page }) => {

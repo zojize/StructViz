@@ -57,10 +57,11 @@ export function valueTarget({ loc, path }: JsFieldTarget): EffectTarget {
   return { kind: 'value', loc, path }
 }
 
-export function createJsSource(state: AdapterState, values: ValuesLens, tree: MaybeRefOrGetter<Tree | undefined>, code: Ref<string>, context: JsContext): SourceLens {
+export function createJsSource(state: AdapterState, values: ValuesLens, tree: MaybeRefOrGetter<Tree | undefined>, code: Ref<string>, getContext: () => JsContext): SourceLens {
   let cachedTree: Tree | undefined
   let ranges = new Map<number, SourceRange[]>()
   const statement = computed(() => {
+    const context = getContext()
     const reads: EffectTarget[] = []
     const writes: EffectTarget[] = []
     const accesses = { reads: [] as SourceRange[], writes: [] as SourceRange[] }
@@ -87,6 +88,7 @@ export function createJsSource(state: AdapterState, values: ValuesLens, tree: Ma
       return range ? { availability: 'user', range, accesses } : { availability: 'none', range: null }
     },
     occurrences(loc) {
+      const context = getContext()
       const currentTree = toValue(tree)
       if (!currentTree)
         return []
@@ -118,7 +120,7 @@ export function createJsSource(state: AdapterState, values: ValuesLens, tree: Ma
       const currentTree = toValue(tree)
       if (!at || !currentTree)
         return null
-      const failed = context.currentNode
+      const failed = getContext().currentNode
       if (failed && failed.startPosition.row + 1 === at.line && failed.startPosition.column + 1 === at.column)
         return nodeRange(failed)
       const text = code.value.split('\n')[at.line - 1] ?? ''

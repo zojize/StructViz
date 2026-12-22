@@ -1,11 +1,11 @@
-import type { AdapterHandle } from '../../src/language-support/contract/adapter'
+import type { AdapterHandle, ExecutionHistory } from '../../src/language-support/contract/adapter'
 import type { LanguageDefinition } from '../../src/language-support/definition'
 import { describe, expect, it, vi } from 'vitest'
 import { effectScope, shallowRef, watch } from 'vue'
 import { createSession } from '../../src/language-support/session'
 import { useLanguageSession } from '../../src/language-support/useLanguageSession'
 
-function delayedDefinition(id: string) {
+function delayedDefinition(id: string, history?: ExecutionHistory) {
   let resolve!: () => void
   let reject!: (reason: Error) => void
   const ready = new Promise<void>((yes, no) => {
@@ -15,6 +15,7 @@ function delayedDefinition(id: string) {
   const adapter: AdapterHandle = {
     id,
     contractVersion: 3,
+    history,
     state: { halted: true, pc: null, currentLocation: null, stdout: '', error: null },
     version: shallowRef(0),
     recentEvents: shallowRef([]),
@@ -46,6 +47,75 @@ function delayedDefinition(id: string) {
 }
 
 describe('language sessions', () => {
+  it('cancels a slow seek on language switch and keeps the new session independent', async () => {
+    const seek = vi.fn((_step: number, signal?: AbortSignal) => new Promise<void>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const trace = delayedDefinition('trace', { firstStep: 0, position: 3, lastStep: 3, seek })
+    const next = delayedDefinition('next')
+    const definition = shallowRef(trace.definition)
+    const scope = effectScope()
+    const host = scope.run(() => useLanguageSession(definition, shallowRef(''), () => false))!
+    trace.resolve()
+    await host.whenReady(() => {})
+    const replay = host.stepBack()
+    expect(host.seeking.value).toBe(true)
+    expect(host.canStepBack.value).toBe(false)
+    host.stepBack()
+    expect(seek).toHaveBeenCalledOnce()
+    await host.whenReady(trace.adapter.step)
+    expect(trace.adapter.step).not.toHaveBeenCalled()
+    definition.value = next.definition
+    expect(seek.mock.calls[0][1]?.aborted).toBe(true)
+    expect(host.seeking.value).toBe(false)
+    next.resolve()
+    await host.whenReady(next.adapter.step)
+    expect(next.adapter.step).toHaveBeenCalledOnce()
+    await replay
+    expect(host.adapter.value).toBe(next.adapter)
+    scope.stop()
+  })
+
+  it('steps back within a retained window without assuming a particular runtime or store', async () => {
+    const position = shallowRef(52)
+    const seek = vi.fn((step: number) => {
+      position.value = step
+    })
+    const trace = delayedDefinition('trace', {
+      firstStep: 50,
+      lastStep: 60,
+      get position() { return position.value },
+      seek,
+    })
+    const forwardOnly = delayedDefinition('forward-only')
+    const definition = shallowRef(trace.definition)
+    const scope = effectScope()
+    const host = scope.run(() => useLanguageSession(definition, shallowRef(''), () => false))!
+    expect(host.canStepBack.value).toBe(false)
+    host.stepBack()
+    expect(seek).not.toHaveBeenCalled()
+    trace.resolve()
+    await host.whenReady(() => {})
+    expect(host.canStepBack.value).toBe(true)
+    const pending = host.whenReady(trace.adapter.step)
+    host.stepBack()
+    await pending
+    expect(trace.adapter.step).not.toHaveBeenCalled()
+    expect(position.value).toBe(51)
+    host.stepBack()
+    expect(position.value).toBe(50)
+    expect(host.canStepBack.value).toBe(false)
+    host.stepBack()
+    expect(seek).toHaveBeenCalledTimes(2)
+    definition.value = forwardOnly.definition
+    forwardOnly.resolve()
+    await host.whenReady(() => {})
+    expect(host.canStepBack.value).toBeNull()
+    host.stepBack()
+    expect(seek).toHaveBeenCalledTimes(2)
+    scope.stop()
+  })
+
   it('waits for readiness before executing a requested action', async () => {
     const producer = delayedDefinition('test')
     const scope = effectScope()

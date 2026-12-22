@@ -26,6 +26,20 @@ Return null for an absent capability. State/lens reads must track Vue changes;
 plain runtimes normally read the adapter version internally in each accessor.
 Increment the version after init, step, reset and other visible state changes.
 
+- Optional `AdapterHandle.history` enables **Step Back**. Expose reactive
+  `firstStep`, `position` and `lastStep` in units of public `step()` calls.
+  Position zero is the initialized program. Count the call that finishes or
+  fails, including any partial effects. A bounded history can advance
+  `firstStep` as old positions expire.
+- Implement `history.seek(step, signal)` by replaying deterministic execution or
+  restoring a saved state. Accept only visited integer positions in the
+  current run. Publish the destination once, including its source, effects,
+  output, error and recent events. Keep `version` increasing in both directions.
+  The next `step()` continues at the restored position. Clear history on a
+  source change, reset, fresh initialization or disposal.
+- Return a promise for a slow seek. Keep the previous state readable while it
+  runs. Check the optional `AbortSignal` before resuming work or publishing
+  results. The host cancels pending playback on reset, edit or program change.
 - `contract/values.ts`: roots, lookup, references and referrers, with display-ready
   ValueNodes. Children express containment; references are edges, never children.
 - Optional `ValuesLens.scopes()` enables the scope/object inspector. Return current,

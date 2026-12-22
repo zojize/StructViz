@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { JsBinding, JsHeapObject, JsInterpreter, JsValue } from './runtime'
+import type { JsBinding, JsContext, JsHeapObject, JsValue } from './runtime'
 import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValueScope, ValueScopeStack, ValuesLens } from '~/language-support/contract/values'
 import { arrayIndex, arrayIndices, arrayLength, getProp } from './runtime/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
@@ -52,9 +52,7 @@ import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
  *  per-version derived state (roots, at-cache, pointers, referrers index, and
  *  the node identities themselves) is rebuilt when the version bumps.
  */
-export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): ValuesLens {
-  const ctx = interp.context
-
+export function jsValuesLens(context: () => JsContext, version: Ref<number>): ValuesLens {
   // The sentinel target for a `null` slot: an addressless, node-less Loc. No
   // root ever carries key 'null', so at('null')/arrows resolve to nothing —
   // exactly the cpp NULL-target behavior.
@@ -111,8 +109,10 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
       return 'null'
     if (isJsUndefined(v))
       return 'undefined'
-    if (isRef(v))
-      return ctx.heap.get(v.ref)?.className ?? (ctx.heap.get(v.ref)?.kind === 'array' ? 'Array' : 'Object')
+    if (isRef(v)) {
+      const object = context().heap.get(v.ref)
+      return object?.className ?? (object?.kind === 'array' ? 'Array' : 'Object')
+    }
     return typeof v // 'number' | 'string' | 'boolean'
   }
 
@@ -309,6 +309,7 @@ export function jsValuesLens(interp: JsInterpreter, version: Ref<number>): Value
   function ensureRootIndex(): void {
     if (rootsArray)
       return
+    const ctx = context()
     const roots: ValueNode[] = []
     const seen = new Set<string>() // duplicate parameter/body scope keys share one group
     const frameGroups = new Map<number, ValueScope[]>()

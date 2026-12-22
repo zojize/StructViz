@@ -30,6 +30,9 @@ Choose **JavaScript → scope-layers** and step into `inspect`, then `stamp`.
 The innermost rectangle holds the shared globals. Each surrounding layer holds
 the variables introduced by a function or block.
 
+- Use **Step Back** to pause and revisit the previous JavaScript step, even
+  after the program finishes or hits an error. **Step** and **Run** continue
+  from there. Editing the code, changing programs or resetting starts a new run.
 - **Active call** follows execution at normal size. Select a caller in the call
   stack to inspect its paused state until the next step. **All calls** fits the
   whole stack on the canvas. Select a call heading or a miniature frame to open

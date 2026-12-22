@@ -9,6 +9,7 @@ import { useId, useTemplateRef, watch } from 'vue'
 
 const props = defineProps<{
   open: boolean
+  hasHistory: boolean
 }>()
 
 const emit = defineEmits<{
@@ -120,6 +121,14 @@ function onPointerUp(event: PointerEvent) {
               </span>
               to let you pause.
             </li>
+            <li v-if="hasHistory">
+              <span class="inline-flex items-center align-middle" role="img" aria-label="Step Back">
+                <span class="toolbar-group">
+                  <span class="pointer-events-none icon-btn"><div class="i-carbon-skip-back-filled" /></span>
+                </span>
+              </span>
+              pauses execution and returns to the previous step.
+            </li>
             <li>
               <span class="inline-flex items-center align-middle">
                 <span class="toolbar-group">
@@ -156,9 +165,9 @@ function onPointerUp(event: PointerEvent) {
             </li>
             <li>
               Left-border color on allocation cards marks the current statement:
-              <b class="text-blue-500">blue</b> = write target,
-              <b class="text-green-500">green</b> = read source,
-              <b class="text-yellow-500">yellow</b> = changed this step.
+              <b class="text-blue-700 dark:text-blue-400">blue</b> = write target,
+              <b class="text-green-700 dark:text-green-400">green</b> = read source,
+              <b class="text-yellow-700 dark:text-yellow-400">yellow</b> = changed this step.
             </li>
             <li>
               <span class="inline-block border border-gray-500/25 rounded px-2 py-0.5 text-[0.7rem] tracking-wider font-mono">arrows</span>

@@ -94,6 +94,24 @@ export interface StepResult {
   hitBreakpoint: boolean
 }
 
+/**
+ * Restorable positions in this run, in units of one public step(). Position
+ * zero is initialized, before the first step. A halt or failed step also
+ * occupies a position. A bounded history can advance its firstStep.
+ */
+export interface ExecutionHistory {
+  readonly firstStep: number
+  readonly position: number
+  readonly lastStep: number
+  /**
+   * Restore a visited position in [firstStep, lastStep] and publish it once.
+   * Ignore out-of-range, fractional and unchanged positions. The next step()
+   * continues from the restored state. Asynchronous implementations keep the
+   * current state visible until completion and discard aborted work.
+   */
+  seek: (step: number, signal?: AbortSignal) => void | Promise<void>
+}
+
 // ---- Capability lenses (design §2.1) ----
 
 /**
@@ -252,6 +270,8 @@ export interface AdapterHandle {
   readonly symbols: SymbolsLens | null
   /** DS view, FieldTable, pointer arrows. null = capability absent (jsspim). */
   readonly values: ValuesLens | null
+  /** Present when the runtime can revisit steps in the current program. */
+  readonly history?: ExecutionHistory
 
   init: () => void
   step: () => StepResult

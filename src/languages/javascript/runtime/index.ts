@@ -113,8 +113,10 @@ export function createJsInterpreter(): JsInterpreter {
     // during gen.next(), in occurrence order.
     context.events.length = 0
     context.stepReads.length = 0
-    const res = gen.next()
+    // A throw can leave writes and output behind. Count it so callers can
+    // return to the state immediately before the failed operation.
     context.stepCount++
+    const res = gen.next()
     // Suspended expressions and frame returns are still live at this yield.
     for (const id of collectGarbage(context))
       context.emit({ kind: 'free', id, reason: 'gc-unreachable' })

@@ -25,6 +25,11 @@ intermediate string.
 
 ## Execution
 
+Step Back replays the program to the requested step using the retained syntax
+tree. A separate interpreter rebuilds the call stack, object IDs and pending
+expressions. Long replays yield to the browser between batches. The adapter
+publishes the destination once and discards cancelled work.
+
 The evaluator records binding and field accesses as they happen. Short-circuited
 expressions contribute no operands. A step includes work performed before entering
 a call. The paused statement in the callee shows its own operands. The caller

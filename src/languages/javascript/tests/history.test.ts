@@ -1,0 +1,176 @@
+import type { AdapterHandle } from '~/language-support/contract/adapter'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { nextTick, shallowRef, watch } from 'vue'
+import { EVENT_LOG_LIMIT } from '~/language-support/contract/adapter'
+import { useJsAdapter } from '../adapter'
+import { templates } from '../templates'
+import { getJsParser } from './runtime/harness'
+
+let parser: Awaited<ReturnType<typeof getJsParser>>
+beforeAll(async () => {
+  parser = await getJsParser()
+})
+
+function program(text: string) {
+  const code = shallowRef(text)
+  const tree = parser.parse(text)!
+  const release = vi.fn()
+  const retain = vi.fn(() => release)
+  const adapter = useJsAdapter(code, tree, retain)
+  adapter.init()
+  return {
+    adapter,
+    history: adapter.history!,
+    code,
+    retain,
+    release,
+    dispose() {
+      adapter.dispose()
+      tree.delete()
+    },
+  }
+}
+
+// Project references as keys so cycles and shared objects stay distinguishable.
+function inspect(adapter: AdapterHandle) {
+  const values = adapter.values!
+  const stack = values.scopeStack!()
+  return {
+    state: { ...adapter.state },
+    source: adapter.source!.current(),
+    statement: adapter.source!.statement(),
+    effects: adapter.lastStep.value,
+    active: [stack.activeFrameKey, stack.activeScopeKey],
+    frames: stack.frames.map(frame => [frame.key, frame.scopes.map(scope => scope.key)]),
+    scopes: values.scopes!().map(scope => [scope.key, scope.bindings.map(node => node.loc.key), scope.returnValue?.display]),
+    roots: values.roots().map(root => [root.loc.key, root.display, root.children().map(field => [field.loc.key, field.display])]),
+    edges: values.pointers().map(edge => [edge.from.loc.key, edge.to.key]),
+    events: adapter.recentEvents.value,
+  }
+}
+
+describe('execution history', () => {
+  it.for(['scope-layers', 'gc-demo', 'scope-and-objects'])('restores and resumes every step of %s', async (name, { onTestFinished }) => {
+    const p = program(templates.sources[name])
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    expect(history.position).toBe(0)
+    const states = [inspect(adapter)]
+    while (!adapter.state.halted && states.length < 200) {
+      adapter.step()
+      expect(history.position).toBe(states.length)
+      states.push(inspect(adapter))
+    }
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.state.error).toBeNull()
+    for (let target = states.length - 2; target >= 0; target--) {
+      const version = adapter.version.value
+      await history.seek(target)
+      expect(history.position).toBe(target)
+      expect(adapter.version.value).toBe(version + 1)
+      expect(inspect(adapter)).toEqual(states[target])
+      adapter.step()
+      expect(inspect(adapter)).toEqual(states[target + 1])
+    }
+    expect(p.retain).toHaveBeenCalledOnce()
+    expect(p.release).not.toHaveBeenCalled()
+  })
+
+  it('undoes partial effects on failure and can revisit the failing step', async ({ onTestFinished }) => {
+    const p = program('let n = 1; console.log(n); console.log(n++, missing);')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const before = inspect(adapter)
+    adapter.step()
+    const failed = inspect(adapter)
+    expect(failed.state.error?.message).toContain('missing')
+    expect(history.position).toBe(3)
+    expect(adapter.values!.roots()[0].display).toBe('2')
+    await history.seek(2)
+    expect(inspect(adapter)).toEqual(before)
+    expect(adapter.state.stdout).toBe('1\n')
+    await history.seek(1)
+    expect(adapter.state.stdout).toBe('')
+    await history.seek(3)
+    expect(inspect(adapter)).toEqual(failed)
+  })
+
+  it('publishes only the destination, including events beyond a full log and a large final write', async ({ onTestFinished }) => {
+    const args = Array.from({ length: 400 }, (_, i) => i).join(',')
+    const p = program(`let i = 0; while (i < 180) { i++; } const a = []; a.push(${args}); console.log(i);`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    while (!adapter.state.halted && history.position < 1000 && !adapter.state.stdout) adapter.step()
+    const end = history.position
+    expect(end).toBeGreaterThan(EVENT_LOG_LIMIT)
+    const printed = inspect(adapter)
+    const changes = vi.fn()
+    const stop = watch(adapter.version, () => changes(history.position, adapter.state.stdout), { flush: 'sync' })
+    onTestFinished(stop)
+    await history.seek(end - 1)
+    expect(changes.mock.calls).toEqual([[end - 1, '']])
+    expect(adapter.lastStep.value.writes).toHaveLength(400)
+    expect(adapter.recentEvents.value).toHaveLength(EVENT_LOG_LIMIT)
+    await history.seek(1)
+    expect(adapter.values!.roots()[0].display).toBe('0')
+    await history.seek(end)
+    expect(inspect(adapter)).toEqual(printed)
+  })
+
+  it('bounds seeks to visited positions and drops history on restart, edit and reset', async ({ onTestFinished }) => {
+    const p = program('let n = 1; n++;')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    const version = adapter.version.value
+    for (const invalid of [-1, 0.5, Number.NaN, Infinity, 1, 2]) await history.seek(invalid)
+    expect(adapter.version.value).toBe(version)
+    adapter.init()
+    expect(history.lastStep).toBe(0)
+    adapter.step()
+    adapter.reset()
+    expect(history.lastStep).toBe(0)
+    adapter.init()
+    adapter.step()
+    p.code.value = 'let n = 2;'
+    await history.seek(0)
+    await nextTick()
+    expect(history.position).toBe(0)
+    expect(history.lastStep).toBe(0)
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.recentEvents.value).toEqual([])
+    expect(p.release).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the previous state readable during a slow replay and discards cancelled work', async ({ onTestFinished }) => {
+    const p = program('let i = 0; i++; i++; console.log(i);')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 4; i++) adapter.step()
+    const before = inspect(adapter)
+    let time = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 50)
+    onTestFinished(() => clock.mockRestore())
+    const controller = new AbortController()
+    const cancelled = history.seek(3, controller.signal)
+    expect(cancelled).toBeInstanceOf(Promise)
+    expect(inspect(adapter)).toEqual(before)
+    controller.abort()
+    await cancelled
+    expect(inspect(adapter)).toEqual(before)
+    const complete = history.seek(3)
+    expect(history.position).toBe(4)
+    await complete
+    expect(history.position).toBe(3)
+    expect(adapter.state.stdout).toBe('')
+    const stale = history.seek(2)
+    p.code.value = 'const replacement = 10;'
+    await nextTick()
+    await stale
+    expect(history.lastStep).toBe(0)
+    expect(adapter.values!.roots()).toEqual([])
+    expect(p.release).toHaveBeenCalledOnce()
+  })
+})

@@ -13,6 +13,7 @@ import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
 import MobileLayout from '~/components/MobileLayout.vue'
 import MonacoEditor from '~/components/MonacoEditor.vue'
+import PlaybackControls from '~/components/PlaybackControls.vue'
 import ProgramPicker from '~/components/ProgramPicker.vue'
 import ScopeLayersView from '~/components/ScopeLayers/ScopeLayersView.vue'
 import ScopeObjectView from '~/components/StoreView/ScopeObjectView.vue'
@@ -61,7 +62,7 @@ watch(running, r => editorRef.value?.setReadOnly(r))
 
 // Sessions own parsing, runtime construction, readiness, and cleanup.
 const languageSession = useLanguageSession(definition, code, () => running.value)
-const { adapter: activeAdapter, status: sessionStatus } = languageSession
+const { adapter: activeAdapter, status: sessionStatus, canStepBack, seeking } = languageSession
 provideAdapterRegistry(activeAdapter)
 const hasScopes = computed(() => !!activeAdapter.value.values?.scopes)
 const hasScopeLayers = computed(() => !!activeAdapter.value.values?.scopeStack)
@@ -363,6 +364,15 @@ function handlePause() {
   pause()
 }
 
+function handleStepBack() {
+  if (!canStepBack.value)
+    return
+  pause()
+  executionError.value = null
+  clearSelection()
+  return languageSession.stepBack()
+}
+
 function handleStep() {
   void languageSession.whenReady(() => {
     executionError.value = null
@@ -375,19 +385,6 @@ function handleStep() {
       pause()
   })
 }
-
-const speedLabel = computed(() => {
-  const ms = speedMs.value
-  if (ms <= 100)
-    return 'fastest'
-  if (ms <= 300)
-    return 'fast'
-  if (ms <= 600)
-    return 'med'
-  if (ms <= 1000)
-    return 'slow'
-  return 'slowest'
-})
 
 // ---- Mobile layout ----
 
@@ -440,37 +437,19 @@ const editorTarget = computed<HTMLElement | null>(() => {
 
       <!-- Right: playback controls -->
       <div class="control-playback flex items-center gap-2">
-        <!-- Speed slider (hidden on mobile to save space) -->
-        <div class="hidden items-center gap-1.5 sm:flex">
-          <span class="text-[10px] text-gray-500 font-mono uppercase">{{ speedLabel }}</span>
-          <input
-            :value="1550 - speedMs"
-            type="range"
-            min="50"
-            max="1500"
-            step="50"
-            class="w-16"
-            title="Simulation speed"
-            aria-label="Simulation speed"
-            @input="speedMs = 1550 - Number(($event.target as HTMLInputElement).value)"
-          >
-        </div>
-
-        <!-- Playback buttons -->
-        <div class="toolbar-group">
-          <button data-testid="btn-reset" class="icon-btn" title="Reset" aria-label="Reset" @click="handleReset()">
-            <div class="i-carbon-reset" />
-          </button>
-          <button v-if="running" data-testid="btn-pause" class="icon-btn" title="Pause" aria-label="Pause" @click="handlePause()">
-            <div class="i-carbon-pause-filled text-vitesse" />
-          </button>
-          <button v-else data-testid="btn-run" class="icon-btn" title="Run" aria-label="Run" @click="handleRun()">
-            <div class="i-carbon-play-filled" />
-          </button>
-          <button data-testid="btn-step" :data-step="activeAdapter.version.value" :data-ready="sessionStatus === 'ready'" :data-status="sessionStatus" class="icon-btn" title="Step" aria-label="Step" @click="handleStep()">
-            <div class="i-carbon-skip-forward-filled" />
-          </button>
-        </div>
+        <PlaybackControls
+          v-model:speed-ms="speedMs"
+          :running="running"
+          :can-step-back="canStepBack"
+          :seeking="seeking"
+          :position="activeAdapter.history?.position ?? activeAdapter.version.value"
+          :status="sessionStatus"
+          @reset="handleReset"
+          @step-back="handleStepBack"
+          @run="handleRun"
+          @pause="handlePause"
+          @step="handleStep"
+        />
 
         <button
           class="icon-btn"
@@ -591,7 +570,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
     </div>
   </div>
 
-  <InfoModal v-model:open="infoOpen" />
+  <InfoModal v-model:open="infoOpen" :has-history="!!activeAdapter.history" />
 </template>
 
 <style scoped>
