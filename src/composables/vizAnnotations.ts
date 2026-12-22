@@ -4,7 +4,7 @@
 // this module knows nothing about any particular language's AST or types, so
 // depending on it never creates a cross-interpreter coupling.
 
-import type { GridLayoutHint } from './adapters/values'
+import type { GridLayoutHint } from '../language-support/contract/values'
 
 const positionRe = /@arrow-position\s+(right|left|dynamic)/
 const colorRe = /@arrow-color\s+([^\s*]+)/

@@ -7,13 +7,13 @@ const props = defineProps<{
    *  at its declared position (so it survives transitions where no
    *  layout slot is yet available). */
   target?: HTMLElement | null
-  /** Source language for syntax highlighting. Defaults to 'cpp'. */
-  lang?: 'cpp' | 'mips' | 'javascript'
+  /** Monaco language id supplied by the active language definition. */
+  lang: string
 }>()
 
 const code = defineModel<string>('code', { required: true })
 const container = useTemplateRef<HTMLDivElement>('container')
-const api = useMonacoEditor({ container, code, language: toRef(() => props.lang ?? 'cpp') })
+const api = useMonacoEditor({ container, code, language: toRef(() => props.lang) })
 
 defineExpose(api)
 </script>

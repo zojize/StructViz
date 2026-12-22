@@ -2,8 +2,8 @@
 import type { HighlightKind } from './highlightColors'
 import type { OverlayGeometry } from './overlayGeometry'
 import { computed } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { useActiveAdapter } from '~/language-support/injection'
 import { BOOST_STROKE, BOOST_WIDTH, SVG_STYLES } from './highlightColors'
 import { allocationPath } from './overlayGeometry'
 

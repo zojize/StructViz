@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
-import { byteLoc } from '~/composables/adapters/values'
-import { formatLoc, formatSymbol } from '~/composables/interpreter/helpers'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { useActiveAdapter } from '~/language-support/injection'
+import { formatLoc, formatSymbol } from '~/visualization/values'
 
 const props = defineProps<{
   /** Root value node to display (struct, array, or scalar). */
@@ -106,7 +104,7 @@ function onNavigate(loc: Loc) {
 
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */
 function targetOf(n: ValueNode): Loc {
-  return n.pointer?.target ?? byteLoc(NULL_ADDRESS)
+  return n.pointer?.target ?? { key: 'unreadable', address: null }
 }
 
 /** Value-text color by scalar kind — string reads as a literal (teal),

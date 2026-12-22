@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createApp, defineComponent, h } from 'vue'
-import { byteLoc } from '../../src/composables/adapters/values'
 import { provideHoverHighlight, useHoverHighlight } from '../../src/composables/useHoverHighlight'
+import { byteLoc } from '../../src/language-support/contract/values'
 
 function runInApp<T>(fn: () => T): T {
   let captured!: T

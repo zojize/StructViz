@@ -1,5 +1,5 @@
-import type { Loc, ValuesLens } from '~/composables/adapters/values'
-import type { ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
+import type { ArrowStyle, FieldDirection, ValueDisplayHint } from '~/language-support/contract/display'
+import type { Loc, ValuesLens } from '~/language-support/contract/values'
 import { computed } from 'vue'
 
 export interface PointerEdge {
@@ -20,7 +20,7 @@ type DanglingEdge = PointerEdge
 
 interface GraphNode {
   loc: Loc
-  structName: string
+  displayHint?: ValueDisplayHint
   inEdges: PointerEdge[]
   outEdges: PointerEdge[]
 }
@@ -75,7 +75,7 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
       if (root.kind === 'struct') {
         nodes.set(root.loc.key, {
           loc: root.loc,
-          structName: root.typeLabel,
+          displayHint: root.displayHint,
           inEdges: [],
           outEdges: [],
         })
@@ -139,7 +139,7 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
 
       // Self-pointer (a scalar whose pointer holds its own address) — no loop
       // arrow, matching the old whole-arena walk.
-      if (targetLoc.key === ownerLoc.key)
+      if (targetLoc.key === ownerLoc.key && from.loc.key === ownerLoc.key)
         continue
 
       extraEdges.push({ from: ownerLoc, fromField, fieldName, to: targetLoc, direction: 'dynamic' })
@@ -322,6 +322,16 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
     for (const key of nodes.keys()) {
       if (!claimed.has(key))
         standalone.add(key)
+    }
+
+    // Tree layout is only an optimization. Shared targets, disconnected cycles,
+    // and rejected trees must retain every reference in the rendered graph.
+    const rendered = new Set(trees.flatMap(tree => [...tree.edges, ...tree.cycleEdges].map(edge => edge.fromField.key)))
+    for (const node of nodes.values()) {
+      for (const edge of node.outEdges) {
+        if (!rendered.has(edge.fromField.key))
+          extraEdges.push({ ...edge, direction: 'dynamic' })
+      }
     }
 
     return { nodes, trees, standalone, danglingEdges, extraEdges, extraDanglingEdges }

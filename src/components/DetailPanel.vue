@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import FieldTable from '~/components/FieldTable.vue'
-import { formatSymbol } from '~/composables/interpreter/helpers'
+import { formatSymbol } from '~/visualization/values'
 
 defineProps<{
   /** Root value node for the selected location; null when the click landed

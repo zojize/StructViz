@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { sectionize, TEMPLATE_CATEGORIES } from '../../src/composables/templateSections'
+import { sectionize } from '../../src/composables/templateSections'
+
+import { templates } from '../../src/languages/cpp/templates'
 
 describe('sectionize', () => {
   const cats = [
@@ -40,7 +42,7 @@ describe('sectionize', () => {
   it('cpp categories match the existing template roster', () => {
     const sections = sectionize(
       ['array-sum', 'avl-rotations', 'blank', 'bst-insert', 'btree', 'bubble-sort', 'doubly-reverse', 'singly-loop', 'tree-cycle'],
-      TEMPLATE_CATEGORIES.cpp,
+      templates.categories,
     )
     expect(sections.map(s => s.title)).toEqual(['Linked lists', 'Trees', 'Arrays & sorting', 'Other'])
     expect(sections.find(s => s.title === 'Other')!.names).toEqual(['blank'])

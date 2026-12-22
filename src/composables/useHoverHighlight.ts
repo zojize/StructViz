@@ -1,6 +1,9 @@
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
-import type { Loc } from './adapters/values'
+import type { Loc } from '../language-support/contract/values'
+import type { PointerArrow } from '~/visualization/values'
 import { computed, inject, provide, readonly, shallowRef } from 'vue'
+
+export type { PointerArrow } from '~/visualization/values'
 
 type HoverSource
   = | 'stack'
@@ -8,21 +11,6 @@ type HoverSource
     | `byte-${string}`
     | 'ds'
     | 'field-table'
-
-/**
- * A pointer arrow to draw on the memory-map views. Identity is Loc-based
- * (design §4): anchors, dedup sets, and comparisons all key on `Loc.key`;
- * byte-view geometry (scroll-to-target) reads `Loc.address` and skips
- * addressless locs.
- */
-export interface PointerArrow {
-  /** Location of the pointer scalar itself (source of the arrow). */
-  source: Loc
-  /** Length in bytes of the pointer scalar (so the overlay can anchor mid-cell). */
-  sourceSize: number
-  /** Location the pointer points at. */
-  target: Loc
-}
 
 export interface HoverHighlight {
   loc: Readonly<Ref<Loc | null>>

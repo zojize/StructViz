@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
-import { byteLoc } from '~/composables/adapters/values'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
+import { byteLoc } from '~/language-support/contract/values'
+import { useActiveAdapter } from '~/language-support/injection'
 
 const emit = defineEmits<{ jumpTo: [address: number] }>()
 const adapter = useActiveAdapter()

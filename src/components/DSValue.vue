@@ -1,21 +1,20 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
-import { byteLoc, sameLoc } from '~/composables/adapters/values'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
+import ValueFields from '~/components/StoreView/ValueFields.vue'
+import { useObjectInspection } from '~/composables/useObjectInspection'
+import { useStatementHighlights } from '~/composables/useStatementHighlights'
+import { sameLoc } from '~/language-support/contract/values'
 
 const props = defineProps<{
   /** The value node to render (scalar, pointer, struct, or array). */
+  suppressClick?: boolean
   node: ValueNode
   /** Accumulated array-subscript prefix for nested arrays, e.g. "[1]". */
   indexPrefix?: string
   /** Field loc to highlight (from referenced-by hover or arrow hover). */
   highlightedFieldLoc?: Loc | null
-  /** Statement LHS/RHS addresses for per-field code highlighting (byte-view
-   *  numeric statement concept; addressless locs never match). */
-  statementLhsAddresses?: ReadonlySet<number>
-  statementRhsAddresses?: ReadonlySet<number>
   /** Grid-inlining map (pointer-leaf `loc.key` → target root) from
    *  `computeGridInlining`. A grid cell whose key is present renders its target
    *  root inline instead of a link; threaded unchanged through every recursive
@@ -27,6 +26,9 @@ const emit = defineEmits<{
   navigate: [loc: Loc]
   hoverNode: [loc: Loc | null]
 }>()
+
+const inspection = useObjectInspection()
+const statementHighlights = useStatementHighlights()
 
 // Data all comes pre-decoded off the value node — no memory reads here.
 // Cross-view identity is Loc-keyed (design §4 migration complete): field
@@ -53,7 +55,7 @@ const primitiveClass = computed(() => {
 })
 
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */
-const pointerTarget = computed(() => props.node.pointer?.target ?? byteLoc(NULL_ADDRESS))
+const pointerTarget = computed(() => props.node.pointer?.target ?? { key: 'unreadable', address: null })
 
 /** Array element nodes (ascending). */
 const arrayElements = computed(() => isArray.value ? props.node.children() : [])
@@ -117,11 +119,11 @@ function isHighlighted(n: ValueNode): boolean {
 }
 
 function isLhs(n: ValueNode): boolean {
-  return n.loc.address !== null && (props.statementLhsAddresses?.has(n.loc.address) ?? false)
+  return statementHighlights.isWrite(n.loc)
 }
 
 function isRhs(n: ValueNode): boolean {
-  return n.loc.address !== null && (props.statementRhsAddresses?.has(n.loc.address) ?? false)
+  return statementHighlights.isRead(n.loc)
 }
 </script>
 
@@ -136,8 +138,8 @@ function isRhs(n: ValueNode): boolean {
     v-else-if="isPointer"
     :loc="pointerTarget"
     :is-null="node.pointer?.isNull"
-    @navigate="emit('navigate', $event)"
-    @hover="emit('hoverNode', $event)"
+    @navigate="!suppressClick && (inspection?.enabled.value ? inspection.pin(node.loc) : emit('navigate', $event))"
+    @hover="inspection?.enabled.value ? inspection.inspect($event ? node.loc : null) : emit('hoverNode', $event)"
   />
 
   <!-- Flat grid: `layout.cols` elements per row, flowing row-major. Each
@@ -158,15 +160,15 @@ function isRhs(n: ValueNode): boolean {
       ]"
       :data-field-addr="cell.loc.key"
       @click.stop="emit('navigate', cell.loc)"
-      @pointerenter="emit('hoverNode', cell.loc)"
-      @pointerleave="emit('hoverNode', null)"
+      @pointerenter="inspection?.enabled.value ? inspection.inspect(cell.loc) : emit('hoverNode', cell.loc)"
+      @pointerleave="inspection?.enabled.value ? inspection.inspect(null) : emit('hoverNode', null)"
     >
       <DSValue
         :node="resolveCell(cell)"
         :inline-targets="inlineTargets"
+        :suppress-click="suppressClick"
         :highlighted-field-loc="highlightedFieldLoc"
-        :statement-lhs-addresses="statementLhsAddresses"
-        :statement-rhs-addresses="statementRhsAddresses"
+
         @navigate="emit('navigate', $event)"
         @hover-node="emit('hoverNode', $event)"
       />
@@ -197,6 +199,7 @@ function isRhs(n: ValueNode): boolean {
         <DSValue
           :node="row.fallback"
           :inline-targets="inlineTargets"
+          :suppress-click="suppressClick"
           :highlighted-field-loc="highlightedFieldLoc"
           @navigate="emit('navigate', $event)"
           @hover-node="emit('hoverNode', $event)"
@@ -215,15 +218,15 @@ function isRhs(n: ValueNode): boolean {
           ]"
           :data-field-addr="cell.loc.key"
           @click.stop="emit('navigate', cell.loc)"
-          @pointerenter="emit('hoverNode', cell.loc)"
-          @pointerleave="emit('hoverNode', null)"
+          @pointerenter="inspection?.enabled.value ? inspection.inspect(cell.loc) : emit('hoverNode', cell.loc)"
+          @pointerleave="inspection?.enabled.value ? inspection.inspect(null) : emit('hoverNode', null)"
         >
           <DSValue
             :node="resolveCell(cell)"
             :inline-targets="inlineTargets"
+            :suppress-click="suppressClick"
             :highlighted-field-loc="highlightedFieldLoc"
-            :statement-lhs-addresses="statementLhsAddresses"
-            :statement-rhs-addresses="statementRhsAddresses"
+
             @navigate="emit('navigate', $event)"
             @hover-node="emit('hoverNode', $event)"
           />
@@ -242,6 +245,7 @@ function isRhs(n: ValueNode): boolean {
           :node="elem"
           :index-prefix="(indexPrefix ?? '') + elem.label"
           :inline-targets="inlineTargets"
+          :suppress-click="suppressClick"
           @navigate="emit('navigate', $event)"
           @hover-node="emit('hoverNode', $event)"
         />
@@ -250,22 +254,28 @@ function isRhs(n: ValueNode): boolean {
       <div
         v-else
         class="flex items-baseline justify-between gap-2 rounded px-1 py-0.5"
+        :data-field-addr="elem.loc.key"
         :class="[
           isHighlighted(elem) ? 'bg-blue-500/15' : '',
           isLhs(elem) ? 'bg-blue-500/10' : '',
           isRhs(elem) && !isLhs(elem) ? 'bg-green-500/10' : '',
         ]"
+        @pointerenter="inspection?.enabled.value && inspection.inspect(elem.loc)"
+        @pointerleave="inspection?.enabled.value && inspection.inspect(null)"
       >
         <span class="text-gray-500 font-mono">{{ (indexPrefix ?? '') + elem.label }}</span>
         <DSValue
           :node="elem"
           :inline-targets="inlineTargets"
+          :suppress-click="suppressClick"
           @navigate="emit('navigate', $event)"
           @hover-node="emit('hoverNode', $event)"
         />
       </div>
     </template>
   </div>
+
+  <ValueFields v-else-if="node.displayHint?.container" :node="node" :suppress-click="suppressClick" graph />
 
   <!-- Struct: render fields -->
   <div v-else-if="isStruct && structFields.length > 0" class="flex flex-col">
@@ -289,6 +299,7 @@ function isRhs(n: ValueNode): boolean {
             <DSValue
               :node="field"
               :inline-targets="inlineTargets"
+              :suppress-click="suppressClick"
               :highlighted-field-loc="highlightedFieldLoc"
               @navigate="emit('navigate', $event)"
               @hover-node="emit('hoverNode', $event)"
@@ -311,9 +322,9 @@ function isRhs(n: ValueNode): boolean {
         <DSValue
           :node="field"
           :inline-targets="inlineTargets"
+          :suppress-click="suppressClick"
           :highlighted-field-loc="highlightedFieldLoc"
-          :statement-lhs-addresses="statementLhsAddresses"
-          :statement-rhs-addresses="statementRhsAddresses"
+
           @navigate="emit('navigate', $event)"
           @hover-node="emit('hoverNode', $event)"
         />

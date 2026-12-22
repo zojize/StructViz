@@ -3,8 +3,8 @@
   "private": true,
   "scripts": {
     "build": "vite build",
-    "build:tree-sitter-cpp": "tree-sitter build --wasm node_modules/tree-sitter-cpp -o public/tree-sitter-cpp.wasm",
-    "build:tree-sitter-javascript": "tree-sitter build --wasm node_modules/tree-sitter-javascript -o public/tree-sitter-javascript.wasm",
+    "build:tree-sitter-cpp": "tree-sitter build --wasm node_modules/tree-sitter-cpp -o src/languages/cpp/assets/grammar.wasm",
+    "build:tree-sitter-javascript": "tree-sitter build --wasm node_modules/tree-sitter-javascript -o src/languages/javascript/assets/grammar.wasm",
     "dev": "vite --port 3333 --open",
     "lint": "eslint .",
     "typecheck": "vue-tsc",

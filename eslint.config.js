@@ -12,7 +12,7 @@ export default antfu(
       // jsInterp teaching-subset interpreter — they're sample code shown to
       // learners (idiomatic semicolons, `let`, etc.), not project source, so the
       // project's no-semi style rules don't apply.
-      'src/templates/javascript/**',
+      'src/languages/javascript/templates/*.js',
     ],
     rules: {
       'style/yield-star-spacing': ['error', 'after'],

@@ -1,24 +1,43 @@
-import type { AdapterEvent } from '~/composables/adapters/types'
-import { describe, expect, it } from 'vitest'
-import { lastStepWrittenBytes } from '~/composables/useStepHighlights'
+import type { AdapterHandle } from '~/language-support/contract/adapter'
+import type { StepEffects } from '~/language-support/contract/effects'
+import { mount } from '@vue/test-utils'
+import { expect, it } from 'vitest'
+import { defineComponent, h, nextTick, shallowRef } from 'vue'
+import { useStepHighlights } from '~/composables/useStepHighlights'
+import { provideAdapterRegistry } from '~/language-support/injection'
 
-function step(seq: number): AdapterEvent {
-  return { seq, at: null, kind: 'step' }
-}
-function write(seq: number, address: number, length: number): AdapterEvent {
-  return { seq, at: null, kind: 'write', target: { kind: 'byte', address, length } }
-}
-
-describe('lastStepWrittenBytes', () => {
-  it('collects byte writes between the last two step events', () => {
-    const events = [step(0), write(1, 100, 2), step(2)]
-    expect([...lastStepWrittenBytes(events)].sort((a, b) => a - b)).toEqual([100, 101])
-  })
-  it('ignores writes from earlier steps', () => {
-    const events = [write(0, 50, 1), step(1), write(2, 100, 1), step(3)]
-    expect([...lastStepWrittenBytes(events)]).toEqual([100])
-  })
-  it('returns empty when no step event exists', () => {
-    expect(lastStepWrittenBytes([write(0, 100, 1)]).size).toBe(0)
-  })
+it('renders complete register effects independently of history and clears after reset', async () => {
+  const lastStep = shallowRef<StepEffects>({ reads: [{ kind: 'register', name: '$a0' }], writes: [], changes: [{ kind: 'register', name: '$t0' }] })
+  const adapter: AdapterHandle = {
+    id: 'test',
+    contractVersion: 3,
+    source: null,
+    lastStep,
+    state: { halted: false, pc: null, currentLocation: null, stdout: '', error: null },
+    version: shallowRef(0),
+    recentEvents: shallowRef([]),
+    memory: null,
+    registers: null,
+    values: null,
+    symbols: null,
+    disassembly: null,
+    init: () => {},
+    step: () => ({ done: false, hitBreakpoint: false }),
+    dispose: () => {},
+    reset: () => { lastStep.value = { reads: [], writes: [], changes: [] } },
+  }
+  const Child = defineComponent({ setup() {
+    const { lastStepRegisters } = useStepHighlights()
+    return () => h('div', `${[...lastStepRegisters.value.reads]}|${[...lastStepRegisters.value.writes]}`)
+  } })
+  const Parent = defineComponent({ setup() {
+    provideAdapterRegistry(shallowRef(adapter))
+    return () => h(Child)
+  } })
+  const wrapper = mount(Parent)
+  expect(wrapper.text()).toBe('$a0|$t0')
+  adapter.reset()
+  await nextTick()
+  expect(wrapper.text()).toBe('|')
+  wrapper.unmount()
 })

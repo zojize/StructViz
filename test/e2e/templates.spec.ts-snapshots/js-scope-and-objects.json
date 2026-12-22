@@ -1,0 +1,80 @@
+{
+  "halted": true,
+  "pausedAtLine": 30,
+  "stdout": "block\ninner\nouter\n9 7\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Node",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#3",
+      "label": "Node",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "f0:head",
+      "label": "head",
+      "kind": "pointer",
+      "display": "#3"
+    },
+    {
+      "key": "f0:label",
+      "label": "label",
+      "kind": "string",
+      "display": "'outer'"
+    },
+    {
+      "key": "f0:meta",
+      "label": "meta",
+      "kind": "pointer",
+      "display": "#1"
+    },
+    {
+      "key": "f0:tail",
+      "label": "tail",
+      "kind": "pointer",
+      "display": "#2"
+    }
+  ],
+  "edges": [
+    {
+      "from": "#2.meta",
+      "to": "#1"
+    },
+    {
+      "from": "#2.next",
+      "to": "#3"
+    },
+    {
+      "from": "#3.meta",
+      "to": "#1"
+    },
+    {
+      "from": "#3.next",
+      "to": "#2"
+    },
+    {
+      "from": "f0:head",
+      "to": "#3"
+    },
+    {
+      "from": "f0:meta",
+      "to": "#1"
+    },
+    {
+      "from": "f0:tail",
+      "to": "#2"
+    }
+  ],
+  "heapCount": 3
+}

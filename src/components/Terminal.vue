@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
+import { useActiveAdapter } from '~/language-support/injection'
 
 defineEmits<{
   close: []

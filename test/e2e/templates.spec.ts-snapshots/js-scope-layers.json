@@ -1,0 +1,42 @@
+{
+  "halted": true,
+  "pausedAtLine": 21,
+  "stdout": "2\n",
+  "roots": [
+    {
+      "key": "#1",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "#2",
+      "label": "Object",
+      "kind": "struct",
+      "display": ""
+    },
+    {
+      "key": "f0:result",
+      "label": "result",
+      "kind": "pointer",
+      "display": "#2"
+    },
+    {
+      "key": "f0:shared",
+      "label": "shared",
+      "kind": "pointer",
+      "display": "#1"
+    }
+  ],
+  "edges": [
+    {
+      "from": "f0:result",
+      "to": "#2"
+    },
+    {
+      "from": "f0:shared",
+      "to": "#1"
+    }
+  ],
+  "heapCount": 2
+}

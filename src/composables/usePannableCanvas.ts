@@ -1,6 +1,6 @@
 import type { ShallowRef } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
-import { nextTick, reactive, readonly, shallowRef } from 'vue'
+import { nextTick, onScopeDispose, reactive, readonly, shallowRef } from 'vue'
 
 interface PanState {
   x: number
@@ -22,6 +22,10 @@ interface ContentBounds {
 }
 
 interface UsePannableCanvasOptions {
+  /** Content that keeps its own pointer gestures instead of starting a pan. */
+  ignorePanSelector?: string
+  /** Large scope stacks may zoom further out for a complete overview. */
+  minZoom?: number
   /** Ref to the canvas container element */
   canvasRef: ShallowRef<HTMLElement | null>
   /** Whether the canvas has content (disable pan when empty) */
@@ -61,6 +65,24 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
   const dragging = shallowRef<DragState | null>(null)
   const dragStart = reactive({ x: 0, y: 0 })
   const didDrag = shallowRef(false)
+  let pointerId: number | null = null
+  let captureTarget: Element | null = null
+  let suppressPointerClick = false
+
+  function capturePointer(event: PointerEvent) {
+    pointerId = event.pointerId
+    // Capturing on the original target preserves its normal click behavior.
+    captureTarget = event.target as Element
+    captureTarget.setPointerCapture(event.pointerId)
+  }
+
+  function releasePointer() {
+    const id = pointerId
+    pointerId = null
+    if (id !== null && captureTarget?.hasPointerCapture(id))
+      captureTarget.releasePointerCapture(id)
+    captureTarget = null
+  }
 
   /**
    * Returns the transient drag offset for an item (non-zero only while dragging that item).
@@ -82,8 +104,9 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
   }
 
   function onPointerDown(e: PointerEvent) {
-    if (!hasContent())
+    if (!hasContent() || pointerId !== null || !e.isPrimary)
       return
+    suppressPointerClick = false
 
     // Left-click on a draggable item → prepare drag
     if (e.button === 0) {
@@ -92,32 +115,38 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
         dragging.value = { key: dragKey, pointerId: e.pointerId }
         dragStart.x = e.clientX
         dragStart.y = e.clientY
+        capturePointer(e)
         return
       }
     }
 
     // Middle-click anywhere, or left-click on empty canvas → pan
     // Skip interactive elements (buttons, links) so their click handlers work
-    if (e.button === 1 || (e.button === 0 && !(e.target as HTMLElement).closest('button, a'))) {
+    if (e.button === 1 || (e.button === 0 && !(e.target as HTMLElement).closest('button, a') && !(options.ignorePanSelector && (e.target as HTMLElement).closest(options.ignorePanSelector)))) {
       isPanning.value = true
       panStart.x = e.clientX
       panStart.y = e.clientY
       panStart.ox = panOffset.x
       panStart.oy = panOffset.y
-      canvasRef.value?.setPointerCapture(e.pointerId)
+      capturePointer(e)
       e.preventDefault()
     }
   }
 
   function onPointerMove(e: PointerEvent) {
+    if (e.pointerId !== pointerId)
+      return
+    if (!e.buttons) {
+      cancelDrag()
+      return
+    }
     if (dragging.value) {
       const dx = e.clientX - dragStart.x
       const dy = e.clientY - dragStart.y
-      if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) {
+      if (didDrag.value || Math.abs(dx) >= 4 || Math.abs(dy) >= 4) {
         if (!didDrag.value) {
           didDrag.value = true
           activeKey.value = dragging.value.key
-          canvasRef.value?.setPointerCapture(e.pointerId)
         }
         activeDelta.value = { x: dx, y: dy }
       }
@@ -130,8 +159,11 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
     }
   }
 
-  function onPointerUp() {
+  function onPointerUp(event: PointerEvent) {
+    if (event.pointerId !== pointerId)
+      return
     if (activeKey.value && didDrag.value) {
+      suppressPointerClick = true
       const delta = activeDelta.value
       // Descale: delta is stored in screen pixels but consumers treat the
       // committed offset as content-space coordinates.
@@ -142,6 +174,7 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
     activeDelta.value = { x: 0, y: 0 }
     isPanning.value = false
     dragging.value = null
+    releasePointer()
     nextTick(() => {
       didDrag.value = false
     })
@@ -227,6 +260,8 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
     activeDelta.value = { x: 0, y: 0 }
     dragging.value = null
     didDrag.value = false
+    isPanning.value = false
+    releasePointer()
   }
 
   /** Returns the key of the item currently being dragged, or null. */
@@ -245,7 +280,7 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
    *  `pan' = f - (f - pan) * (z'/z)`.
    */
   function setZoom(next: number, focalScreenX?: number, focalScreenY?: number) {
-    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next))
+    const clamped = Math.max(options.minZoom ?? MIN_ZOOM, Math.min(MAX_ZOOM, next))
     if (clamped === zoom.value)
       return
     const canvas = canvasRef.value
@@ -309,8 +344,26 @@ export function usePannableCanvas(options: UsePannableCanvasOptions) {
   // Wire all events to the canvas element
   useEventListener(canvasRef, 'pointerdown', onPointerDown)
   useEventListener(canvasRef, 'pointermove', onPointerMove)
-  useEventListener(canvasRef, 'pointerup', onPointerUp)
-  useEventListener(canvasRef, 'pointercancel', onPointerUp)
+  // A captured card may disappear during a program step. Observe termination
+  // on window too, because a detached target cannot bubble through the canvas.
+  useEventListener(window, 'pointerup', onPointerUp, { capture: true })
+  useEventListener(window, 'pointercancel', (event) => {
+    if (event.pointerId === pointerId)
+      cancelDrag()
+  }, { capture: true })
+  useEventListener(window, 'lostpointercapture', (event) => {
+    if (event.pointerId === pointerId)
+      cancelDrag()
+  }, { capture: true })
+  useEventListener(window, 'blur', cancelDrag)
+  onScopeDispose(cancelDrag)
+  useEventListener(canvasRef, 'click', (event) => {
+    if (suppressPointerClick && event.detail !== 0) {
+      suppressPointerClick = false
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+  }, { capture: true })
   useEventListener(canvasRef, 'wheel', onWheel, { passive: false })
 
   // Re-clamp when the canvas resizes (splitpane drag, detail panel toggle)

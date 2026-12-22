@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import type { Loc } from '~/composables/adapters/values'
+import type { Loc } from '~/language-support/contract/values'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
-import { byteLoc } from '~/composables/adapters/values'
-import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { byteLoc } from '~/language-support/contract/values'
+import { useActiveAdapter } from '~/language-support/injection'
+import { resolvePointerArrow } from '~/visualization/values'
 // resolvePointerArrow now consumes the values lens (via at() + arrowOf).
 import ByteColumn from './ByteColumn.vue'
 import RegisterPanel from './RegisterPanel.vue'
@@ -176,7 +176,7 @@ function jumpToAddress(addr: number) {
 // Skip too if the user is hovering THAT column already (cursor anchor;
 // don't yank context).
 watch(() => hover.pointerArrow.value?.target.address, (target) => {
-  if (target == null || target <= 0)
+  if (target == null)
     return
   const src = hover.source.value
   for (let i = 0; i < visibleRegions.value.length; i++) {

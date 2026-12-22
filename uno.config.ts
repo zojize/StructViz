@@ -37,7 +37,7 @@ export default defineConfig({
   blocklist: [/^i-+$/],
   shortcuts: [
     ['btn', 'px-4 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-all duration-150 text-sm font-medium disabled:cursor-default disabled:opacity-40'],
-    ['icon-btn', 'inline-flex items-center justify-center w-8 h-8 rounded-lg cursor-pointer select-none transition-all duration-150 text-gray-500 dark:text-gray-400 hover:text-vitesse hover:bg-vitesse/10 !outline-none disabled:cursor-default disabled:opacity-40'],
+    ['icon-btn', 'inline-flex items-center justify-center w-8 h-8 rounded-lg cursor-pointer select-none transition-all duration-150 text-gray-500 dark:text-gray-400 hover:text-vitesse hover:bg-vitesse/10 disabled:cursor-default disabled:opacity-40'],
     ['toolbar-group', 'flex items-center gap-0.5 bg-gray-100 dark:bg-white/5 rounded-lg p-0.5'],
     ['panel-border', 'border border-gray-200 dark:border-gray-800 rounded-lg'],
     ['scrollbar-hidden', '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'],
@@ -45,7 +45,11 @@ export default defineConfig({
   presets: [
     presetUno(),
     presetIcons({
-      autoInstall: true,
+      collections: {
+        'carbon': () => import('@iconify-json/carbon/icons.json').then(module => module.default),
+        'mdi': () => import('@iconify-json/mdi/icons.json').then(module => module.default),
+        'line-md': () => import('@iconify-json/line-md/icons.json').then(module => module.default),
+      },
       scale: 1.2,
       warn: true,
     }),

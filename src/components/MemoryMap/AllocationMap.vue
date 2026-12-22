@@ -1,22 +1,19 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { Pane, Splitpanes } from 'splitpanes'
 import { computed, useTemplateRef, watch } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import MemoryCell from '~/components/MemoryCell.vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
-import { byteLoc } from '~/composables/adapters/values'
-import { formatLoc } from '~/composables/interpreter/helpers'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { useStatementHighlights } from '~/composables/useStatementHighlights'
+import { useActiveAdapter } from '~/language-support/injection'
+import { formatLoc } from '~/visualization/values'
 
 const props = defineProps<{
   changedAddresses: ReadonlySet<number>
   /** Addresses involved in the current statement: LHS (write targets) */
-  statementLhsAddresses?: ReadonlySet<number>
   /** Addresses involved in the current statement: RHS (read sources) */
-  statementRhsAddresses?: ReadonlySet<number>
   /** Currently selected cell address (for selected state styling) */
   selectedAddress?: number | null
 }>()
@@ -24,6 +21,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectCell: [address: number]
 }>()
+
+const statementHighlights = useStatementHighlights()
 
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
@@ -67,7 +66,7 @@ function structFieldRows(structNode: ValueNode): FieldRow[] {
 
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */
 function targetOf(n: ValueNode): Loc {
-  return n.pointer?.target ?? byteLoc(NULL_ADDRESS)
+  return n.pointer?.target ?? { key: 'unreadable', address: null }
 }
 
 function isFieldHighlighted(fieldLoc: Loc): boolean {
@@ -140,7 +139,7 @@ function handleHoverPointerHeap(target: Loc | null, source?: Loc) {
  *  current pointed-to loc. We push both into the hover store so the
  *  ArrowOverlay can draw an arrow between them. */
 function handleHoverPointerLink(target: Loc | null, source: Loc) {
-  if (target === null || target.address === NULL_ADDRESS) {
+  if (target === null) {
     hover.setPointerArrow(null)
     return
   }
@@ -150,16 +149,16 @@ function handleHoverPointerLink(target: Loc | null, source: Loc) {
 /** Pointer-link click navigates the byte-view selection — numeric state, so
  *  only byte-backed non-NULL targets select. */
 function handleClickPointer(loc: Loc) {
-  if (loc.address !== null && loc.address !== NULL_ADDRESS)
+  if (loc.address !== null)
     emit('selectCell', loc.address)
 }
 
 function isStatementLhs(loc: Loc): boolean {
-  return loc.address !== null && !!props.statementLhsAddresses?.has(loc.address)
+  return statementHighlights.isWrite(loc)
 }
 
 function isStatementRhs(loc: Loc): boolean {
-  return loc.address !== null && !!props.statementRhsAddresses?.has(loc.address)
+  return statementHighlights.isRead(loc)
 }
 
 // Scroll highlighted cell into view
@@ -175,7 +174,7 @@ function columnOf(loc: Loc): 'stack' | 'heap' | null {
 }
 
 watch(hover.loc, (loc) => {
-  if (loc === null || loc.address === NULL_ADDRESS || !containerRef.value)
+  if (loc === null || !containerRef.value)
     return
   // Suppress self-column scroll: if hover originated in this column's
   // AllocationMap, don't chase the pointer with auto-scroll.
@@ -266,8 +265,7 @@ watch(hover.fieldLoc, (loc) => {
                         <DSValue
                           :node="field.node"
                           :highlighted-field-loc="hover.fieldLoc.value"
-                          :statement-lhs-addresses="statementLhsAddresses"
-                          :statement-rhs-addresses="statementRhsAddresses"
+
                           @navigate="handleClickPointer"
                           @hover-node="handleHoverPointerStack"
                         />
@@ -288,6 +286,7 @@ watch(hover.fieldLoc, (loc) => {
                       <AddressLink
                         v-if="field.node.kind === 'pointer'"
                         :loc="targetOf(field.node)"
+                        :is-null="field.node.pointer?.isNull"
                         :source-loc="field.node.loc"
                         @navigate="handleClickPointer"
                         @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, field.node.loc)"
@@ -302,8 +301,7 @@ watch(hover.fieldLoc, (loc) => {
                   <DSValue
                     :node="node"
                     :highlighted-field-loc="hover.fieldLoc.value"
-                    :statement-lhs-addresses="statementLhsAddresses"
-                    :statement-rhs-addresses="statementRhsAddresses"
+
                     @navigate="handleClickPointer"
                     @hover-node="handleHoverPointerStack"
                   />
@@ -313,6 +311,7 @@ watch(hover.fieldLoc, (loc) => {
                 <template v-else-if="node.kind === 'pointer'">
                   <AddressLink
                     :loc="targetOf(node)"
+                    :is-null="node.pointer?.isNull"
                     :source-loc="node.loc"
                     @navigate="handleClickPointer"
                     @hover="handleHoverPointerStack($event); handleHoverPointerLink($event, node.loc)"
@@ -354,8 +353,7 @@ watch(hover.fieldLoc, (loc) => {
               :node="node"
               :changed="isChanged(node.loc)"
               :highlighted-field-loc="hover.fieldLoc.value"
-              :statement-lhs-addresses="statementLhsAddresses"
-              :statement-rhs-addresses="statementRhsAddresses"
+
               :class="{
                 'outline outline-2 outline-blue-400': isSelected(node.loc),
                 'border-l-blue-500!': isStatementLhs(node.loc),

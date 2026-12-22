@@ -1,28 +1,12 @@
-<!-- src/components/LanguageSwitcher.vue -->
 <script setup lang="ts">
-import { computed } from 'vue'
-
-export type Language = 'cpp' | 'mips' | 'javascript'
-
-const props = defineProps<{ modelValue: Language }>()
-const emit = defineEmits<{ 'update:modelValue': [value: Language] }>()
-
-const value = computed({
-  get: () => props.modelValue,
-  set: v => emit('update:modelValue', v),
-})
+defineProps<{ languages: readonly { id: string, displayName: string }[] }>()
+const value = defineModel<string>({ required: true })
 </script>
 
 <template>
-  <select v-model="value" class="border border-gray-300 rounded bg-transparent px-2 py-1 text-sm dark:border-gray-700">
-    <option value="cpp">
-      C++
-    </option>
-    <option value="mips">
-      MIPS
-    </option>
-    <option value="javascript">
-      JavaScript
+  <select v-model="value" aria-label="Programming language" class="border border-gray-300 rounded bg-transparent px-2 py-1 text-sm dark:border-gray-700">
+    <option v-for="language in languages" :key="language.id" :value="language.id">
+      {{ language.displayName }}
     </option>
   </select>
 </template>

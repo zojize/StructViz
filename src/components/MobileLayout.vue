@@ -3,10 +3,8 @@ import { useTemplateRef } from 'vue'
 
 defineProps<{
   showDetail: boolean
-  /** Whether the active producer has a byte view. When false (the JS
-   *  object-graph producer), the memory-map area isn't mounted — the DS view
-   *  takes the viz tab's full height. */
-  hasMemory: boolean
+  /** Show the byte-memory or scope/object inspector above the graph. */
+  hasInspector: boolean
 }>()
 
 const mobileTab = defineModel<'code' | 'viz'>('mobileTab', { required: true })
@@ -50,7 +48,7 @@ defineExpose({ editorSlot })
 
     <!-- Viz tab -->
     <div v-show="mobileTab === 'viz'" class="min-h-0 flex flex-1 flex-col overflow-hidden" data-testid="mobile-viz-panel">
-      <div v-if="hasMemory" class="h-1/2 overflow-hidden panel-border">
+      <div v-if="hasInspector" class="h-1/2 overflow-hidden panel-border">
         <slot name="memory-map" />
       </div>
       <div class="min-h-0 flex-1 overflow-hidden panel-border">

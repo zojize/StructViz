@@ -1,17 +1,11 @@
 import type { Ref } from 'vue'
 import type { usePlacementEngine } from './usePlacementEngine'
-import type { FieldDirection } from '~/composables/interpreter/types'
 import type { PointerEdge, TreeInfo } from '~/composables/usePointerGraph'
+import type { FieldDirection, ValueDisplayHint } from '~/language-support/contract/display'
 
 interface PointerGraphLike {
-  nodes: Map<string, { structName: string }>
+  nodes: Map<string, { displayHint?: ValueDisplayHint }>
   trees: TreeInfo[]
-}
-
-/** Per-struct visual overrides the placement engine consults. */
-interface StructPlacementMeta {
-  /** Custom gap (px) between this parent struct and its tree children. */
-  arrowSize?: number
 }
 
 interface UseTreePlacementOptions {
@@ -19,8 +13,6 @@ interface UseTreePlacementOptions {
   pointerGraph: Readonly<Ref<PointerGraphLike>>
   /** Map a value's `Loc.key` to its placement key (e.g. `item-${locKey}`). */
   locKeyToPlaceKey: (locKey: string) => string | undefined
-  /** Per-struct visual overrides keyed by struct name. */
-  structMeta?: Record<string, StructPlacementMeta>
 }
 
 interface PlacementItem {
@@ -60,7 +52,7 @@ interface RelayoutOptions<T extends PlacementItem> {
  * `key`, `isPointer`) so callers can pass their own item type.
  */
 export function useTreePlacement(opts: UseTreePlacementOptions) {
-  const { placement, pointerGraph, locKeyToPlaceKey, structMeta } = opts
+  const { placement, pointerGraph, locKeyToPlaceKey } = opts
 
   /**
    * Track tree structure for change detection:
@@ -188,7 +180,7 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
     const leftChildren = children.filter(c => c.direction === 'left')
     const dynamicChildren = children.filter(c => c.direction === 'dynamic')
 
-    const arrowSizeOverride = structMeta?.[parentNode.structName]?.arrowSize
+    const arrowSizeOverride = parentNode.displayHint?.arrowSize
 
     // Subtree leaf count — used in place of the physical card height so each
     // branch reserves Y-space proportional to its descendants. Without this,

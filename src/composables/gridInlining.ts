@@ -19,7 +19,7 @@
 // except cell refs that are themselves inlined (so their targets vanish too).
 // Hence every arrow that DataStructureView drops for a suppressed card is
 // exactly one whose visual endpoint was replaced by the inline rendering.
-import type { ValueNode } from './adapters/values'
+import type { ValueNode } from '../language-support/contract/values'
 
 export interface GridInlining {
   /** Root cards swallowed into a grid card — filter these out of placement. */

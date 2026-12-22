@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { MemoryRegionView } from '~/composables/adapters/types'
+import type { MemoryRegionView } from '~/language-support/contract/adapter'
 import { refThrottled, useElementSize, useVirtualList } from '@vueuse/core'
 import { computed, nextTick, onActivated, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
+import { useActiveAdapter } from '~/language-support/injection'
 import ByteMapOverlay from './ByteMapOverlay.vue'
 import { computeBytesPerRow } from './layoutMath'
 import MemoryMapByteRow from './MemoryMapByteRow.vue'
@@ -120,7 +120,7 @@ function scrollToAddress(address: number, retries = 60) {
 // Heap's interesting bytes sit at the high end (allocations grow downward).
 // Snap to the last row on width change and on KeepAlive re-activation. Other
 // regions get the natural top-anchored scroll position.
-const isHeapStyle = computed(() => props.region.id === 'heap')
+const isHeapStyle = computed(() => props.region.scrollAnchor === 'end')
 watch(bytesPerRow, (bpr) => {
   if (bpr <= 0 || !isHeapStyle.value)
     return
@@ -133,8 +133,7 @@ onActivated(() => {
 })
 
 // ---- Initial scroll: either the caller-provided address (auto-promoted
-//      regions land on their first non-zero content) or the legacy MIPS
-//      hack for stack-rooted-at-0 columns. ----
+//      regions land on their first content) or the producer's region hint. ----
 let initialScrolled = false
 watch(
   () => props.initialScrollAddress,
@@ -149,10 +148,9 @@ watch(
   { immediate: true },
 )
 onMounted(() => {
-  if (props.region.id !== 'stack' || props.region.base !== 0)
+  if (props.region.initialAddress == null)
     return
-  // Only the "stack region rooted at 0" case (cpp) wants this
-  // hack; SPIM's stack has a meaningful base anchored to $sp already.
+  // Apply the producer's preferred viewport once the row width is measured.
   const tryScroll = (frames: number) => {
     if (initialScrolled)
       return
@@ -161,9 +159,9 @@ onMounted(() => {
         requestAnimationFrame(() => tryScroll(frames - 1))
       return
     }
-    const targetAddr = 100
+    const targetAddr = props.region.initialAddress!
     if (targetAddr < props.region.base + props.region.size) {
-      const targetRow = Math.max(0, Math.floor(targetAddr / bytesPerRow.value) - 1)
+      const targetRow = Math.max(0, Math.floor((targetAddr - props.region.base) / bytesPerRow.value) - 1)
       scrollTo(targetRow)
     }
     initialScrolled = true

@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
-import { byteLoc, sameLoc } from '~/composables/adapters/values'
-import { formatLoc } from '~/composables/interpreter/helpers'
-import { NULL_ADDRESS } from '~/composables/interpreter/types'
+import { useStatementHighlights } from '~/composables/useStatementHighlights'
+import { sameLoc } from '~/language-support/contract/values'
+import { formatLoc } from '~/visualization/values'
 
 const props = defineProps<{
   /** Root value node for this heap allocation (struct, array, or scalar). */
   node: ValueNode
   changed?: boolean
   highlightedFieldLoc?: Loc | null
-  statementLhsAddresses?: ReadonlySet<number>
-  statementRhsAddresses?: ReadonlySet<number>
 }>()
 
 const emit = defineEmits<{
@@ -26,6 +24,8 @@ const emit = defineEmits<{
    *  so only byte-backed roots emit. */
   clickCell: [address: number]
 }>()
+
+const statementHighlights = useStatementHighlights()
 
 const structName = computed(() => props.node.kind === 'struct' ? props.node.typeLabel : null)
 
@@ -64,16 +64,16 @@ function isHighlighted(n: ValueNode): boolean {
 }
 
 function isLhs(n: ValueNode): boolean {
-  return n.loc.address !== null && (props.statementLhsAddresses?.has(n.loc.address) ?? false)
+  return statementHighlights.isWrite(n.loc)
 }
 
 function isRhs(n: ValueNode): boolean {
-  return n.loc.address !== null && (props.statementRhsAddresses?.has(n.loc.address) ?? false)
+  return statementHighlights.isRead(n.loc)
 }
 
 /** Pointer target loc (byte-NULL when the pointer view is unreadable). */
 function targetOf(n: ValueNode): Loc {
-  return n.pointer?.target ?? byteLoc(NULL_ADDRESS)
+  return n.pointer?.target ?? { key: 'unreadable', address: null }
 }
 
 function onCellClick() {
@@ -116,6 +116,7 @@ function onCellClick() {
         <AddressLink
           v-if="field.node.kind === 'pointer'"
           :loc="targetOf(field.node)"
+          :is-null="field.node.pointer?.isNull"
           :source-loc="field.node.loc"
           @navigate="emit('clickPointer', $event)"
           @hover="emit('hoverPointer', $event, field.node.loc)"
@@ -129,8 +130,7 @@ function onCellClick() {
       <DSValue
         :node="node"
         :highlighted-field-loc="highlightedFieldLoc"
-        :statement-lhs-addresses="statementLhsAddresses"
-        :statement-rhs-addresses="statementRhsAddresses"
+
         @navigate="emit('clickPointer', $event)"
       />
     </template>
@@ -141,6 +141,7 @@ function onCellClick() {
         <AddressLink
           v-if="node.kind === 'pointer'"
           :loc="targetOf(node)"
+          :is-null="node.pointer?.isNull"
           :source-loc="node.loc"
           @navigate="emit('clickPointer', $event)"
           @hover="emit('hoverPointer', $event, node.loc)"

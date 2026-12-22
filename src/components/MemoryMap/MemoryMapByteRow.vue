@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
+import { useActiveAdapter } from '~/language-support/injection'
 import MemoryMapByteCell from './MemoryMapByteCell.vue'
 
 const props = defineProps<{
@@ -37,10 +37,11 @@ const cells = computed(() => {
     // row's first cell never gets one; the row boundary already delimits it.
     const wordStart = addr % 4 === 0 && addr !== props.rowStart
     if (addr >= props.bufferLength) {
-      return { addr, inBuffer: false, isNull: false, byte: 0, hasAllocation: false, isPadding: false, isDead: false, isBoundary: false, isLive: false, kind: null, wordStart }
+      return { addr, inBuffer: false, reservedLabel: null, byte: 0, hasAllocation: false, isPadding: false, isDead: false, isBoundary: false, isLive: false, kind: null, wordStart }
     }
-    if (addr === 0) {
-      return { addr, inBuffer: true, isNull: true, byte: 0, hasAllocation: false, isPadding: false, isDead: false, isBoundary: false, isLive: false, kind: null, wordStart }
+    const reserved = memory?.reserved?.find(span => addr >= span.base && addr < span.base + span.size)
+    if (reserved) {
+      return { addr, inBuffer: true, reservedLabel: reserved.label, byte: 0, hasAllocation: false, isPadding: false, isDead: false, isBoundary: false, isLive: false, kind: null, wordStart }
     }
     // Owning leaf node (null for unallocated / dead / MIPS). `root.loc.address`
     // is the top-level allocation base — a boundary when it equals this byte.
@@ -49,7 +50,7 @@ const cells = computed(() => {
     return {
       addr,
       inBuffer: true,
-      isNull: false,
+      reservedLabel: null,
       byte: memory?.readByte(addr) ?? 0,
       hasAllocation: node !== null,
       isPadding,
@@ -82,13 +83,13 @@ const addrLabel = computed(() => {
 
     <!-- 8 byte cells side-by-side -->
     <template v-for="cell in cells" :key="cell.addr">
-      <!-- NULL sentinel cell (addr 0) — non-interactive gray badge -->
+      <!-- Producer-defined reserved storage — non-interactive badge -->
       <div
-        v-if="cell.isNull"
+        v-if="cell.reservedLabel"
         class="h-7 w-8 flex shrink-0 items-center justify-center"
       >
         <span class="rounded bg-gray-200 px-0.5 py-0.5 text-[8px] text-gray-500 leading-none dark:bg-gray-700 dark:text-gray-400">
-          NULL
+          {{ cell.reservedLabel }}
         </span>
       </div>
 

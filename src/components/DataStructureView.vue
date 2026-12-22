@@ -1,47 +1,40 @@
 <script setup lang="ts">
-import type { Loc, ValueNode } from '~/composables/adapters/values'
-import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
+import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/language-support/contract/display'
+import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
 import CanvasArrow from '~/components/CanvasArrow.vue'
 import DSValue from '~/components/DSValue.vue'
-import { useCppInternals } from '~/composables/adapters/cppInternals'
-import { useActiveAdapter } from '~/composables/adapters/registry'
 import { computeGridInlining } from '~/composables/gridInlining'
-import { formatLoc, resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { useObjectInspection } from '~/composables/useObjectInspection'
 import { usePannableCanvas } from '~/composables/usePannableCanvas'
 import { usePlacementEngine } from '~/composables/usePlacementEngine'
 import { usePointerGraph } from '~/composables/usePointerGraph'
+import { useStatementHighlights } from '~/composables/useStatementHighlights'
 import { useTreePlacement } from '~/composables/useTreePlacement'
+import { useActiveAdapter } from '~/language-support/injection'
+import { formatLoc, resolvePointerArrow } from '~/visualization/values'
 
 const props = defineProps<{
   /** Selected root loc (Loc-keyed, design §4). Byte producers pass byteLoc;
    *  the JS producer passes a card's synthetic `#id`/`f<id>:<name>` Loc. */
   selectedLoc?: Loc | null
-  statementLhsAddresses?: ReadonlySet<number>
-  statementRhsAddresses?: ReadonlySet<number>
 }>()
 
 const emit = defineEmits<{
   selectNode: [loc: Loc]
 }>()
 
+const statementHighlights = useStatementHighlights()
+
 /** Hysteresis threshold for pointer-card relocation: only move a placed
  *  pointer when the improvement exceeds this many pixels, so small target
  *  nudges don't thrash the pointer back and forth. */
 const RELOCATION_HYSTERESIS = 40
 
-// useCppInternals is retained only for per-struct display metadata
-// (structMeta: arrowAnchor / arrowSize), which has no values-lens equivalent.
-// Every value read (roots, pointer targets, arrows) routes through the values
-// lens. This view mounts for any non-disassembly language — cpp AND javascript
-// (index.vue renders DisassemblyView only when the adapter exposes a
-// disassembly lens, i.e. MIPS). internals is the cpp interpreter context, so
-// it's absent/irrelevant under javascript; every read below null-guards with
-// `internals?.` (structMeta is a cpp-only concern the JS producer never sets).
-const internals = useCppInternals()
 const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
+const inspection = useObjectInspection()
 const pointerGraph = usePointerGraph(() => adapter.value.values)
 
 /** Top-level value roots (stack locals, dimmed caller frames, globals, heap). */
@@ -62,11 +55,11 @@ function isNodeSelected(loc: Loc): boolean {
 }
 
 function isStatementLhs(loc: Loc): boolean {
-  return loc.address !== null && (props.statementLhsAddresses?.has(loc.address) ?? false)
+  return statementHighlights.isWrite(loc)
 }
 
 function isStatementRhs(loc: Loc): boolean {
-  return loc.address !== null && (props.statementRhsAddresses?.has(loc.address) ?? false)
+  return statementHighlights.isRead(loc)
 }
 
 function hasCodeHighlight(loc: Loc): boolean {
@@ -85,6 +78,7 @@ const canvasRef = shallowRef<HTMLElement | null>(null)
 const contentRef = shallowRef<HTMLElement | null>(null)
 
 // Forward-declare placement so onDragEnd can reference it
+const manualPositions = new Map<string, { x: number, y: number }>()
 let placementRef: ReturnType<typeof usePlacementEngine> | undefined
 
 // One-shot flag set by onDragEnd; consumed (and reset) by onUpdated to skip
@@ -117,12 +111,13 @@ const {
   hasContent: () => hasContent.value,
   onDragEnd(key, dx, dy) {
     const pos = placementRef?.getPosition(key)
-    if (pos)
+    if (pos) {
       placementRef?.setPosition(key, pos.x + dx, pos.y + dy)
-    // The drag commits a position that the next triggered relayout is free
-    // to override — we no longer track user drags as sticky. Suppress the
-    // one-shot auto-relayout so the dropped position survives at least the
-    // immediate bounds-change reaction (feels less teleporty).
+      if (inspection?.enabled.value)
+        manualPositions.set(key, { x: pos.x + dx, y: pos.y + dy })
+    }
+    // Scope/object graphs preserve manual positions across execution. Other
+    // producers retain their automatic layout policy after the immediate drop.
     suppressAutoPanOnce = true
   },
   contentBounds: () => placementRef?.getContentBounds() ?? null,
@@ -145,10 +140,12 @@ placementRef = placement
  *  a grid card, and which pointer leaves render their target inline. Pure over
  *  the values lens; `referrersOf` is memoized per version so the per-target
  *  call inside the walk is cheap. */
-const gridInlining = computed(() => computeGridInlining(
-  roots.value,
-  target => adapter.value.values?.referrersOf(target.loc).length ?? 0,
-))
+const gridInlining = computed(() => inspection?.enabled.value
+  ? { inlinedRootKeys: new Set<string>(), inlineTargets: new Map<string, ValueNode>() }
+  : computeGridInlining(
+      roots.value,
+      target => adapter.value.values?.referrersOf(target.loc).length ?? 0,
+    ))
 
 /** Roots that render as their own card: every root MINUS those inlined into a
  *  grid card. The single source of "which cards exist" — the card `v-for`,
@@ -178,7 +175,6 @@ const treePlacement = useTreePlacement({
   placement,
   pointerGraph,
   locKeyToPlaceKey,
-  structMeta: internals?.context.structMeta,
 })
 
 /** Resolve a pointer node's target root loc key, or null if the pointer is
@@ -207,7 +203,7 @@ const placeableItems = computed((): PlaceableItem[] =>
 )
 
 function measureAndPlace(): NodeListOf<HTMLElement> | null {
-  return treePlacement.relayout({
+  const elements = treePlacement.relayout({
     contentEl: contentRef.value,
     items: placeableItems.value,
     pointerTargetKey: ({ item }) => {
@@ -217,6 +213,17 @@ function measureAndPlace(): NodeListOf<HTMLElement> | null {
     pointerTargetLocKey: ({ item }) => pointerTargetRootKey(item),
     relocationHysteresis: RELOCATION_HYSTERESIS,
   })
+  for (const [key, pos] of manualPositions) {
+    if (!placeableItems.value.some(item => item.key === key)) {
+      manualPositions.delete(key)
+    }
+    else {
+      const current = placement.getPosition(key)
+      if (current?.x !== pos.x || current?.y !== pos.y)
+        placement.setPosition(key, pos.x, pos.y)
+    }
+  }
+  return elements
 }
 
 /** Snapshot of content bounds before placement, used to detect layout shifts */
@@ -254,7 +261,7 @@ onUpdated(() => nextTick(() => {
       const renderedBottom = panOffset.y + bounds.maxY * z
       const overflows = renderedLeft < 0 || renderedTop < 0
         || renderedRight > cw || renderedBottom > ch
-      if (!suppressAutoPanOnce && overflows) {
+      if (!suppressAutoPanOnce && !manualPositions.size && overflows) {
         autoRelayoutInPlace()
         autoScaleToFit()
         // Relayout + scale moved positions → bounds key stored above is now
@@ -368,7 +375,7 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
 
   function targetAnchor(toKey: string): ArrowAnchor | undefined {
     const node = graph.nodes.get(toKey)
-    return node ? internals?.context.structMeta[node.structName]?.arrowAnchor : undefined
+    return node?.displayHint?.arrowAnchor
   }
 
   interface EdgeIn { from: Loc, to: Loc, fromField: Loc, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
@@ -435,10 +442,10 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
 function measureFieldY(parentKey: string, fieldLoc: Loc): number | undefined {
   if (!contentRef.value)
     return undefined
-  const parentEl = contentRef.value.querySelector<HTMLElement>(`[data-place-key="${parentKey}"]`)
+  const parentEl = contentRef.value.querySelector<HTMLElement>(`[data-place-key="${CSS.escape(parentKey)}"]`)
   if (!parentEl)
     return undefined
-  const fieldEl = parentEl.querySelector<HTMLElement>(`[data-field-addr="${fieldLoc.key}"]`)
+  const fieldEl = parentEl.querySelector<HTMLElement>(`[data-field-addr="${CSS.escape(fieldLoc.key)}"]`)
   if (!fieldEl)
     return undefined
 
@@ -469,8 +476,8 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
 
   const adjustedFromPos = fromPos ? { x: fromPos.x + fromDelta.x, y: fromPos.y + fromDelta.y } : { x: 0, y: 0 }
   const adjustedFromSize = fromSize ?? { w: 0, h: 0 }
-  // Dynamic arrows don't use field-aligned Y — they use nearest border
-  const fromFieldY = edge.direction !== 'dynamic' ? measureFieldY(edge.fromKey, edge.fieldLoc) : undefined
+  // Object references retain their field anchor even with dynamic routing.
+  const fromFieldY = edge.direction !== 'dynamic' || inspection?.enabled.value ? measureFieldY(edge.fromKey, edge.fieldLoc) : undefined
 
   const common = {
     direction: edge.direction,
@@ -498,6 +505,7 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
 
   return {
     fieldLoc: edge.fieldLoc,
+    isSelf: edge.fromKey === edge.toKey,
     isCycle: edge.isCycle,
     isDangling: false as const,
     fromPos: adjustedFromPos,
@@ -513,6 +521,7 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
 // ---- Auto-layout ----
 
 function autoLayout() {
+  manualPositions.clear()
   // Clear positions (keep sizes) so measureAndPlace re-places from scratch.
   // Call measureAndPlace immediately so the re-render sees final positions
   // directly — no flash at (0,0).
@@ -585,6 +594,10 @@ watch(() => props.selectedLoc, (loc) => {
  *  a setPointerArrow so MemoryMap's arrow overlay lights up with primary
  *  emphasis for the same pointer. */
 function onArrowHoverField(fieldLoc: Loc | null) {
+  if (inspection?.enabled.value) {
+    inspection.inspect(fieldLoc)
+    return
+  }
   hover.setField(fieldLoc)
   if (fieldLoc === null) {
     hover.setPointerArrow(null)
@@ -594,6 +607,10 @@ function onArrowHoverField(fieldLoc: Loc | null) {
 }
 
 function onItemEnter(node: ValueNode) {
+  if (inspection?.enabled.value) {
+    inspection.inspect(node.loc)
+    return
+  }
   hover.setHover(node.loc, 'ds')
   // Hovering a primitive pointer card mirrors the effect of hovering its
   // byte in ByteMap — MemoryMap draws the primary arrow.
@@ -602,6 +619,10 @@ function onItemEnter(node: ValueNode) {
 }
 
 function onItemLeave() {
+  if (inspection?.enabled.value) {
+    inspection.inspect(null)
+    return
+  }
   hover.setHover(null, null)
 }
 
@@ -618,6 +639,12 @@ function onNavigate(loc: Loc) {
 function isArrowSourceItem(node: ValueNode): boolean {
   return node.kind === 'pointer' && hover.fieldLoc.value?.key === node.loc.key
 }
+
+watch(() => adapter.value, () => manualPositions.clear())
+watch(() => roots.value.length, (count) => {
+  if (!count)
+    manualPositions.clear()
+})
 
 // ---- Color/shape for types ----
 
@@ -716,8 +743,10 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
         :data-place-key="`item-${node.loc.key}`"
         class="cursor-pointer border-2 rounded p-1.5 text-xs font-mono transition-colors"
         :class="[
-          kindColors[node.kind],
-          kindBg[node.kind],
+          node.displayHint?.container === 'mapping' ? 'border-amber-400 dark:border-amber-500' : kindColors[node.kind],
+          node.displayHint?.container === 'mapping' ? 'bg-amber-500/5' : kindBg[node.kind],
+          inspection?.active.value?.pointer?.targetRoot?.loc.key === node.loc.key ? 'outline outline-2 outline-orange-400 bg-orange-500/10!' : '',
+          inspection?.activeLoc.value?.key === node.loc.key ? 'ring-1 ring-purple-400/60 bg-purple-500/10!' : '',
           isNodeSelected(node.loc) ? 'outline outline-2 outline-blue-400' : '',
           isHoverBoosted(node.loc) ? 'bg-blue-500/20!' : '',
           !isHoverBoosted(node.loc) && isStatementLhs(node.loc) ? 'bg-blue-500/10!' : '',
@@ -727,7 +756,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
           node.scope === 'caller' ? 'opacity-40' : '',
         ]"
         :style="getItemStyle(`item-${node.loc.key}`)"
-        @click="!didDrag && onNavigate(node.loc)"
+        @click="!didDrag && (inspection?.enabled.value ? inspection.pin(node.loc) : onNavigate(node.loc))"
         @pointerenter="onItemEnter(node)"
         @pointerleave="onItemLeave()"
       >
@@ -738,9 +767,9 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
         <DSValue
           :node="node"
           :inline-targets="gridInlining.inlineTargets"
-          :highlighted-field-loc="hover.fieldLoc.value"
-          :statement-lhs-addresses="statementLhsAddresses"
-          :statement-rhs-addresses="statementRhsAddresses"
+          :suppress-click="didDrag"
+          :highlighted-field-loc="inspection?.enabled.value ? inspection.activeLoc.value : hover.fieldLoc.value"
+
           @navigate="onNavigate"
           @hover-node="hover.setHover($event, 'ds')"
         />
@@ -753,6 +782,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
           v-for="edge in arrowEdges"
           :key="edge.id"
           v-bind="getArrowProps(edge)"
+          :highlighted="inspection?.enabled.value && inspection.activeLoc.value?.key === edge.fieldLoc.key"
           @hover-field="onArrowHoverField"
         />
       </svg>

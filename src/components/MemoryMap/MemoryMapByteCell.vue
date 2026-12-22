@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { byteLoc } from '~/composables/adapters/values'
+import { byteLoc } from '~/language-support/contract/values'
 
 /** Byte-cell colour kinds — the subset of value-node kinds the byte view tints. */
 type Kind = 'int' | 'float' | 'char' | 'bool' | 'pointer' | 'struct' | 'array'

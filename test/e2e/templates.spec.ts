@@ -17,9 +17,9 @@ import { expect, test } from '@playwright/test'
 // Both shapes are language-specific but stable across font/zoom/animation drift.
 
 const thisDir = dirname(fileURLToPath(import.meta.url))
-const cppTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'general')
-const mipsTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'mips')
-const jsTemplatesDir = join(thisDir, '..', '..', 'src', 'templates', 'javascript')
+const cppTemplatesDir = join(thisDir, '..', '..', 'src', 'languages', 'cpp', 'templates')
+const mipsTemplatesDir = join(thisDir, '..', '..', 'src', 'languages', 'mips', 'templates')
+const jsTemplatesDir = join(thisDir, '..', '..', 'src', 'languages', 'javascript', 'templates')
 
 const cppTemplates = readdirSync(cppTemplatesDir)
   .filter(f => f.endsWith('.cpp'))

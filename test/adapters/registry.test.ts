@@ -1,15 +1,17 @@
 // test/adapters/registry.test.ts
 import type { Ref } from 'vue'
-import type { AdapterEvent, AdapterHandle } from '../../src/composables/adapters/types'
+import type { AdapterEvent, AdapterHandle } from '../../src/language-support/contract/adapter'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, ref, shallowRef } from 'vue'
-import { provideAdapterRegistry, useActiveAdapter } from '../../src/composables/adapters/registry'
+import { provideAdapterRegistry, useActiveAdapter } from '../../src/language-support/injection'
 
 function makeStubAdapter(id: string): AdapterHandle {
   return {
     id,
-    contractVersion: 2,
+    contractVersion: 3,
+    source: null,
+    lastStep: shallowRef({ reads: [], writes: [], changes: [] }),
     state: {
       halted: false,
       pc: null,

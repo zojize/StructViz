@@ -2,10 +2,10 @@
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
-import { useActiveAdapter } from '~/composables/adapters/registry'
-import { arrowOf, byteLoc } from '~/composables/adapters/values'
-import { resolvePointerArrow } from '~/composables/interpreter/helpers'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
+import { byteLoc } from '~/language-support/contract/values'
+import { useActiveAdapter } from '~/language-support/injection'
+import { arrowOf, resolvePointerArrow } from '~/visualization/values'
 import AllocationMap from './AllocationMap.vue'
 import ArrowOverlay from './ArrowOverlay.vue'
 import ByteMap from './ByteMap.vue'
@@ -215,8 +215,6 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         <AllocationMap
           v-if="mode === 'allocation'"
           :changed-addresses="changedAddresses ?? new Set()"
-          :statement-lhs-addresses="statementLhsAddresses"
-          :statement-rhs-addresses="statementRhsAddresses"
           :selected-address="selectedAddress"
           @select-cell="emit('selectCell', $event)"
         />

@@ -1,17 +1,32 @@
 # StructViz
 
-An interactive C++ data structure visualizer. Write C++ code, step through it statement by statement, and watch structs, pointers, and memory come alive.
+An interactive data structure visualizer for C++, JavaScript, and MIPS. Step through code and inspect values, references, memory, and registers supported by each runtime.
 
 > **Note:** StructViz interprets a subset of C++ — not the full language, but enough to visualize common data structures and algorithms.
 
 ## Features
 
 - **Step-by-step execution** — run, pause, step, and reset with adjustable speed
-- **Memory map** — side-by-side stack and heap view with real-time updates
+- **Memory map** — side-by-side stack and heap view for byte-addressed languages
+- **Scope and object inspector** — current/caller/module bindings, live objects, hover reference arrows, source highlights, and click-to-pin inspection for JavaScript
 - **Data structure canvas** — draggable cards with SVG arrows showing pointer relationships
 - **Tree-aware layout** — automatic detection and placement of tree/graph structures via pointer analysis
 - **Current-expression highlighting** — see which variables are being read/written at each step
 - **Annotation system** — customize arrow rendering with JSDoc-like comments on struct fields
+
+## Scope and object inspection
+
+Select **JavaScript → scope-layers** for the live rounded scope view, or
+**scope-and-objects** to explore shared objects, class instances,
+shadowed names and cycles. Hover a binding or field to trace its target; click to
+pin it through execution steps. Drag graph cards to arrange objects, use the
+background to pan, and use the zoom or Auto-layout controls to adjust the view.
+**Scope layers** displays each live call as nested rounded rectangles, using the
+same object cards. Shared global projections preserve object IDs across calls.
+Use **Active call** to focus, or switch to **Inspector** for the table and graph.
+Plain objects use key/value tables; class instances use named attribute cards.
+The JavaScript runtime supports a teaching subset, including basic constructors;
+see [JavaScript support](src/languages/javascript/README.md) for its limits.
 
 ## Supported C++ Subset
 
@@ -44,6 +59,13 @@ struct ListNode {
 | `@arrow-color`          | field  | any CSS color                                 | Custom arrow color                        |
 | `@arrow-anchor`         | struct | `center` `closest`                            | Where arrows land on the target           |
 | `@arrow-size`           | struct | number (px)                                   | Gap between connected items               |
+
+## Language architecture
+
+Each language lives in `src/languages/<id>/`, including its runtime integration,
+source analysis, templates, assets, and tests. Shared views consume the capability
+contract in `src/language-support/contract/`. See
+[Adding a language](src/language-support/README.md) for the interface and lifecycle.
 
 ## Development
 

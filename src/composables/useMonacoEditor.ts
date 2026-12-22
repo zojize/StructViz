@@ -1,60 +1,20 @@
 import type { Ref } from 'vue'
-import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { SourceRange } from '~/language-support/contract/source'
 import { useEventListener } from '@vueuse/core'
 // @ts-expect-error: no types
 import { constrainedEditor } from 'constrained-editor-plugin'
 import * as monaco from 'monaco-editor'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { registerMipsLanguage } from './monacoMips'
-
-registerMipsLanguage()
 
 interface UseMonacoEditorOptions {
   container: Ref<HTMLElement | null>
   prefixCode?: Ref<string>
   code: Ref<string>
-  /**
-   * Source language for syntax highlighting. Defaults to 'cpp'. Switching
-   *  this (e.g. cpp ⇄ mips ⇄ javascript on the LanguageSwitcher) re-tokenizes
-   *  the existing model in place via `setModelLanguage` rather than
-   *  recreating the editor. 'javascript' is one of Monaco's built-in
-   *  languages (like 'cpp') — no custom tokenizer registration needed
-   *  (contrast 'mips', which requires `registerMipsLanguage()` above).
-   */
-  language?: Ref<'cpp' | 'mips' | 'javascript'>
-}
-
-/**
- * Walk a Tree-sitter subtree and collect all `identifier` nodes matching the
- * given name. This naturally excludes field accesses (`field_identifier` after
- * `->` / `.`) and struct field declarations.
- */
-export function collectVariableIdentifiers(root: SyntaxNode, variableName: string): SyntaxNode[] {
-  const ids: SyntaxNode[] = []
-  const walk = (n: SyntaxNode) => {
-    if (n.type === 'identifier' && n.text === variableName)
-      ids.push(n)
-    for (let i = 0; i < n.childCount; i++)
-      walk(n.child(i)!)
-  }
-  walk(root)
-  return ids
-}
-
-/**
- * Find the nearest enclosing function node, or the tree root. Handles both
- * cpp (`function_definition`) and JS (`function_declaration`) so the AST
- * def-use variable highlight scopes correctly in either grammar.
- */
-export function findEnclosingFunction(node: SyntaxNode): SyntaxNode {
-  let fn: SyntaxNode | null = node
-  while (fn && fn.type !== 'function_definition' && fn.type !== 'function_declaration')
-    fn = fn.parent
-  return fn ?? node.tree.rootNode
+  language: Ref<string>
 }
 
 export function useMonacoEditor(options: UseMonacoEditorOptions) {
-  const { container, prefixCode = ref(''), code, language = ref<'cpp' | 'mips' | 'javascript'>('cpp') } = options
+  const { container, prefixCode = ref(''), code, language } = options
 
   const editor = shallowRef<monaco.editor.IStandaloneCodeEditor>()
   const decorations = shallowRef<monaco.editor.IEditorDecorationsCollection>()
@@ -156,47 +116,21 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
 
   let lastFunctionLine: number | undefined
 
-  function highlightCurrentNode(node: SyntaxNode | undefined) {
-    if (!node || !editor.value)
-      return
-
-    const { startPosition, endPosition } = node
-    highlightRange(
-      startPosition.row + 1,
-      startPosition.column + 1,
-      endPosition.row + 1,
-      endPosition.column + 1,
-      'bg-yellow-500 bg-op-20',
-    )
-
-    // Find the enclosing function definition
-    let parent = node.parent
-    while (parent) {
-      if (parent.type === 'function_definition') {
-        const funcLine = parent.startPosition.row + 1
-        if (lastFunctionLine !== undefined && funcLine !== lastFunctionLine) {
-          // Entered a different function — scroll to it
-          editor.value.revealLineInCenter(funcLine)
-        }
-        lastFunctionLine = funcLine
-        break
-      }
-      parent = parent.parent
-    }
-  }
-
-  function highlightCurrentLine(lineNum: number | undefined) {
-    if (!lineNum || !editor.value)
+  function highlightCurrentRange(range: SourceRange, functionLine?: number) {
+    if (!editor.value)
       return
     decorations.value?.clear()
     decorations.value?.append([{
-      range: new monaco.Range(lineNum, 1, lineNum, 1),
-      options: {
-        isWholeLine: true,
-        className: 'bg-yellow-500 bg-op-20',
-      },
+      range: new monaco.Range(range.startLine, range.startColumn, range.endLine, range.endColumn),
+      options: { isWholeLine: range.wholeLine ?? false, className: 'bg-yellow-500 bg-op-20' },
     }])
-    editor.value.revealLineInCenterIfOutsideViewport(lineNum)
+    if (range.wholeLine)
+      editor.value.revealLineInCenterIfOutsideViewport(range.startLine)
+    if (functionLine !== undefined) {
+      if (lastFunctionLine !== undefined && functionLine !== lastFunctionLine)
+        editor.value.revealLineInCenter(functionLine)
+      lastFunctionLine = functionLine
+    }
   }
 
   /**
@@ -253,16 +187,8 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     zoneId = null
   }
 
-  function highlightError(node: SyntaxNode, message: string) {
-    const { startPosition, endPosition } = node
-    highlightRange(
-      startPosition.row + 1,
-      startPosition.column + 1,
-      endPosition.row + 1,
-      endPosition.column + 1,
-      'bg-red-500 bg-op-20',
-      message,
-    )
+  function highlightError(range: SourceRange, message: string) {
+    highlightRange(range.startLine, range.startColumn, range.endLine, range.endColumn, 'bg-red-500 bg-op-20', message)
   }
 
   function resetTracking() {
@@ -289,73 +215,24 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
       varDecorations.value = ed.createDecorationsCollection()
   })
 
-  function highlightVariable(variableName: string | null, scopeNode?: SyntaxNode) {
+  function highlightVariableRanges(ranges: readonly SourceRange[]) {
     varDecorations.value?.clear()
-    if (!variableName || !editor.value)
-      return
-
-    // Use AST-based def-use analysis when a scope node is available
-    if (scopeNode) {
-      const searchRoot = findEnclosingFunction(scopeNode)
-      const ids = collectVariableIdentifiers(searchRoot, variableName)
-
-      if (ids.length > 0) {
-        varDecorations.value?.append(
-          ids.map(id => ({
-            range: new monaco.Range(
-              id.startPosition.row + 1,
-              id.startPosition.column + 1,
-              id.endPosition.row + 1,
-              id.endPosition.column + 1,
-            ),
-            options: {
-              isWholeLine: false,
-              className: 'bg-cyan-500 bg-op-30',
-            },
-          })),
-        )
-      }
-      return
-    }
-
-    // Fallback: regex-based matching when no AST is available
-    const model = editor.value.getModel()
-    if (!model)
-      return
-
-    const matches = model.findMatches(
-      `\\b${variableName}\\b`,
-      false,
-      true,
-      true,
-      null,
-      false,
-    )
-
-    if (matches.length > 0) {
-      varDecorations.value?.append(
-        matches.map(m => ({
-          range: m.range,
-          options: {
-            isWholeLine: false,
-            className: 'bg-cyan-500 bg-op-30',
-          },
-        })),
-      )
-    }
+    varDecorations.value?.append(ranges.map(range => ({
+      range: new monaco.Range(range.startLine, range.startColumn, range.endLine, range.endColumn),
+      options: { isWholeLine: false, className: 'bg-cyan-500 bg-op-30' },
+    })))
   }
 
   return {
     editor: editor as Readonly<typeof editor>,
     completeCode,
-    highlightCurrentNode,
-    highlightCurrentLine,
+    highlightCurrentRange,
     highlightError,
     clearHighlight,
     resetTracking,
     setReadOnly,
     setTemplateCode,
-    highlightVariable,
+    highlightVariableRanges,
     showForeignCodeZone,
     hideForeignCodeZone,
   }

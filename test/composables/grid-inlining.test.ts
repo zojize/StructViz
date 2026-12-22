@@ -4,7 +4,7 @@
 // ValueNode fixtures + a referrerCount oracle, it returns the two lookup shapes
 // DataStructureView needs (which roots to suppress; which pointer leaves render
 // their target inline). Cases mirror the brief's a–h matrix.
-import type { GridLayoutHint, Loc, PointerView, ValueNode } from '~/composables/adapters/values'
+import type { GridLayoutHint, Loc, PointerView, ValueNode } from '~/language-support/contract/values'
 import { describe, expect, it } from 'vitest'
 import { computeGridInlining } from '~/composables/gridInlining'
 

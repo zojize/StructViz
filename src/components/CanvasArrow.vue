@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Loc } from '~/composables/adapters/values'
-import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/composables/interpreter/types'
+import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/language-support/contract/display'
+import type { Loc } from '~/language-support/contract/values'
 import { computed, shallowRef } from 'vue'
 
 const props = defineProps<{
@@ -12,6 +12,8 @@ const props = defineProps<{
    *  so the views can cross-highlight the field by its key. */
   fieldLoc: Loc
   fromFieldY?: number
+  isSelf?: boolean
+  highlighted?: boolean
   isCycle?: boolean
   isDangling?: boolean
   danglingLabel?: string
@@ -80,6 +82,15 @@ const pathData = computed(() => {
     return { startX, startY, endX, endY, path: `M ${startX} ${startY} L ${endX} ${endY}` }
   }
 
+  // A self-reference loops outside its card instead of collapsing to a point.
+  if (props.isSelf) {
+    const startX = props.fromPos.x + props.fromSize.w
+    const startY = props.fromFieldY ?? props.fromPos.y + props.fromSize.h / 2
+    const endX = startX
+    const endY = props.fromPos.y + 6
+    return { startX, startY, endX, endY, path: `M ${startX} ${startY} C ${startX + 48} ${startY + 24}, ${endX + 48} ${endY}, ${endX} ${endY}` }
+  }
+
   const isStraight = props.arrowStyle === 'straight'
 
   // ---- Dynamic: nearest border ----
@@ -89,8 +100,10 @@ const pathData = computed(() => {
     const toCenter = { x: props.toPos.x + props.toSize.w / 2, y: props.toPos.y + props.toSize.h / 2 }
     const fromCenter = { x: props.fromPos.x + props.fromSize.w / 2, y: props.fromPos.y + props.fromSize.h / 2 }
 
-    const start = nearestBorderPoint(fromRect, toCenter)
-    const end = nearestBorderPoint(toRect, fromCenter)
+    const start = props.fromFieldY == null
+      ? nearestBorderPoint(fromRect, toCenter)
+      : { x: toCenter.x < fromCenter.x ? fromRect.x : fromRect.x + fromRect.w, y: props.fromFieldY }
+    const end = nearestBorderPoint(toRect, start)
 
     let path: string
     if (isStraight) {
@@ -189,7 +202,11 @@ const arrowHeadPoints = computed(() => {
   const useLineAngle = props.arrowStyle === 'straight' || dir.value === 'dynamic'
 
   let nx: number, ny: number
-  if (useLineAngle) {
+  if (props.isSelf) {
+    nx = -1
+    ny = 0
+  }
+  else if (useLineAngle) {
     const dx = endX - startX
     const dy = endY - startY
     const len = Math.sqrt(dx * dx + dy * dy) || 1
@@ -233,13 +250,13 @@ const strokeColor = computed(() => {
   if (props.color)
     return props.color
   if (props.isDangling)
-    return hovered.value ? '#fca5a5' : '#f87171'
+    return hovered.value || props.highlighted ? '#fca5a5' : '#f87171'
   if (props.isCycle)
-    return hovered.value ? '#fbbf24' : '#f59e0b'
-  return hovered.value ? '#93c5fd' : '#60a5fa'
+    return hovered.value || props.highlighted ? '#fbbf24' : '#f59e0b'
+  return hovered.value || props.highlighted ? '#93c5fd' : '#60a5fa'
 })
 
-const strokeWidth = computed(() => hovered.value ? 2 : 1.5)
+const strokeWidth = computed(() => hovered.value || props.highlighted ? 2 : 1.5)
 
 function onEnter() {
   hovered.value = true
@@ -253,7 +270,7 @@ function onLeave() {
 </script>
 
 <template>
-  <g>
+  <g :data-reference-source="fieldLoc.key">
     <!-- Invisible wider stroke for easier hover target -->
     <path
       :d="pathData.path"

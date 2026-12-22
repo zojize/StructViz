@@ -1,3 +1,7 @@
+> Current integration: placement consumes `ValueNode`, pointer edges and per-value
+> display hints from `src/language-support/contract/`. The interpreter-specific
+> integration descriptions below are historical; see `src/language-support/README.md`.
+
 # Tree-Aware Placement Engine
 
 Technical documentation for the data structure canvas layout system.
