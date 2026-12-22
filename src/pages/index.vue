@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Loc } from '~/language-support/contract/values'
 import { useHead } from '@unhead/vue'
-import { onClickOutside, useClipboard, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
+import { useClipboard, useEventListener, useIntervalFn, useLocalStorage, useMediaQuery, useTimeoutFn } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import DataStructureView from '~/components/DataStructureView.vue'
 import DesktopLayout from '~/components/DesktopLayout.vue'
@@ -13,10 +13,10 @@ import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
 import MobileLayout from '~/components/MobileLayout.vue'
 import MonacoEditor from '~/components/MonacoEditor.vue'
+import ProgramPicker from '~/components/ProgramPicker.vue'
 import ScopeLayersView from '~/components/ScopeLayers/ScopeLayersView.vue'
 import ScopeObjectView from '~/components/StoreView/ScopeObjectView.vue'
 import Terminal from '~/components/Terminal.vue'
-import { sectionize } from '~/composables/templateSections'
 import { useEditorHighlightBridge } from '~/composables/useEditorHighlightBridge'
 import { provideHoverHighlight } from '~/composables/useHoverHighlight'
 import { provideObjectInspection } from '~/composables/useObjectInspection'
@@ -24,9 +24,8 @@ import { languages } from '~/language-support/catalog'
 import { byteLoc } from '~/language-support/contract/values'
 import { effectBytes } from '~/language-support/effects'
 import { provideAdapterRegistry } from '~/language-support/injection'
-import { readSharedProgram, sharedProgramUrl } from '~/language-support/sharedProgram'
-import { useLanguageSelection } from '~/language-support/useLanguageSelection'
 import { useLanguageSession } from '~/language-support/useLanguageSession'
+import { useProgramDrafts } from '~/language-support/useProgramDrafts'
 import 'splitpanes/dist/splitpanes.css'
 
 useHead({
@@ -34,17 +33,21 @@ useHead({
   meta: [{ name: 'description', content: 'Step through C++, JavaScript and MIPS programs to explore scopes, objects, memory and registers.' }],
 })
 
-const queryParams = new URLSearchParams(window.location.search)
-
-const { language, definition, selectedTemplateName, templateSource } = useLanguageSelection(languages)
-const sharedProgram = queryParams.has('code') ? readSharedProgram(queryParams, languages.map(entry => entry.id)) : null
-// Restore the language before session creation and template watchers so the
-// incoming source is never replaced by the selected language's default template.
-if (sharedProgram?.language)
-  language.value = sharedProgram.language
-const code = useLocalStorage('code', templateSource.value)
-if (sharedProgram)
-  code.value = sharedProgram.code
+const {
+  language,
+  definition,
+  code,
+  documentKey,
+  program,
+  select,
+  hasDraft,
+  hasShared,
+  share,
+  invalidLink,
+  restoreHistory,
+  saveError,
+} = useProgramDrafts(languages)
+useEventListener('popstate', restoreHistory)
 
 const editorRef = useTemplateRef<InstanceType<typeof MonacoEditor>>('editor-ref')
 const desktopLayoutRef = useTemplateRef<InstanceType<typeof DesktopLayout>>('desktop-layout')
@@ -180,7 +183,7 @@ const inspection = provideObjectInspection(activeAdapter, hover)
 watch(scopeView, () => inspection.clear())
 
 useEditorHighlightBridge({ hover, adapter: activeAdapter, editorRef, location: computed(() => hasScopes.value ? inspection.activeLoc.value : hover.loc.value) })
-const executionError = shallowRef<{ message: string, line?: number } | null>(queryParams.has('code') && !sharedProgram
+const executionError = shallowRef<{ message: string, line?: number } | null>(invalidLink
   ? { message: 'This share link is invalid or uses an unsupported language. Your current code has been kept.' }
   : null)
 
@@ -242,50 +245,17 @@ watch(languageSession.error, (message) => {
   }
 })
 
-// ---- Template switching ----
-watch([language, selectedTemplateName], () => {
-  pause()
-  languageSession.cancelPending()
-  editorRef.value?.clearHighlight()
-  editorRef.value?.highlightVariableRanges([])
-  editorRef.value?.hideForeignCodeZone()
-  editorRef.value?.resetTracking()
-  clearSelection()
-  inspection.clear()
-  executionError.value = null
-  terminalVisible.value = false
-  lastUserLine = 0
-  if (templateSource.value) {
-    code.value = templateSource.value
-    editorRef.value?.setTemplateCode(templateSource.value)
-  }
-})
 const editedWhileActive = shallowRef(false)
-watch(code, () => {
-  inspection.clear()
-  clearSelection()
-  terminalVisible.value = false
-  executionError.value = null
-  editorRef.value?.clearHighlight()
-  editorRef.value?.hideForeignCodeZone()
-  lastUserLine = 0
-  scopeRunId.value++
-  languageSession.cancelPending()
-  editedWhileActive.value = isActive.value
+watch([program, code], ([next], [previous]) => {
+  clearExecution()
+  // Equal source text can still belong to two independent programs.
+  if (next !== previous) {
+    pause()
+    if (next.definition === previous.definition)
+      activeAdapter.value.reset()
+  }
+  editedWhileActive.value = next === previous && isActive.value
 })
-
-// ---- Template picker dropdown ----
-
-const templatePickerOpen = shallowRef(false)
-const templatePickerRef = useTemplateRef<HTMLElement>('template-picker')
-onClickOutside(templatePickerRef, () => templatePickerOpen.value = false)
-
-function selectTemplate(name: string) {
-  selectedTemplateName.value = name
-  templatePickerOpen.value = false
-}
-
-const templateSections = computed(() => sectionize(Object.keys(definition.value.templates.sources), definition.value.templates.categories))
 
 // ---- Info modal ----
 
@@ -294,6 +264,7 @@ const infoOpen = shallowRef(false)
 // ---- Share ----
 
 const playingShareAnimation = shallowRef(false)
+watch([code, program], () => playingShareAnimation.value = false)
 const clipboardIcon = '%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'1em\' height=\'1em\' viewBox=\'0 0 24 24\'%3E%3Cg fill=\'none\' stroke=\'currentColor\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'2\'%3E%3Cpath stroke-dasharray=\'72\' stroke-dashoffset=\'72\' d=\'M12 3h7v18h-14v-18h7Z\'%3E%3Canimate fill=\'freeze\' attributeName=\'stroke-dashoffset\' dur=\'0.6s\' values=\'72;0\'/%3E%3C/path%3E%3Cpath stroke-dasharray=\'12\' stroke-dashoffset=\'12\' stroke-width=\'1\' d=\'M14.5 3.5v3h-5v-3\'%3E%3Canimate fill=\'freeze\' attributeName=\'stroke-dashoffset\' begin=\'0.7s\' dur=\'0.2s\' values=\'12;0\'/%3E%3C/path%3E%3Cpath stroke-dasharray=\'10\' stroke-dashoffset=\'10\' d=\'M9 13l2 2l4 -4\'%3E%3Canimate fill=\'freeze\' attributeName=\'stroke-dashoffset\' begin=\'0.9s\' dur=\'0.2s\' values=\'10;0\'/%3E%3C/path%3E%3C/g%3E%3C/svg%3E'
 const clipBoardIconUrl = shallowRef(`url("data:image/svg+xml,${clipboardIcon}")`)
 const { copy } = useClipboard()
@@ -304,9 +275,7 @@ const { start: startShareAnimationTimeout } = useTimeoutFn(
 )
 
 function saveToUrl() {
-  const url = sharedProgramUrl(window.location.href, code.value, language.value)
-  window.history.replaceState(null, '', url)
-  copy(window.location.href)
+  copy(share())
   playingShareAnimation.value = true
   clipBoardIconUrl.value = `url("data:image/svg+xml,%3C!-- ${Date.now()} --%3E${clipboardIcon}")`
   startShareAnimationTimeout()
@@ -348,19 +317,25 @@ function onMemoryMapSelectByteCell(addr: number) {
   selectedLoc.value = root?.loc ?? null
 }
 
-function handleReset() {
+function clearExecution() {
   scopeRunId.value++
   inspection.clear()
   editorRef.value?.clearHighlight()
   editorRef.value?.hideForeignCodeZone()
-  pause()
+  editorRef.value?.highlightVariableRanges([])
   languageSession.cancelPending()
-  activeAdapter.value.reset()
   editorRef.value?.resetTracking()
   clearSelection()
   executionError.value = null
   terminalVisible.value = false
   lastUserLine = 0
+}
+
+function handleReset() {
+  pause()
+  clearExecution()
+  activeAdapter.value.reset()
+  editedWhileActive.value = false
 }
 
 function initializeIfNeeded() {
@@ -437,54 +412,13 @@ const editorTarget = computed<HTMLElement | null>(() => {
     <div class="app-controls flex items-center justify-between gap-2 px-2 py-1.5">
       <!-- Left: template picker + info -->
       <div class="control-selection flex items-center gap-2">
-        <!-- Template dropdown -->
-        <div ref="template-picker" data-testid="template-picker" class="relative max-w-full min-w-0">
-          <button
-            class="max-w-full flex items-center gap-1.5 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium transition-all dark:bg-white/5"
-            :class="templatePickerOpen ? 'text-vitesse' : 'text-gray-600 dark:text-gray-400'"
-            @click.stop="templatePickerOpen = !templatePickerOpen"
-          >
-            <div class="i-carbon-code text-[0.85em]" />
-            <span class="[overflow-wrap:anywhere] min-w-0">{{ selectedTemplateName }}</span>
-            <div class="i-carbon-chevron-down text-[0.7em] transition-transform" :class="templatePickerOpen && 'rotate-180'" />
-          </button>
-          <Transition
-            enter-active-class="transition-all duration-150 ease-out"
-            enter-from-class="opacity-0 -translate-y-1 scale-95"
-            leave-active-class="transition-all duration-100 ease-in"
-            leave-to-class="opacity-0 -translate-y-1 scale-95"
-          >
-            <div
-              v-if="templatePickerOpen"
-              class="absolute left-0 top-full z-20 mt-1 max-h-80 min-w-40 overflow-y-auto border border-gray-200 rounded-lg bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
-            >
-              <template v-for="section in templateSections" :key="section.title ?? '__flat__'">
-                <div
-                  v-if="section.title"
-                  class="px-3 pt-2 text-[10px] text-gray-500 tracking-wide uppercase dark:text-gray-400"
-                >
-                  {{ section.title }}
-                </div>
-                <button
-                  v-for="name in section.names"
-                  :key="name"
-                  :data-testid="`template-${name}`"
-                  class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
-                  :class="selectedTemplateName === name
-                    ? 'text-vitesse bg-vitesse/5'
-                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
-                  @click="selectTemplate(name)"
-                >
-                  <div
-                    class="h-1.5 w-1.5 rounded-full"
-                    :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
-                  />
-                  {{ name }}
-                </button>
-              </template>
-            </div>
-          </Transition>
-        </div>
+        <ProgramPicker
+          :templates="definition.templates"
+          :source="program.source"
+          :has-draft="hasDraft"
+          :has-shared="hasShared"
+          @select="select"
+        />
         <button
           class="flex items-center justify-center rounded-lg bg-gray-100 p-1 text-gray-500 transition-colors dark:bg-white/5 hover:text-vitesse"
           title="How to use"
@@ -562,6 +496,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
       :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
       <template #error-toast>
+        <ErrorToast :error="saveError" @close="saveError = null" />
         <ErrorToast :error="executionError" @close="executionError = null" />
       </template>
       <template #memory-map>
@@ -610,6 +545,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
         <Terminal @close="terminalVisible = false" />
       </template>
       <template #error-toast>
+        <ErrorToast :error="saveError" @close="saveError = null" />
         <ErrorToast :error="executionError" @close="executionError = null" />
       </template>
       <template #memory-map>
@@ -651,7 +587,7 @@ const editorTarget = computed<HTMLElement | null>(() => {
          set), the editor renders here instead of becoming a stray
          flex-child of the page. -->
     <div class="hidden">
-      <MonacoEditor ref="editor-ref" v-model:code="code" :target="editorTarget" :lang="definition.editor.language" />
+      <MonacoEditor ref="editor-ref" v-model:code="code" :document-key="documentKey" :target="editorTarget" :lang="definition.editor.language" />
     </div>
   </div>
 

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
+import { captureClipboard } from './clipboard'
 
 async function ready(page: Page) {
   await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true')
@@ -65,16 +66,16 @@ test('help fallback dismisses only when press and release are outside', async ({
 for (const language of ['javascript', 'mips']) {
   test(`a shared ${language} program opens in a fresh browser with its language and source`, async ({ page, browser }) => {
     const source = language === 'javascript' ? 'const shareSentinel = {value: 731};' : '.text\n.globl main\nmain:\nli $t0, 731\nli $v0, 10\nsyscall'
+    await captureClipboard(page)
     await page.addInitScript(({ language, source }) => {
       localStorage.setItem('selected-language', language)
       localStorage.setItem('code', source)
-      // Test sharing without changing the system clipboard.
-      Object.defineProperty(navigator.clipboard, 'writeText', { value: async () => {} })
     }, { language, source })
     await page.goto('/')
     await ready(page)
     await page.getByRole('button', { name: 'Copy share link' }).click()
     const url = page.url()
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('copied'))).toBe(url)
     expect(new URL(url).searchParams.get('language')).toBe(language)
     const context = await browser.newContext()
     try {
@@ -82,9 +83,12 @@ for (const language of ['javascript', 'mips']) {
       await recipient.goto(url)
       await ready(recipient)
       await expect(recipient.getByRole('combobox')).toHaveValue(language)
-      expect(await recipient.evaluate(() => localStorage.getItem('code'))).toBe(source)
+      const lines = recipient.locator('.monaco-editor .view-line')
+      await expect(lines).toHaveText(source.split('\n'))
       await recipient.getByTestId('btn-step').click()
-      expect(await recipient.evaluate(() => localStorage.getItem('code'))).toBe(source)
+      await expect(lines).toHaveText(source.split('\n'))
+      expect(await recipient.evaluate(id => localStorage.getItem(`draft:${id}`), language)).toBeNull()
+      expect(await recipient.evaluate(() => localStorage.getItem('selected-language'))).toBeNull()
     }
     finally {
       await context.close()
@@ -103,7 +107,7 @@ for (const payload of ['%25', 'garbage']) {
     await page.goto(`?code=${payload}`)
     await ready(page)
     await expect(page.getByRole('alert').filter({ hasText: 'Your current code has been kept' })).toBeVisible()
-    expect(await page.evaluate(() => localStorage.getItem('code'))).toBe('const saved = {value: 31};')
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText('const saved = {value: 31};')
     await page.getByTestId('btn-step').click()
     const visualize = page.getByRole('button', { name: 'Visualize', exact: true })
     if (await visualize.isVisible())
@@ -116,7 +120,8 @@ for (const payload of ['%25', 'garbage']) {
 test('an empty shared program stays empty after initialization', async ({ page, baseURL }) => {
   await page.goto(sharedProgramUrl(baseURL!, '', 'javascript'))
   await ready(page)
-  expect(await page.evaluate(() => localStorage.getItem('code'))).toBe('')
+  await expect(page.locator('.monaco-editor .view-line')).toHaveText('')
+  expect(await page.evaluate(() => localStorage.getItem('draft:javascript'))).toBeNull()
 })
 
 test.describe('touch controls', () => {

@@ -350,7 +350,7 @@ Fix any new lint errors from updated rules.
 - [ ] **Step 3: Bump other deps**
 
 ```bash
-bun add constrained-editor-plugin@^1.4.0 cytoscape@^3.33.2 monaco-editor@^0.55.1 splitpanes@^4.0.4 vue@^3.5.32 web-tree-sitter@^0.26.8
+bun add cytoscape@^3.33.2 monaco-editor@^0.55.1 splitpanes@^4.0.4 vue@^3.5.32 web-tree-sitter@^0.26.8
 bun add -d @iconify-json/carbon@^1.2.20 @iconify-json/line-md@^1.2.16 @iconify-json/mdi@^1.2.3 @iconify/utils@^3.1.0 @types/cytoscape@^3.31.0 @types/node@^25.5.2 jsdom@^29.0.2 lint-staged@^16.4.0 simple-git-hooks@^2.13.1 taze@^19.11.0 tree-sitter-cli@^0.26.8
 ```
 

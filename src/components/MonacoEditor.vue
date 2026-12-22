@@ -9,11 +9,17 @@ const props = defineProps<{
   target?: HTMLElement | null
   /** Monaco language id supplied by the active language definition. */
   lang: string
+  documentKey: string
 }>()
 
 const code = defineModel<string>('code', { required: true })
 const container = useTemplateRef<HTMLDivElement>('container')
-const api = useMonacoEditor({ container, code, language: toRef(() => props.lang) })
+const api = useMonacoEditor({
+  container,
+  code,
+  language: toRef(() => props.lang),
+  documentKey: toRef(() => props.documentKey),
+})
 
 defineExpose(api)
 </script>

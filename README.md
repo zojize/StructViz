@@ -14,6 +14,16 @@ C++ and JavaScript support teaching subsets. See [C++ support](src/languages/cpp
 - **Current-expression highlighting** — see which variables are being read/written at each step
 - **Annotation system** — customize arrow rendering with JSDoc-like comments on struct fields
 
+## Drafts and shared links
+
+StructViz saves one draft per language in this browser. Switch back to a
+language to resume your draft. You can browse examples and return to **My draft**
+in the program picker. Editing an example replaces that language’s draft.
+
+A link opens as **Shared program** in the picker. Edits to this copy survive a
+refresh in the same tab. Use **Copy share link** to keep a snapshot before
+closing the tab.
+
 ## Inspect scopes and references
 
 Choose **JavaScript → scope-layers** and step into `inspect`, then `stamp`.

@@ -18,7 +18,6 @@
   "dependencies": {
     "@unhead/vue": "^3.1.7",
     "@vueuse/core": "^14.3.0",
-    "constrained-editor-plugin": "^1.4.0",
     "lz-string": "^1.5.0",
     "monaco-editor": "^0.55.1",
     "splitpanes": "^4.1.2",
@@ -62,5 +61,8 @@
   },
   "lint-staged": {
     "*.{js,ts,vue}": "eslint --fix"
+  },
+  "patchedDependencies": {
+    "monaco-editor@0.55.1": "patches/monaco-editor@0.55.1.patch"
   }
 }

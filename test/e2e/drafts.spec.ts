@@ -1,0 +1,215 @@
+import type { Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
+import { captureClipboard } from './clipboard'
+
+async function ready(page: Page) {
+  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true')
+  await expect(page.locator('.monaco-editor .view-lines')).toBeVisible()
+}
+
+async function edit(page: Page, text: string) {
+  await ready(page)
+  await page.locator('.monaco-editor .view-lines').click({ position: { x: 8, y: 10 } })
+  await page.keyboard.press('ControlOrMeta+A')
+  if (text)
+    await page.keyboard.insertText(text)
+  else
+    await page.keyboard.press('Backspace')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText(text)
+}
+
+async function choose(page: Page, name: string) {
+  await page.getByTestId('template-picker').click()
+  await page.getByRole('button', { name, exact: true }).click()
+  await ready(page)
+}
+
+test('each language restores its own edits, including an empty draft, across switches and reload', async ({ page }) => {
+  await page.goto('./')
+  const language = page.getByRole('combobox')
+  const source = page.locator('.monaco-editor .view-lines')
+  await edit(page, 'int main() { return 531; }')
+  await language.selectOption('mips')
+  await edit(page, '')
+  await language.selectOption('javascript')
+  await edit(page, 'const saved = "café";')
+  await language.selectOption('cpp')
+  await expect(source).toHaveText('int main() { return 531; }')
+  await language.selectOption('mips')
+  await expect(source).toHaveText('')
+  await page.reload()
+  await ready(page)
+  await expect(language).toHaveValue('mips')
+  await expect(source).toHaveText('')
+  await language.selectOption('javascript')
+  await expect(source).toHaveText('const saved = "café";')
+  await ready(page)
+  await page.getByTestId('btn-step').click()
+  await expect(page.locator('[data-token-key="f0/f0:saved"]')).toBeVisible()
+})
+
+test('a shared program has its own editable copy and leaves another tab’s draft alone', async ({ page, context, baseURL }) => {
+  await page.goto('./')
+  await page.getByRole('combobox').selectOption('javascript')
+  await edit(page, 'const mine = 101;')
+  const recipient = await context.newPage()
+  const url = sharedProgramUrl(new URL('?theme=light#example', baseURL).href, 'const shared = 202;', 'javascript')
+  await recipient.goto(url)
+  await ready(recipient)
+  const source = recipient.locator('.monaco-editor .view-lines')
+  await expect(source).toHaveText('const shared = 202;')
+  await edit(recipient, 'const shared = 303;')
+  await expect(recipient).toHaveURL(new URL('?theme=light#example', baseURL).href)
+  await recipient.reload()
+  await ready(recipient)
+  await expect(source).toHaveText('const shared = 303;')
+  await choose(recipient, 'My draft')
+  await expect(source).toHaveText('const mine = 101;')
+  await choose(recipient, 'Shared program')
+  await expect(source).toHaveText('const shared = 303;')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('const mine = 101;')
+  await page.reload()
+  await ready(page)
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('const mine = 101;')
+})
+
+test('editing after copying a link cannot restore the old snapshot on reload', async ({ page }) => {
+  await captureClipboard(page)
+  await page.goto('./')
+  await edit(page, 'int main() { return 1; }')
+  await page.getByRole('button', { name: 'Copy share link' }).click()
+  await edit(page, 'int main() { return 2; }')
+  await page.reload()
+  await ready(page)
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 2; }')
+})
+
+test('a linked language never changes another tab’s selected language or program', async ({ page, context, baseURL }) => {
+  await page.goto('./')
+  await edit(page, 'int main() { return 8; }')
+  const linked = await context.newPage()
+  await linked.goto(sharedProgramUrl(baseURL!, 'const js = 1;', 'javascript'))
+  await ready(linked)
+  await expect(linked.getByRole('combobox')).toHaveValue('javascript')
+  await expect(page.getByRole('combobox')).toHaveValue('cpp')
+  await page.reload()
+  await ready(page)
+  await expect(page.getByRole('combobox')).toHaveValue('cpp')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 8; }')
+  await linked.getByRole('combobox').selectOption('cpp')
+  await expect(linked).toHaveURL(baseURL!)
+  await expect(linked.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 8; }')
+  await linked.getByRole('combobox').selectOption('javascript')
+  await expect(linked.getByTestId('template-picker')).toHaveText('linked-list')
+  await choose(linked, 'Shared program')
+  await expect(linked.locator('.monaco-editor .view-lines')).toHaveText('const js = 1;')
+})
+
+test('the keyboard can switch programs and dismiss the picker without moving focus away', async ({ page, baseURL }) => {
+  await page.addInitScript(() => localStorage.setItem('draft:cpp', 'int local;'))
+  await page.goto(sharedProgramUrl(baseURL!, 'int linked;', 'cpp'))
+  await ready(page)
+  const trigger = page.getByTestId('template-picker').getByRole('button').first()
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('button', { name: 'My draft', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int local;')
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('button', { name: 'Shared program', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(trigger).toBeFocused()
+})
+
+test.describe('phone picker', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 780 } })
+
+  test('switches between equally named variables with a fresh execution and no overflow', async ({ page, baseURL }) => {
+    const code = 'const item = 42;'
+    await page.addInitScript(text => localStorage.setItem('draft:javascript', text), code)
+    await page.goto(sharedProgramUrl(baseURL!, code, 'javascript'))
+    await ready(page)
+    await page.getByTestId('btn-step').tap()
+    await page.getByRole('button', { name: 'Visualize', exact: true }).tap()
+    const binding = page.locator('[data-token-key="f0/f0:item"]')
+    await expect(binding).toBeVisible()
+    await page.getByTestId('template-picker').tap()
+    const personal = page.getByRole('button', { name: 'My draft', exact: true })
+    await expect(personal).toBeInViewport({ ratio: 1 })
+    await expect.poll(async () => (await personal.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await personal.tap()
+    await expect(binding).toHaveCount(0)
+    await expect(page.getByTestId('template-picker')).toHaveText('My draft')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  })
+})
+
+test('browsing examples from a link leaves the personal draft and the shared copy available', async ({ page, baseURL }) => {
+  await page.goto('./')
+  await edit(page, 'int main() { return 9; }')
+  await page.goto(sharedProgramUrl(baseURL!, 'int main() { return 7; }', 'cpp'))
+  await ready(page)
+  await choose(page, 'array-sum')
+  await expect(page.locator('.monaco-editor .view-lines')).toContainText('sum')
+  await page.reload()
+  await ready(page)
+  await expect(page.getByTestId('template-picker')).toContainText('array-sum')
+  await choose(page, 'My draft')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 9; }')
+  await choose(page, 'Shared program')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 7; }')
+})
+
+test('Monaco line ending conversion never counts as an edit to a saved draft', async ({ page }) => {
+  const windows = 'int main() {\r\n  return 343;\r\n}\r\n'
+  await page.addInitScript(text => localStorage.setItem('draft:cpp', text), windows)
+  await page.goto('./')
+  await ready(page)
+  await choose(page, 'array-sum')
+  await expect(page.locator('.monaco-editor .view-lines')).toContainText('sum')
+  await expect(page.getByTestId('template-picker')).toHaveText('array-sum')
+  expect(await page.evaluate(() => localStorage.getItem('draft:cpp'))).toBe(windows)
+  await choose(page, 'My draft')
+  await expect(page.locator('.monaco-editor .view-lines')).toContainText('return 343;')
+  expect(await page.evaluate(() => localStorage.getItem('draft:cpp'))).toBe(windows)
+})
+
+test('undo history belongs to the active draft, including when languages match', async ({ page, baseURL }) => {
+  // Replace only the digit so Monaco records exactly one undoable edit.
+  async function changeReturn(value: string) {
+    await ready(page)
+    const lines = page.locator('.monaco-editor .view-lines')
+    await lines.click({ position: { x: 8, y: 10 } })
+    await page.keyboard.press('End')
+    for (let i = 0; i < 3; i++)
+      await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press(value)
+    await expect(lines).toHaveText(`int main() { return ${value}; }`)
+  }
+
+  await page.goto('./')
+  await edit(page, 'int main() { return 1; }')
+  await page.goto(sharedProgramUrl(baseURL!, 'int main() { return 2; }', 'cpp'))
+  await changeReturn('3')
+  await choose(page, 'My draft')
+  await changeReturn('4')
+  const language = page.getByRole('combobox')
+  await language.selectOption('javascript')
+  await edit(page, 'const js = 5;')
+  await language.selectOption('cpp')
+  async function undo(expected: string) {
+    const lines = page.locator('.monaco-editor .view-lines')
+    await lines.click({ position: { x: 8, y: 10 } })
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect(lines).toHaveText(expected)
+  }
+  await undo('int main() { return 1; }')
+  await choose(page, 'Shared program')
+  await undo('int main() { return 2; }')
+  await choose(page, 'My draft')
+  await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int main() { return 1; }')
+})

@@ -1,32 +1,44 @@
 import type { Ref } from 'vue'
 import type { SourceContext, SourceRange } from '~/language-support/contract/source'
 import { useEventListener } from '@vueuse/core'
-// @ts-expect-error: no types
-import { constrainedEditor } from 'constrained-editor-plugin'
 import * as monaco from 'monaco-editor'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 
 interface UseMonacoEditorOptions {
   container: Ref<HTMLElement | null>
-  prefixCode?: Ref<string>
+  documentKey: Ref<string>
   code: Ref<string>
   language: Ref<string>
 }
 
 export function useMonacoEditor(options: UseMonacoEditorOptions) {
-  const { container, prefixCode = ref(''), code, language } = options
+  const { container, documentKey, code, language } = options
 
   const editor = shallowRef<monaco.editor.IStandaloneCodeEditor>()
   const decorations = shallowRef<monaco.editor.IEditorDecorationsCollection>()
-  const completeCode = computed(() => prefixCode.value + code.value)
+  let applyingSource = false
+  const documents = new Map<string, {
+    model: monaco.editor.ITextModel
+    view?: monaco.editor.ICodeEditorViewState | null
+  }>()
+
+  // Models own Monaco's undo stacks. Keep one per open draft, including
+  // a separate one for the shared copy even when its language matches.
+  function activeDocument() {
+    let document = documents.get(documentKey.value)
+    if (!document) {
+      document = { model: monaco.editor.createModel(code.value, language.value) }
+      documents.set(documentKey.value, document)
+    }
+    return document
+  }
 
   // ---- Setup ----
 
   onMounted(() => {
     const editorInstance = monaco.editor.create(container.value!, {
-      value: completeCode.value,
+      model: activeDocument().model,
       automaticLayout: true,
-      language: language.value,
       minimap: { enabled: false },
       fontSize: 13,
       lineHeight: 20,
@@ -44,61 +56,47 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
         editorInstance.revealRangeInCenterIfOutsideViewport(span)
     })
 
-    const model = editorInstance.getModel()!
-    const constrained = constrainedEditor(monaco)
-    constrained.initializeIn(editorInstance)
-    const prefixLines = prefixCode.value.split('\n')
-    const codeLines = code.value.split('\n')
-    const constrainedModel = constrained.addRestrictionsTo(model, [{
-      range: [
-        prefixLines.length,
-        1,
-        prefixLines.length + codeLines.length - 1,
-        codeLines.at(-1)!.length + 1,
-      ],
-      allowMultiline: true,
-      label: 'code',
-    }])
-
-    model.onDidChangeContent(() => {
+    editorInstance.onDidChangeModelContent(() => {
+      if (applyingSource)
+        return
       decorations.value?.clear()
-      code.value = constrainedModel.getValueInEditableRanges().code
+      code.value = editorInstance.getValue()
     })
   })
 
-  // Re-tokenize the existing model when the caller's language changes (e.g.
-  // the LanguageSwitcher toggling cpp ⇄ mips) instead of recreating the
-  // editor. `immediate: false` — the editor's initial `create()` call above
-  // already used `language.value`'s value at mount time.
-  watch(language, (lang) => {
-    const model = editor.value?.getModel()
-    if (model)
-      monaco.editor.setModelLanguage(model, lang)
-  })
-
-  // Update constrained ranges when prefix changes (singly ↔ doubly)
-  watch(prefixCode, (pfx) => {
-    if (!editor.value)
+  watch([documentKey, code], ([key, text], [previousKey]) => {
+    const ed = editor.value
+    if (!ed)
       return
-    const prefixLines = pfx.split('\n')
-    const codeLines = code.value.split('\n')
-    const model = editor.value.getModel() as any
-    model.updateRestrictions([])
-    editor.value.setValue(completeCode.value)
-    model.updateRestrictions([{
-      range: [
-        prefixLines.length,
-        1,
-        prefixLines.length + codeLines.length - 1,
-        codeLines.at(-1)!.length + 1,
-      ],
-      allowMultiline: true,
-      label: 'code',
-    }])
-    code.value = model.getValueInEditableRanges().code
+    const document = activeDocument()
+    if (key !== previousKey) {
+      documents.get(previousKey)!.view = ed.saveViewState()
+      ed.setModel(document.model)
+      if (document.view)
+        ed.restoreViewState(document.view)
+    }
+    if (document.model.getValue() !== text) {
+      // Monaco normalizes line endings to the model. Loading an example can
+      // therefore emit different text, but must never save it as a user edit.
+      applyingSource = true
+      try {
+        ed.pushUndoStop()
+        ed.executeEdits('program', [{ range: document.model.getFullModelRange(), text }])
+        ed.pushUndoStop()
+      }
+      finally {
+        applyingSource = false
+      }
+      ed.setPosition({ lineNumber: 1, column: 1 })
+      ed.setScrollTop(0)
+    }
   })
 
-  onUnmounted(() => editor.value?.dispose())
+  onUnmounted(() => {
+    editor.value?.dispose()
+    for (const { model } of documents.values())
+      model.dispose()
+  })
   useEventListener('resize', () => editor.value?.layout({} as any))
 
   // ---- Highlighting ----
@@ -208,12 +206,6 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     editor.value?.updateOptions({ readOnly })
   }
 
-  function setTemplateCode(templateCode: string) {
-    const model = editor.value?.getModel() as any
-    if (model)
-      model.updateValueInEditableRanges({ code: templateCode })
-  }
-
   // ---- Variable highlight (secondary decorations, e.g. on stack hover) ----
 
   const varDecorations = shallowRef<monaco.editor.IEditorDecorationsCollection>()
@@ -234,13 +226,11 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
 
   return {
     editor: editor as Readonly<typeof editor>,
-    completeCode,
     highlightCurrentRange,
     highlightError,
     clearHighlight,
     resetTracking,
     setReadOnly,
-    setTemplateCode,
     highlightVariableRanges,
     showForeignCodeZone,
     hideForeignCodeZone,
