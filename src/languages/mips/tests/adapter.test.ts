@@ -52,6 +52,163 @@ async function harness(throwOnStep = false) {
   return { adapter, source, code, machine, load: () => finishLoading(), output: () => sinks }
 }
 
+async function preparedHarness() {
+  const context = await harness()
+  const ready = context.adapter.prepare()
+  context.load()
+  await ready
+  return context
+}
+
+describe('assembler and runtime diagnostics', () => {
+  it('stops assembly before reading broken memory and clears the diagnostic on reassembly', async ({ onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const execute = vi.spyOn(machine, 'step')
+    const disassemble = vi.spyOn(machine, 'getUserText')
+    const message = 'Register number out of range'
+    const diagnostic = `spim: (parser) ${message} on line 2 of file input.s`
+    machine.init.mockImplementationOnce(() => {
+      output().printErr('Based on <a href="spim">SPIM</a>')
+      output().printErr(`${diagnostic}\n  sw $32, 0($sp)\n     ^`)
+    })
+    adapter.init()
+    expect(adapter.state.error).toEqual({ kind: 'parse', message, at: { line: 2 } })
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.state.pc).toBeNull()
+    expect(adapter.state.stdout).toContain(diagnostic)
+    expect(adapter.recentEvents.value).toEqual([{ seq: 0, kind: 'error', errorKind: 'parse', message, at: { line: 2 } }])
+    expect(adapter.step()).toEqual({ done: true, hitBreakpoint: false })
+    expect(adapter.history!.lastStep).toBe(0)
+    expect(disassemble).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    adapter.reset()
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.halted).toBe(false)
+    expect(adapter.state.stdout).toBe('')
+    expect(adapter.recentEvents.value).toEqual([])
+  })
+
+  it.for([
+    { message: 'Instruction references undefined symbol at 0x00400000', result: 0 },
+    { message: 'Memory address out of bounds', result: 1 },
+    { message: 'Exception 6  [Bad instruction address]', result: 0 },
+  ] as const)('records and replays a fault at the executing instruction for $message', async ({ message, result }, { onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const execute = vi.spyOn(machine, 'step').mockImplementation(() => {
+      machine.getSpecialRegVals()[0] += 4
+      machine.getGeneralRegVals()[8] = 42
+      output().printErr(message)
+      return result
+    })
+    adapter.init()
+    expect(adapter.step()).toEqual({ done: true, hitBreakpoint: false })
+    const error = { kind: 'runtime', message, at: { line: 1 } }
+    expect(adapter.state.error).toEqual(error)
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.lastStep.value.changes).toEqual([{ kind: 'register', name: '$t0' }])
+    const events = adapter.recentEvents.value
+    expect(events.map(e => e.kind)).toEqual(['step', 'write', 'error'])
+    expect(events.at(-1)).toMatchObject({ errorKind: 'runtime', message, at: error.at })
+    await adapter.history!.seek(0)
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('')
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toEqual(error)
+    expect(adapter.state.stdout).toBe(`${message}\n`)
+    expect(adapter.recentEvents.value).toEqual(events)
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('leaves faults at unmapped addresses unlocated', async ({ onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const message = 'Attempt to execute non-instruction at 0x00400004'
+    machine.getSpecialRegVals()[0] += 4
+    machine.step = () => {
+      output().printErr(message)
+      output().printErr('Execution finished')
+      return 0
+    }
+    adapter.init()
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message, at: null })
+  })
+
+  it('recognizes the halting kernel exception even if the user printed the same text', async ({ onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const message = 'Exception 6  [Bad instruction address]'
+    vi.spyOn(machine, 'step').mockImplementationOnce(() => {
+      output().print(message)
+      machine.getSpecialRegVals()[0] = 0x800001F8
+      return 1
+    }).mockImplementationOnce(() => {
+      output().print(`  ${message} `)
+      output().printErr('Execution finished')
+      return 0
+    })
+    adapter.init()
+    expect(adapter.step().done).toBe(false)
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message, at: null })
+    expect(adapter.recentEvents.value.at(-1)).toMatchObject({ kind: 'error', errorKind: 'runtime' })
+  })
+
+  it('allows normal output, recoverable exceptions and a clean exit', async ({ onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    vi.spyOn(machine, 'step').mockImplementationOnce(() => {
+      output().printErr('Exception occurred at PC=0x00400000\n  Bad address in data/stack read: 0x00000064')
+      output().print('  Exception 7  [Bad data address]  occurred and ignored')
+      return 1
+    }).mockImplementationOnce(() => {
+      output().print('Memory address out of bounds')
+      output().print('Exception 6  [Bad instruction address]')
+      output().printErr('Execution finished')
+      return 0
+    })
+    adapter.init()
+    expect(adapter.step().done).toBe(false)
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toContain('Memory address out of bounds')
+    expect(adapter.recentEvents.value.at(-1)).toMatchObject({ kind: 'halt', reason: 'exit' })
+  })
+})
+
+describe('unsigned MIPS addresses', () => {
+  it('uses unsigned 32-bit addresses for both source annotations and byte windows', async ({ onTestFinished }) => {
+    const { adapter, machine } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const pc = 0x80000180
+    machine.getSpecialRegVals()[0] = pc
+    machine.getUserText = () => [
+      '[0x80000180] 0x00000000 nop ; 1: nop',
+      '[0x180000184] 0x00000000 nop ; 2: nop',
+    ].join('\n')
+    machine.getUserData()[0] = 0x12345678
+    machine.getStack = () => new Int32Array([0xAB000000])
+    adapter.init()
+    expect(adapter.state.pc).toBe(pc)
+    expect(adapter.state.currentLocation).toEqual({ line: 1 })
+    expect(adapter.disassembly!.at(pc | 0)).toContain('nop')
+    const memory = adapter.memory!
+    expect(memory.readByte(0x110000000)).toBe(0x78)
+    expect(memory.isByteWritten(0x110000000)).toBe(true)
+    expect(memory.readByte(0x7FFFFFFF)).toBe(0xAB)
+    for (const address of [0x0FFFFFFF, 0x10000008, 0x7FFFFFFB, 0x80000000, pc, pc | 0, 0xFFFFFFFF])
+      expect(memory.readByte(address)).toBeNull()
+    adapter.step()
+    expect(adapter.state.pc).toBe(pc + 4)
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+  })
+})
+
 describe('mips adapter lifecycle and effects', () => {
   it('preserves partial register and memory differences on failure', async () => {
     const { adapter, load } = await harness(true)

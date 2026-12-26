@@ -12,7 +12,7 @@ import { computed, ref, watch } from 'vue'
 import { CONTRACT_VERSION } from '~/language-support/contract/adapter'
 import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
 import { canSeek } from '~/language-support/history'
-import { diffRegisterWrites, filterSpimOutput, parseRegisterReads } from './helpers'
+import { diffRegisterWrites, filterSpimOutput, parseRegisterReads, parseSpimDiagnostic } from './helpers'
 import { createInstructionHistory, DATA_SEG_START, STACK_TOP } from './history'
 import { createMipsSource } from './source'
 
@@ -217,6 +217,10 @@ function firstInstruction() {
   }
 }
 
+function caughtError(e: unknown, kind: AdapterError['kind']): AdapterError {
+  return { kind, message: e instanceof Error ? e.message : String(e), at: null }
+}
+
 export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare: () => Promise<void> } {
   const version = ref(0)
   let timeline = createInstructionHistory(firstInstruction())
@@ -300,9 +304,16 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   // JsSpim emits synchronously during assembly and instruction execution.
   // Store one output string for the run and a visible length at each step.
   const seenNoise = new Set<string>()
+  const stderrLines: string[] = []
+  const kernelLines: string[] = []
   function writeOutput(text: string, stderr: boolean) {
     if (disposed)
       return
+    // Terminal deduplication must not hide a fault from the current instruction.
+    if (stderr)
+      stderrLines.push(...text.split('\n'))
+    else if ((timeline.current.pc ?? 0) >= 0x80000000)
+      kernelLines.push(...text.split('\n'))
     const filtered = filterSpimOutput(text, seenNoise)
     if (!filtered.length)
       return
@@ -316,7 +327,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     printErr: text => writeOutput(text, true),
   }
 
-  function readByteImpl(addr: number): number | null {
+  function readByteImpl(address: number): number | null {
+    const addr = address >>> 0
     const { data, stack } = timeline
     if (addr >= DATA_SEG_START && addr < DATA_SEG_START + data.byteLength)
       return (data[(addr - DATA_SEG_START) >> 2] >>> ((addr & 3) * 8)) & 0xFF
@@ -463,7 +475,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     const m = text.match(/^\[0x([0-9a-f]+)\][^;]*;\s*(\d+):/i)
     if (!m)
       return null
-    return { pc: Number.parseInt(m[1], 16), line: Number.parseInt(m[2], 10) }
+    return { pc: Number.parseInt(m[1], 16) >>> 0, line: Number.parseInt(m[2], 10) }
   }
 
   function buildPcToLine(m: JsSpimModule): Map<number, number> {
@@ -517,6 +529,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     timeline = createInstructionHistory(firstInstruction())
     output = ''
     seenNoise.clear()
+    stderrLines.length = 0
+    kernelLines.length = 0
     batch = []
     nextSeq = 0
     initialSp = 0
@@ -526,15 +540,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     sourceLineCount = source.value.split('\n').length
   }
 
-  function report(e: unknown, kind: AdapterError['kind']): AdapterError {
-    const message = e instanceof Error ? e.message : String(e)
-    batch.push({ seq: nextSeq++, at: null, kind: 'error', errorKind: kind, message })
-    return { kind, message, at: null }
+  function report({ kind, message, at }: AdapterError) {
+    batch.push({ seq: nextSeq++, at, kind: 'error', errorKind: kind, message })
   }
 
-  function failToStart(e: unknown, kind: 'unsupported' | 'parse') {
+  function failToStart(error: AdapterError) {
     loading = false
-    const error = report(e, kind)
+    report(error)
     timeline = createInstructionHistory({ ...firstInstruction(), error, events: batch, outputLength: output.length })
     version.value++
   }
@@ -549,6 +561,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       fs.write(stream, bytes, 0, bytes.byteLength, 0)
       fs.close(stream)
       m.init()
+      const diagnostic = parseSpimDiagnostic(stderrLines)
+      if (diagnostic?.kind === 'parse') {
+        failToStart(diagnostic)
+        return
+      }
       pcToLine = buildPcToLine(m)
       const idx = buildDisasmIndex(m)
       pcToDisasm = idx.map
@@ -571,7 +588,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       version.value++
     }
     catch (e) {
-      failToStart(e, 'parse')
+      failToStart(caughtError(e, 'parse'))
     }
   }
 
@@ -594,7 +611,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       assemble(m, true)
     }).catch((e) => {
       if (requested === generation)
-        failToStart(e, 'unsupported')
+        failToStart(caughtError(e, 'unsupported'))
     })
   }
 
@@ -612,13 +629,19 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     }
 
     batch = []
+    stderrLines.length = 0
+    kernelLines.length = 0
     let result: -1 | 0 | 1 = 0
     let error: AdapterError | null = null
     try {
       result = module.step(1, true)
+      // exceptions.s flushes its fatal exception summary to stdout on kernel exit.
+      const diagnostic = parseSpimDiagnostic(stderrLines) ?? (result === 0 ? parseSpimDiagnostic(kernelLines) : null)
+      if (diagnostic?.kind === 'runtime')
+        error = diagnostic
     }
     catch (e) {
-      error = report(e, 'runtime')
+      error = caughtError(e, 'runtime')
     }
 
     const pc = module.getSpecialRegVals()[0] >>> 0
@@ -634,12 +657,19 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     const change = timeline.diffMemory(module.getUserData(), module.getStack(), (address, length) => {
       batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address, length } })
     })
-    if (!error) {
+    if (error) {
+      // SPIM may already have advanced the PC or entered the exception handler.
+      const line = previous.pc === null ? 0 : userLine(previous.pc)
+      if (line)
+        error.at = { line }
+      report(error)
+    }
+    else {
       batch.push({ seq: nextSeq++, at: null, kind: 'step' })
       if (result === 0)
         batch.push({ seq: nextSeq++, at: null, kind: 'halt', reason: 'exit' })
     }
-    const status = { done: result === 0, hitBreakpoint: result === -1 }
+    const status = { done: result === 0 || !!error, hitBreakpoint: result === -1 && !error }
     timeline.append({
       ...status,
       pc,
@@ -699,7 +729,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       },
       isByteWritten(addr) {
         void version.value
-        return timeline.written.has(addr)
+        return timeline.written.has(addr >>> 0)
       },
       // SPIM has no allocation/free concept — nothing is ever "dead", only
       // written or not.
