@@ -187,7 +187,7 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
     }
     catch (e) {
       const message = e instanceof Error ? e.message : String(e)
-      trace.error = { kind: 'parse', message, at: null }
+      trace.error = { kind: 'parse', message, at: nodeLocation(cpp.context.currentNode) }
     }
     recordStep(cpp, trace, 0)
     publish(trace, 0)
