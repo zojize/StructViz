@@ -94,6 +94,29 @@ describe('c++ output', () => {
     `)).toBe('3 3 1 1')
   })
 
+  it('promotes a conditional divisor without running the skipped branch', () => {
+    expect(run(`
+      double other() { cout << "called"; return 2; }
+      int main() {
+        double d = 2, *p = nullptr;
+        cout << 7 / (true ? 2 : 2.0) << ' ' << 7 / (false ? other() : 2) << ' ';
+        cout << 7 / (true ? 2 : d++) << ' ' << d << ' ' << 7 / (true ? 0 : *p);
+      }
+    `)).toBe('3.5 3.5 3.5 2 inf')
+  })
+
+  it('distinguishes a floating field from a comparison on that field', () => {
+    expect(run(`
+      struct Item { double value; };
+      int main() {
+        Item a[1];
+        int i = 1;
+        cout << 7 / (true ? 2 : a[i++].value) << ' ' << i << ' ';
+        cout << 7 / (true ? 2 : a[0].value > 0.0);
+      }
+    `)).toBe('3.5 1 3')
+  })
+
   it.for(['/', '%', '/=', '%='])('rejects an unrepresentable signed quotient for %s', (op) => {
     expect(() => run(`int main() { int n = -2147483648; n ${op} -1; }`)).toThrow(/overflow/i)
   })
