@@ -161,6 +161,17 @@ describe('cppAdapter', () => {
     ])
   })
 
+  it('reports a zero divisor in a global initializer as a runtime error', () => {
+    const cpp = useCppInterpreter(treeOf('int x = 5 / (1 - 1);\nint main() {}'))
+    const adapter = useCppAdapter(cpp)
+    adapter.init()
+    const at = { line: 1, column: 9, length: 11 }
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message: 'Integer division by zero', at })
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.symbols!.addrOf('x')).toBeNull()
+    expect(adapter.recentEvents.value).toMatchObject([{ kind: 'error', errorKind: 'runtime', at }])
+  })
+
   it('emits a halt event when program completes', () => {
     const tree = treeOf(`int main() { return 0; }`)
     const cpp = useCppInterpreter(tree)

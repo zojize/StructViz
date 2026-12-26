@@ -147,6 +147,41 @@ int main() {
     expect(p.inspect()).toEqual(failed)
   })
 
+  it.for([
+    { expression: 'n / zero', message: 'Integer division by zero' },
+    { expression: 'n % zero', message: 'Integer remainder by zero' },
+    { expression: 'n /= zero', message: 'Integer division by zero' },
+    { expression: 'n %= zero', message: 'Integer remainder by zero' },
+    { expression: 'n /= 0.0', message: 'Cannot store a non-finite result in an integer' },
+  ])('rewinds and replays a failed $expression without storing a result', async ({ expression, message }, { onTestFinished }) => {
+    const p = program(`int main() {
+  int n = 7, zero = 0;
+  cout << n << (${expression}) << 99;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    const before = p.inspect()
+    const address = adapter.symbols!.addrOf('n')!
+    expect(adapter.step().done).toBe(true)
+    const at = { line: 3, column: 17, length: expression.length }
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message, at })
+    expect(adapter.state.currentLocation).toEqual(at)
+    expect(adapter.state.stdout).toBe('7')
+    expect(adapter.recentEvents.value.slice(-2)).toMatchObject([
+      { kind: 'stdout', text: '7' },
+      { kind: 'error', errorKind: 'runtime', message, at },
+    ])
+    expect(adapter.lastStep.value.writes).toEqual([])
+    expect(adapter.lastStep.value.changes).toEqual([])
+    expect(adapter.values!.at(address)?.display).toBe('7')
+    const failed = p.inspect()
+    await history.seek(1)
+    expect(p.inspect()).toEqual(before)
+    await history.seek(2)
+    expect(p.inspect()).toEqual(failed)
+  })
+
   it('keeps the selected byte order through rewind and resume', async ({ onTestFinished }) => {
     const p = program('int main() { int x = 256; x++; x++; }')
     onTestFinished(p.dispose)
