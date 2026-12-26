@@ -61,6 +61,95 @@ describe('c++ output', () => {
     `)).toBe('1000000 1e+06 1e+06 1e-05\n')
   })
 
+  it('truncates integer quotients toward zero and keeps the dividend sign for remainders', () => {
+    expect(run(`
+      int main() {
+        int x = -7, y = -7;
+        cout << 7 / -3 << ' ' << 7 % -3 << ' ' << -1 / 2 << endl;
+        cout << (x /= 3) << ' ' << x << ' ' << (y %= 3) << ' ' << y << endl;
+        printf("%d", (7 / 3) * 3);
+      }
+    `)).toBe('-2 1 0\n-2 -2 -1 -1\n6')
+  })
+
+  it('uses the operand types for division even when the values are whole numbers', () => {
+    expect(run(`
+      int main() {
+        double x = 7, a = 7 / 2;
+        float y = 2;
+        double b = 7 / y;
+        cout << a << ' ' << b << ' ' << (x + 0) / 2 << ' ' << (x /= 2) << endl;
+        cout << 1.0 / 0 << ' ' << 1 / 0.0 << ' ' << (y /= 0);
+      }
+    `)).toBe('3 3.5 3.5 3.5\ninf inf inf')
+  })
+
+  it('converts a mixed quotient back to the compound assignment target', () => {
+    expect(run(`
+      int main() {
+        int n = 7;
+        bool flag = true;
+        cout << (n /= 2.0) << ' ' << n << ' ' << (flag /= 2.0) << ' ' << flag;
+      }
+    `)).toBe('3 3 1 1')
+  })
+
+  it('divides by the integer stored by an assignment', () => {
+    expect(run('int main() { int d; cout << 7 / (d = 2.5); }')).toBe('3')
+  })
+
+  it('reports division by zero when an assigned divisor converts to zero', () => {
+    expect(() => run('int main() { int d; cout << 7 / (d = 0.5); }')).toThrow('Integer division by zero')
+  })
+
+  it('promotes a conditional divisor without running the skipped branch', () => {
+    expect(run(`
+      double other() { cout << "called"; return 2; }
+      int main() {
+        double d = 2, *p = nullptr;
+        cout << 7 / (true ? 2 : 2.0) << ' ' << 7 / (false ? other() : 2) << ' ';
+        cout << 7 / (true ? 2 : d++) << ' ' << d << ' ' << 7 / (true ? 0 : *p);
+      }
+    `)).toBe('3.5 3.5 3.5 2 inf')
+  })
+
+  it('distinguishes pointer differences from offsets in skipped conditional arms', () => {
+    expect(run(`
+      int main() {
+        int a[2], i = 1;
+        double b[2];
+        cout << 7 / (true ? 2 : (&a[1] - &a[0]) + 1.0) << ' ';
+        cout << 7 / (false ? (&b[i++] - b) + 1.0 : 2) << ' ';
+        cout << 7 / (true ? 2 : *(&b[1] - 1)) << ' ' << i;
+      }
+    `)).toBe('3.5 3.5 3.5 1')
+  })
+
+  it('distinguishes a floating field from a comparison on that field', () => {
+    expect(run(`
+      struct Item { double value; };
+      int main() {
+        Item a[1];
+        int i = 1;
+        cout << 7 / (true ? 2 : a[i++].value) << ' ' << i << ' ';
+        cout << 7 / (true ? 2 : a[0].value > 0.0);
+      }
+    `)).toBe('3.5 1 3')
+  })
+
+  it.for(['/', '%', '/=', '%='])('rejects an unrepresentable signed quotient for %s', (op) => {
+    expect(() => run(`int main() { int n = -2147483648; n ${op} -1; }`)).toThrow(/overflow/i)
+  })
+
+  it('skips zero divisors in short-circuited operands and evaluates other operands once', () => {
+    expect(run(`
+      int main() {
+        int n = 7, i = 2;
+        cout << (false && n / 0) << (true || (n %= 0)) << ' ' << n / i++ << ' ' << i;
+      }
+    `)).toBe('01 3 3')
+  })
+
   it('preserves integer shifts and respects locally declared names', () => {
     expect(run(`
       int main() {

@@ -1,9 +1,10 @@
 // test/adapters/cpp.test.ts
 import { beforeAll, describe, expect, it } from 'vitest'
-import { computed, markRaw } from 'vue'
+import { computed, markRaw, shallowRef } from 'vue'
 import { Language, Parser } from 'web-tree-sitter'
 import { useCppAdapter } from '../adapter'
 import { useCppInterpreter } from '../runtime'
+import { createCppSource } from '../source'
 
 let parser: Parser
 
@@ -42,6 +43,52 @@ describe('cppAdapter', () => {
     const cpp = useCppInterpreter(tree)
     const adapter = useCppAdapter(cpp)
     expect(adapter.state.halted).toBe(true)
+  })
+
+  it.for([
+    { body: 'int x = ;\n  int y = ;', message: `Syntax error near '='`, column: 9, length: 1 },
+    { body: 'int n = 5\n  return n;', message: `Expected ';'`, column: 12, length: 0 },
+    { body: 'foo( ;', message: `Expected ')'`, column: 7, length: 0 },
+  ])('stops before global initialization at the first syntax error in $body', ({ body, message, column, length }, { onTestFinished }) => {
+    const tree = parser.parse(`int printed = printf("ran");\nint main() {\n  ${body}\n}`)!
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
+    const source = createCppSource(adapter, cpp)
+    onTestFinished(() => {
+      adapter.dispose()
+      tree.delete()
+    })
+    adapter.init()
+    const at = { line: 3, column, length }
+    expect(adapter.state.error).toEqual({ kind: 'parse', message, at })
+    expect(adapter.state.currentLocation).toEqual(at)
+    expect(source.errorRange(at)).toEqual({ startLine: 3, startColumn: column, endLine: 3, endColumn: column + length })
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.history!.position).toBe(0)
+    expect(adapter.state.stdout).toBe('')
+    expect(adapter.values!.roots()).toEqual([])
+    expect(adapter.recentEvents.value).toEqual([{ seq: 0, kind: 'error', errorKind: 'parse', message, at }])
+  })
+
+  it('clears a missing main diagnostic when the program is corrected', ({ onTestFinished }) => {
+    const missing = parser.parse('int n = 1;')!
+    const fixed = parser.parse('int main() { return 0; }')!
+    const tree = shallowRef(missing)
+    const adapter = useCppAdapter(useCppInterpreter(tree))
+    onTestFinished(() => {
+      adapter.dispose()
+      missing.delete()
+      fixed.delete()
+    })
+    adapter.init()
+    expect(adapter.state.error).toMatchObject({ kind: 'parse', message: expect.stringContaining('main') })
+    tree.value = fixed
+    adapter.init()
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.currentLocation).toBeNull()
+    expect(adapter.recentEvents.value).toEqual([{ seq: 0, kind: 'step', at: null }])
+    expect(adapter.step().done).toBe(false)
   })
 
   it('init + step on a trivial program advances state', () => {
@@ -112,6 +159,17 @@ describe('cppAdapter', () => {
       { kind: 'stdout', text: 'before' },
       { kind: 'error' },
     ])
+  })
+
+  it('reports a zero divisor in a global initializer as a runtime error', () => {
+    const cpp = useCppInterpreter(treeOf('int x = 5 / (1 - 1);\nint main() {}'))
+    const adapter = useCppAdapter(cpp)
+    adapter.init()
+    const at = { line: 1, column: 9, length: 11 }
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message: 'Integer division by zero', at })
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.symbols!.addrOf('x')).toBeNull()
+    expect(adapter.recentEvents.value).toMatchObject([{ kind: 'error', errorKind: 'runtime', at }])
   })
 
   it('emits a halt event when program completes', () => {

@@ -117,6 +117,20 @@ int main() {
     expect(p.adapter.lastStep.value.writes).toEqual([{ kind: 'byte', address: i, length: 4 }])
   })
 
+  it('evaluates an assigned divisor once without tracing a read of the destination', ({ onTestFinished }) => {
+    const p = program('int main() { int a[2], i = 0; double d = 2.5; cout << 7 / (a[i++] = d++); }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const i = p.address('i')
+    const d = p.address('d')
+    expect(p.step()).toEqual({ reads: [d, i], writes: [d, i, a] })
+    expect(p.cpp.context.memory.readScalar(i, 'int')).toBe(1)
+    expect(p.cpp.context.memory.readScalar(d, 'double')).toBe(3.5)
+    expect(p.adapter.state.stdout).toBe('3')
+  })
+
   it('traces the pointer read separately from the target write and skips short circuits', ({ onTestFinished }) => {
     const p = program('int main() { int n = 1; int* ptr = &n; *ptr = 4; false && n++; (*ptr); }')
     onTestFinished(p.dispose)

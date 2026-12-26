@@ -13,7 +13,7 @@ import { CONTRACT_VERSION, EVENT_LOG_LIMIT } from '~/language-support/contract/a
 import { emptyEffects } from '~/language-support/effects'
 import { canSeek, replayToStep } from '~/language-support/history'
 import { nodeLocation } from '~/language-support/sourceIdentifiers'
-import { MEMORY_SIZE } from './runtime/types'
+import { InterpreterError, MEMORY_SIZE } from './runtime/types'
 import { cppValuesLens } from './values'
 
 /**
@@ -187,7 +187,9 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
     }
     catch (e) {
       const message = e instanceof Error ? e.message : String(e)
-      trace.error = { kind: 'parse', message, at: null }
+      // Global initializers execute during init and can fail at runtime.
+      const kind = e instanceof InterpreterError && e.kind === 'runtime' ? 'runtime' : 'parse'
+      trace.error = { kind, message, at: nodeLocation(cpp.context.currentNode) }
     }
     recordStep(cpp, trace, 0)
     publish(trace, 0)
