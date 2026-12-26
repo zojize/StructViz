@@ -1,6 +1,39 @@
-// test/adapters/jsspim-helpers.test.ts
 import { describe, expect, it } from 'vitest'
-import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterReads } from '~/languages/mips/helpers'
+import { diffRegisterWrites, diffWindowBytes, filterSpimOutput, parseRegisterReads, parseSpimDiagnostic } from '~/languages/mips/helpers'
+
+describe('parseSpimDiagnostic', () => {
+  it('extracts the first parser error and the reported input line', () => {
+    expect(parseSpimDiagnostic([
+      'Based on <a href="spim">SPIM</a>',
+      'spim: (parser) syntax error on line 12 of file input.s',
+      '\t    badop $t0',
+      '\t    ^',
+      'spim: (parser) Unknown character on line 15 of file input.s',
+    ])).toEqual({ kind: 'parse', message: 'syntax error', at: { line: 12 } })
+  })
+
+  it('keeps warnings, banners and handled exceptions out of the error state', () => {
+    expect(parseSpimDiagnostic([
+      'spim: (parser) Warning: repeat directive ignored on line 2 of file input.s',
+      'spim: (parser) immediate value (90000) out of range (-32768 .. 32767) on line 5 of file input.s',
+      'Warning: local symbol missing was not defined',
+      'Breakpoint encountered at 0x00400024',
+      'Exception occurred at PC=0x00400024',
+      '  Bad address in data/stack read: 0x00000064',
+      '  Exception 7  [Bad data address]  occurred and ignored',
+      'Execution finished',
+    ])).toBeNull()
+  })
+
+  it.each([
+    'Attempt to execute non-instruction at 0x00400030',
+    'Instruction references undefined symbol at 0x00400024',
+    'Memory address out of bounds',
+    'Exception 6  [Bad instruction address]',
+  ])('recognizes %s without inventing a source line', (message) => {
+    expect(parseSpimDiagnostic([`  ${message} `, 'Execution finished'])).toEqual({ kind: 'runtime', message, at: null })
+  })
+})
 
 describe('filterSpimOutput', () => {
   it('passes repeated ordinary program output through every time', () => {
@@ -79,6 +112,13 @@ describe('parseRegisterReads', () => {
   it('handles memory-operand syntax', () => {
     const line = '[0x00400040] 0xaee80000  sw $8, 0($23)    ; 40: sw $t0, 0($s7)'
     expect(parseRegisterReads(line, NAMES)).toEqual(['$t0', '$s7'])
+  })
+
+  it('treats $s8, $fp and $30 as the same input register', () => {
+    expect(parseRegisterReads('lw $t0, 4($s8)', NAMES)).toEqual(['$fp'])
+    expect(parseRegisterReads('sw $S8, 0($fp)', NAMES)).toEqual(['$fp'])
+    expect(parseRegisterReads('addu $s8, $30, $s8', NAMES)).toEqual(['$fp'])
+    expect(parseRegisterReads('addiu $s8, $sp, 0', NAMES)).toEqual(['$sp'])
   })
 
   it('separates source operands from destinations before removing duplicates', () => {
