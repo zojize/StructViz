@@ -32,6 +32,8 @@ function runProgram(code: string) {
     envStack: [],
     callStack: [],
     memory: mem,
+    stdout: '',
+    stringLiterals: new Map(),
     currentNode: undefined,
     endianness: 'le',
   }

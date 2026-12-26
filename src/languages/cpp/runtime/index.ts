@@ -79,6 +79,8 @@ function createCppRun() {
     envStack: [],
     callStack: [],
     memory: mem,
+    stdout: '',
+    stringLiterals: new Map(),
     trace: { statement: [], step: [] },
     hitBreakpoint: false,
     endianness: 'le',
@@ -181,8 +183,7 @@ function createCppRun() {
         }
         case 'declaration': {
           const typeNode = node.childForFieldName('type')!
-          const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
-          for (const declarator of declarators) {
+          for (const declarator of node.childrenForFieldName('declarator')) {
             const { type, name, value, identifier } = getGeneratorReturn(processDeclaration(
               typeNode,
               declarator,
@@ -203,6 +204,8 @@ function createCppRun() {
           }
           break
         }
+        case 'preproc_include':
+        case 'using_declaration':
         case 'comment':
           break
         default:

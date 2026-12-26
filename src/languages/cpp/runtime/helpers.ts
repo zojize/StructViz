@@ -51,17 +51,15 @@ export function formatType(type: CppType): string {
   return '?'
 }
 
+export function decayArray(value: CppValue | null): CppValue | null {
+  if (typeof value === 'object' && value?.type === 'array')
+    return { type: 'pointer', address: value.base, pointee: value.elementType }
+  return value
+}
+
 export function castIfNull(type: CppType, value: CppValue | null): CppValue {
-  // Array-to-pointer decay: int *p = arr  →  p stores arr.base
-  if (
-    value != null
-    && typeof value === 'object'
-    && value.type === 'array'
-    && typeof type === 'object'
-    && type.type === 'pointer'
-  ) {
-    return { type: 'pointer', address: value.base }
-  }
+  if (typeof type === 'object' && type.type === 'pointer')
+    value = decayArray(value)
   if (value != null)
     return value
 
