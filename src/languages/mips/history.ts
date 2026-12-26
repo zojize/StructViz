@@ -104,9 +104,9 @@ export function createInstructionHistory(initial: Instruction, data: Int32Array 
     stack = resize(stack, change[direction].stack, true)
     const stackBase = STACK_TOP - stack.byteLength
     for (const word of change.words) {
-      if (word.address >= stackBase)
+      if (word.address >= stackBase && word.address < STACK_TOP)
         stack[(word.address - stackBase) / 4] = word[direction]
-      else if (word.address < DATA_SEG_START + data.byteLength)
+      else if (word.address >= DATA_SEG_START && word.address < DATA_SEG_START + data.byteLength)
         data[(word.address - DATA_SEG_START) / 4] = word[direction]
     }
     for (const address of change.firstWrites) {

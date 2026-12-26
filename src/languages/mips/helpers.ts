@@ -2,6 +2,26 @@
  * Pure helpers for the JsSpim adapter, extracted for unit testing — the
  * adapter itself only runs against the Emscripten module in a real browser.
  */
+import type { AdapterError } from '~/language-support/contract/adapter'
+
+// SPIM's yywarn uses the same prefix as yyerror, even for range warnings.
+const PARSER_WARNING_RE = /^(?:warning:|immediate value .* out of range|shift distance can only be|(?:rfe|eret) should only be used)/i
+const RUNTIME_FAULT_RE = /^(?:attempt to execute non-instruction|instruction references undefined symbol|memory address out of bounds)\b/i
+
+/** First actionable diagnostic from one assembly or instruction. */
+export function parseSpimDiagnostic(stderrLines: readonly string[]): AdapterError | null {
+  for (const raw of stderrLines) {
+    const message = raw.trim()
+    const parser = message.match(/^spim:\s*\(parser\)\s+(\S.*) on line (\d+) of file input\.s$/i)
+    if (parser && !PARSER_WARNING_RE.test(parser[1])) {
+      const line = Number(parser[2])
+      return { kind: 'parse', message: parser[1], at: line ? { line } : null }
+    }
+    if (RUNTIME_FAULT_RE.test(message) || (/^exception \d+\s*\[.+\]/i.test(message) && !/occurred and ignored/i.test(message)))
+      return { kind: 'runtime', message, at: null }
+  }
+  return null
+}
 
 /**
  * SPIM exception/diagnostic lines that flood the terminal when a faulting
@@ -78,8 +98,8 @@ export function parseRegisterReads(line: string, names: readonly string[]): stri
     return []
   const out: string[] = []
   for (const m of operands.join(',').matchAll(/\$(\d+|[a-z]+\d*)/gi)) {
-    const tok = m[1]
-    const name = /^\d+$/.test(tok) ? names[Number(tok)] : `$${tok.toLowerCase()}`
+    const tok = m[1].toLowerCase()
+    const name = /^\d+$/.test(tok) ? names[Number(tok)] : tok === 's8' ? '$fp' : `$${tok}`
     if (name && names.includes(name) && !out.includes(name))
       out.push(name)
   }

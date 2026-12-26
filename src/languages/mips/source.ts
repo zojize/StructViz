@@ -21,6 +21,16 @@ export function createMipsSource(adapter: Pick<AdapterHandle, 'state'>, code: Re
     },
     occurrences: () => [],
     statement: () => ({ reads: [], writes: [] }),
-    errorRange: () => null,
+    errorRange(at) {
+      if (!at || !Number.isInteger(at.line))
+        return null
+      const lines = code.value.split('\n')
+      const line = Math.max(1, Math.min(at.line, lines.length))
+      const text = lines[line - 1]
+      const first = text.search(/\S/)
+      if (first < 0)
+        return null
+      return { startLine: line, endLine: line, startColumn: first + 1, endColumn: text.trimEnd().length + 1 }
+    },
   }
 }
