@@ -6,19 +6,23 @@ import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isT
 import { sizeOf } from './layout'
 import { charLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
-import { NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
+import { InterpreterError, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
 const MAX_CALL_DEPTH = 128
 
-// Stream insertion needs the type of an otherwise untagged number. Report it
-// during evaluation so an operand such as letters[i++] only runs once.
+// Division and stream insertion need the type of an otherwise untagged number.
+// Report it during evaluation so an operand such as letters[i++] only runs once.
 type ReportType = (type: CppType) => void
 
+function isFloating(type?: CppType) {
+  return type === 'float' || type === 'double'
+}
+
 function arithmeticType(op: string, report?: ReportType): ReportType | undefined {
-  if (report && ['+', '-', '*', '/'].includes(op)) {
+  if (report && ['+', '-', '*', '/', '%'].includes(op)) {
     // Arithmetic promotes char to int, but preserves floating-point operands.
     return (type) => {
-      if (type === 'float' || type === 'double')
+      if (isFloating(type))
         report(type)
     }
   }
@@ -46,8 +50,6 @@ const binaryOps: Record<
   ['+', (a, b) => +a + +b],
   ['-', (a, b) => +a - +b],
   ['*', (a, b) => +a * +b],
-  ['/', (a, b) => +a / +b],
-  ['%', (a, b) => +a % +b],
   ['&', (a, b) => +a & +b],
   ['|', (a, b) => +a | +b],
   ['^', (a, b) => +a ^ +b],
@@ -66,6 +68,26 @@ const binaryOps: Record<
     }])
   .toSpliced(0, 0, ['==', eq], ['!=', (a, b) => !eq(a, b)]),
 )
+
+function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, floating: boolean): CppValue {
+  if (op === '/' || op === '%') {
+    const a = Number(lhs)
+    const b = Number(rhs)
+    if (!floating && b === 0)
+      throw new InterpreterError(op === '/' ? 'Integer division by zero' : 'Integer remainder by zero', node)
+    // Both operators require the quotient to fit in a signed 32-bit int.
+    if (!floating && a === -0x80000000 && b === -1)
+      throw new InterpreterError('Integer division overflow', node)
+    const result = op === '/' ? a / b : a % b
+    if (floating)
+      return result
+    // Both Math.trunc and % can produce negative zero, which integers lack.
+    const integer = Math.trunc(result)
+    return integer === 0 ? 0 : integer
+  }
+  asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
+  return binaryOps[op](lhs, rhs)
+}
 
 const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
   '+': a => +a,
@@ -285,13 +307,17 @@ function* lvalue(
 // ── processAssignment ─────────────────────────────────────────────
 
 function* processAssignment(
-  lhs: SyntaxNode,
-  value: CppValue | null,
-  op: string,
+  node: SyntaxNode,
   context: InterpreterContext,
   mem: MemoryManager,
   reportType?: ReportType,
 ): Generator<void, CppValue> {
+  const lhs = node.childForFieldName('left')!
+  const rhs = node.childForFieldName('right')!
+  let op = node.childForFieldName('operator')!.text
+  const division = op === '/=' || op === '%='
+  let rhsType: CppType | undefined
+  let value = checksDefined(yield* evaluate(rhs, context, mem, division ? t => rhsType = t : undefined))
   const [type, addr] = yield* lvalue(lhs, context, mem)
   reportType?.(type)
   if (op !== '=') {
@@ -309,14 +335,16 @@ function* processAssignment(
         asserts(false, `Unsupported pointer operator: ${op}`)
     }
     else {
-      asserts(op in binaryOps, `Unsupported assignment operator: ${op}`)
-      value = binaryOps[op](currentValue, castIfNull(type, value) as number | boolean)
+      value = applyBinary(node, op, currentValue, castIfNull(type, value), isFloating(type) || isFloating(rhsType))
     }
   }
+  if (division && (type === 'int' || type === 'char') && !Number.isFinite(value))
+    throw new InterpreterError('Cannot store a non-finite result in an integer', node)
   const newValue = castIfNull(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
-  return newValue
+  // A mixed quotient is converted to the destination type on assignment.
+  return division ? readValue(mem, addr, type) : newValue
 }
 
 // ── evaluate ──────────────────────────────────────────────────────
@@ -450,7 +478,11 @@ export function* evaluate(
         return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
       }
 
-      const promoted = arithmeticType(op, reportType)
+      let floating = false
+      const promoted = arithmeticType(op, (type) => {
+        floating = true
+        reportType?.(type)
+      })
       const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, promoted)))
       const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, promoted)))
 
@@ -495,8 +527,7 @@ export function* evaluate(
         }
       }
 
-      asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
-      return binaryOps[op](lhs, rhs)
+      return applyBinary(node, op, lhs, rhs, floating)
     }
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
@@ -527,17 +558,8 @@ export function* evaluate(
       recordAccess(context, 'write', operand, addr, type)
       return isPostfix ? old : newVal
     }
-    case 'assignment_expression': {
-      const op = node.childForFieldName('operator')!.text
-      return yield* processAssignment(
-        node.childForFieldName('left')!,
-        checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem)),
-        op,
-        context,
-        mem,
-        reportType,
-      )
-    }
+    case 'assignment_expression':
+      return yield* processAssignment(node, context, mem, reportType)
     case 'pointer_expression': {
       const argument = node.childForFieldName('argument')!
       const operator = node.childForFieldName('operator')!
