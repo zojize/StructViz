@@ -10,13 +10,8 @@ const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const { lastStepRegisters } = useStepHighlights()
 
-/** Hovering a jumpable row draws an arrow from its hex value to the byte
- *  cell it addresses. `source === target` — the register file isn't part
- *  of the address space, so the register's value is both the arrow's
- *  identity and its destination; the overlay resolves the tail via this
- *  row's `data-pointer-source` stamp (the byteLoc key) before falling back
- *  to the byte cell. No setHover here: the arrow is the affordance,
- *  cross-view cell highlighting stays out of it. */
+/** Registers have no byte address of their own. Use the pointee for both
+ *  ends and let the overlay locate the tail via `data-pointer-source`. */
 function onRowEnter(r: Row) {
   if (r.jumpTarget !== null)
     hover.setPointerArrow({ source: byteLoc(r.jumpTarget), sourceSize: 4, target: byteLoc(r.jumpTarget) })
@@ -98,19 +93,17 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
 
 <template>
   <div class="min-h-0 flex flex-1 flex-col">
-    <!-- Pane header: Registers label + PC chip + halted badge. Kept
-         visually identical to the pre-extraction ByteMap header. -->
-    <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
+    <div class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-1 py-1.5 dark:border-gray-700 dark:bg-gray-900 sm:px-2">
       <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
         Registers
       </span>
-      <div v-if="pcHex !== null" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
+      <div v-if="pcHex !== null" class="[overflow-wrap:anywhere] flex flex-wrap items-center gap-x-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
         <span>PC={{ pcHex }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
         <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
       </div>
     </div>
 
-    <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
+    <div class="[container-type:inline-size] scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
       <!-- One table (not one per section) so column x-positions stay
            consistent across every section — the five groups read as a
            single register file rather than five disconnected tables. -->
@@ -135,10 +128,8 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
             :class="[
               r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
               !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
-              r.zero ? 'opacity-45' : '',
-              r.jumpTarget !== null ? 'cursor-pointer' : '',
+              r.zero && !r.read && !r.written ? 'opacity-45' : '',
             ]"
-            @click="r.jumpTarget !== null && emit('jumpTo', r.jumpTarget)"
             @pointerenter="onRowEnter(r)"
             @pointerleave="onRowLeave()"
           >
@@ -153,11 +144,18 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
               :data-pointer-source="r.jumpKey ?? undefined"
               :data-anchor-edge="r.jumpTarget !== null ? 'left' : undefined"
             >
-              <span
+              <button
                 v-if="r.jumpTarget !== null"
-                class="underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
+                type="button"
+                class="cursor-pointer rounded-sm underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
                 :title="`Jump to ${r.hex} in memory`"
-              >{{ r.hex }}</span>
+                :aria-label="`Jump to ${r.hex} in memory`"
+                @focus="onRowEnter(r)"
+                @blur="onRowLeave()"
+                @click="emit('jumpTo', r.jumpTarget)"
+              >
+                {{ r.hex }}
+              </button>
               <span v-else>{{ r.hex }}</span>
             </td>
             <td class="py-0.5 text-right text-gray-400 dark:text-gray-500">
@@ -169,3 +167,22 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
     </div>
   </div>
 </template>
+
+<style scoped>
+@container (max-width: 8rem) {
+  td:not(:only-child) {
+    display: block;
+    padding-inline-end: 0;
+  }
+}
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+</style>
