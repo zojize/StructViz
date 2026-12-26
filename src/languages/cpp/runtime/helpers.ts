@@ -74,18 +74,24 @@ export function convertValue(type: CppType, value: CppValue | null): CppValue {
     if (typeof value === 'object' && value?.type === 'pointer' && value.pointeeConst && !type.pointeeConst)
       throw new UnsupportedError('discarding const from a character pointer')
   }
-  if (value != null)
-    return value
-
+  // Function results can go straight into another expression without a
+  // memory write. Apply the same widths as the scalar memory layout here.
   switch (type) {
     case 'int':
+      return Number(value) | 0
     case 'float':
+      return Math.fround(Number(value))
     case 'double':
+      return Number(value)
     case 'char':
-      return 0
+      return Number(value) << 24 >> 24
     case 'void':
-      throw new Error('Cannot assign null to void type')
+      if (value === null)
+        throw new Error('Cannot assign null to void type')
+      return value
     default:
-      throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
+      if (value === null)
+        throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
+      return value
   }
 }

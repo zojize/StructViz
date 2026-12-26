@@ -195,6 +195,43 @@ describe('c++ output', () => {
     expect(() => run('int main() { int d; cout << 7 / (d = 0.5); }')).toThrow('Integer division by zero')
   })
 
+  it('converts scalar returns before the caller uses the value', () => {
+    expect(run(`
+      int whole(double x) { return x; }
+      char letter(int n) { return n; }
+      float compact(double x) { return x; }
+      double portion(bool a) { return a; }
+      int main() {
+        cout << whole(3.75) << ' ' << whole(-3.75) << ' ' << 12 / whole(3.75) << endl;
+        cout << letter(65) << ' ' << (letter(321) + 1) << ' ' << (letter(-2) + 2) << endl;
+        cout << (compact(16777217) - 16777216) << ' ' << (portion(true) / 2) << endl;
+      }
+    `)).toBe('3 -3 4\nA 66 0\n0 0.5\n')
+  })
+
+  it('promotes a conditional character unless both alternatives are characters', () => {
+    expect(run(`
+      char letter(int n) { return n; }
+      int main() {
+        int n = 42;
+        cout << (true ? 'A' : n++) << ' ' << (false ? ++n : 'B') << ' ' << n << endl;
+        cout << (false ? 'A' : 'B') << ' ' << (true ? 'a' : false) << ' ' << (false ? !n : 'Z') << endl;
+        cout << (true ? 'D' : n + 'a') << ' ' << (false ? -'a' : 'E') << ' ' << (true ? 'Z' : false ? '0' : 5) << endl;
+        char letters[] = "XY";
+        int i = 0;
+        cout << (true ? letters[i++] : letter(70)) << ' ' << (false ? letters[i++] : 'B') << ' ' << i;
+      }
+    `)).toBe('65 66 42\nB 97 90\n68 69 90\nX B 1')
+  })
+
+  it('rounds the selected integer to the common floating type before arithmetic', () => {
+    expect(run(`
+      int main() {
+        cout << ((true ? 16777217 : 0.f) - 16777216) << ' ' << ((false ? 0.0 : 16777217) - 16777216);
+      }
+    `)).toBe('0 1')
+  })
+
   it('promotes a conditional divisor without running the skipped branch', () => {
     expect(run(`
       double other() { cout << "called"; return 2; }

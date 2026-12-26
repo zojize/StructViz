@@ -45,7 +45,19 @@ function arithmeticType(op: string, report?: ReportType): ReportType | undefined
   }
 }
 
-// A skipped conditional arm can promote the result to floating point. Follow
+function promotedType(left?: CppType, right?: CppType): CppType {
+  if (left === 'double' || right === 'double')
+    return 'double'
+  return left === 'float' || right === 'float' ? 'float' : 'int'
+}
+
+function conditionalType(left?: CppType, right?: CppType) {
+  if (left === right || typeof left === 'object')
+    return left
+  return typeof right === 'object' ? right : promotedType(left, right)
+}
+
+// A skipped conditional arm can promote the result. Follow
 // declared types only, without evaluating calls, indices or pointer values.
 function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): CppType | undefined {
   if (!node)
@@ -54,6 +66,11 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
   switch (node.type) {
     case 'number_literal':
       return numberType(node.text)
+    case 'char_literal':
+      return 'char'
+    case 'true':
+    case 'false':
+      return 'bool'
     case 'identifier': {
       const name = node.text
       return (context.envStack.findLast(scope => name in scope)?.[name] ?? context.globalEnv[name])?.type
@@ -69,20 +86,19 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
     case 'assignment_expression':
       return field('left')
     case 'unary_expression':
-      return arithmeticOps.includes(node.childForFieldName('operator')!.text) ? field('argument') : undefined
+      return node.childForFieldName('operator')!.text === '!' ? 'bool' : promotedType(field('argument'))
     case 'binary_expression': {
       const op = node.childForFieldName('operator')!.text
       if (!arithmeticOps.includes(op))
-        return
+        return ['&&', '||', '==', '!=', '<', '>', '<=', '>='].includes(op) ? 'bool' : 'int'
       const left = field('left')
+      const right = field('right')
       if (isPointerOperand(left))
-        return op === '-' && isPointerOperand(field('right')) ? 'int' : left
-      return isFloating(left) ? left : field('right')
+        return op === '-' && isPointerOperand(right) ? 'int' : left
+      return isPointerOperand(right) ? right : promotedType(left, right)
     }
-    case 'conditional_expression': {
-      const first = field('consequence')
-      return isFloating(first) ? first : field('alternative')
-    }
+    case 'conditional_expression':
+      return conditionalType(field('consequence'), field('alternative'))
     case 'field_expression': {
       const base = field('argument')
       const owner = typeof base === 'object' && base.type === 'pointer' ? base.to : base
@@ -755,7 +771,7 @@ export function* evaluate(
       const result = yield* evaluate(body, context, mem)
       if (trace && caller)
         trace.statement = caller
-      return returnType === 'bool' && result !== undefined ? isTruthy(result) : result
+      return result === undefined || returnType === 'void' ? result : convertValue(returnType, result)
     }
     case 'field_expression': {
       const argument = node.childForFieldName('argument')!
@@ -850,13 +866,18 @@ export function* evaluate(
       yield
       const takeFirst = isTruthy(condition)
       const chosen = node.childForFieldName(takeFirst ? 'consequence' : 'alternative')!
-      const value = yield* evaluate(chosen, context, mem, reportType)
-      if (reportType) {
+      let chosenType: CppType | undefined
+      const value = yield* evaluate(chosen, context, mem, type => chosenType = type)
+      if (typeof value === 'number' || typeof value === 'boolean') {
         const other = node.childForFieldName(takeFirst ? 'alternative' : 'consequence')
-        const type = unevaluatedType(other, context)
-        if (isFloating(type))
-          reportType(type)
+        const type = conditionalType(chosenType ?? (typeof value === 'boolean' ? 'bool' : 'int'), unevaluatedType(other, context))
+        if (typeof type === 'string') {
+          reportType?.(type)
+          return convertValue(type, value)
+        }
       }
+      if (chosenType)
+        reportType?.(chosenType)
       return value
     }
     case 'break_statement':
