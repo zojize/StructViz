@@ -179,28 +179,56 @@ let activeSinks: JsSpimSinks = {
  *  output to the current adapter instance.
  */
 function loadJsSpimOnce(): Promise<JsSpimModule> {
-  if (modulePromise)
-    return modulePromise
+  modulePromise ??= loadJsSpim().catch((error) => {
+    modulePromise = null
+    throw error
+  })
+  return modulePromise
+}
 
-  modulePromise = new Promise<JsSpimModule>((resolve, reject) => {
-    const base = import.meta.env.BASE_URL
-    // Module config picked up by wasm.js when it's loaded.
+async function loadJsSpim(): Promise<JsSpimModule> {
+  const base = `${import.meta.env.BASE_URL}jsspim/`
+  // The bundled loader can leave postRun pending after a network failure.
+  // Fetch both resources before installing its globals.
+  async function download(file: string) {
+    const response = await fetch(base + file)
+    if (!response.ok)
+      throw new Error(`Failed to load JsSpim ${file} (${response.status})`)
+    return response.arrayBuffer()
+  }
+  const [wasmBinary, data] = await Promise.all([download('wasm.wasm'), download('wasm.data')])
+  if (!WebAssembly.validate(wasmBinary))
+    throw new Error('Invalid JsSpim wasm binary')
+  return new Promise<JsSpimModule>((resolve, reject) => {
+    const script = document.createElement('script')
+    function fail(message: string) {
+      script.remove()
+      reject(new Error(message))
+    }
     window.Module = {
-      locateFile: (path: string) => `${base}jsspim/${path}`,
+      locateFile: (path: string) => base + path,
+      wasmBinary,
+      getPreloadedPackage: (_path: string, size: number) => {
+        if (data.byteLength !== size)
+          fail('Incomplete JsSpim data')
+        return data
+      },
+      onAbort: () => fail('Failed to initialize JsSpim'),
       print: (text: string) => activeSinks.print(text),
       printErr: (text: string) => activeSinks.printErr(text),
       postRun: [
         () => resolve(window.Module as unknown as JsSpimModule),
       ],
     }
-    const script = document.createElement('script')
-    script.src = `${base}jsspim/wasm.js`
+    script.src = `${base}wasm.js`
     script.async = true
-    script.onerror = () => reject(new Error('Failed to load JsSpim wasm loader'))
+    script.onerror = () => fail('Failed to load JsSpim wasm loader')
+    script.onload = () => {
+      if (typeof (window.Module as { run?: unknown }).run !== 'function')
+        fail('Incomplete JsSpim wasm loader')
+    }
     document.head.appendChild(script)
   })
-
-  return modulePromise
 }
 
 function firstInstruction() {
