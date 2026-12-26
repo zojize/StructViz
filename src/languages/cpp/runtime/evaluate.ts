@@ -35,16 +35,6 @@ function allocatedType(node: SyntaxNode): CppType {
 
 const arithmeticOps = ['+', '-', '*', '/', '%']
 
-function arithmeticType(op: string, report?: ReportType): ReportType | undefined {
-  if (report && arithmeticOps.includes(op)) {
-    // Arithmetic promotes char to int, but preserves floating-point operands.
-    return (type) => {
-      if (isFloating(type))
-        report(type)
-    }
-  }
-}
-
 function promotedType(left?: CppType, right?: CppType): CppType {
   if (left === 'double' || right === 'double')
     return 'double'
@@ -163,11 +153,18 @@ const binaryOps: Record<
   .toSpliced(0, 0, ['==', eq], ['!=', (a, b) => !eq(a, b)]),
 )
 
-function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, floating: boolean): CppValue {
+function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, type: CppType): CppValue {
+  // Convert both operands before comparison or arithmetic. A float operation
+  // also rounds its result before an enclosing expression consumes it.
+  if (type === 'float') {
+    lhs = Math.fround(Number(lhs))
+    rhs = Math.fround(Number(rhs))
+  }
   if (op === '/' || op === '%') {
     const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
     const a = Number(lhs)
     const b = Number(rhs)
+    const floating = isFloating(type)
     if (op === '%' && (!numeric || floating || !Number.isInteger(a) || !Number.isInteger(b)))
       throw new InterpreterError('Remainder requires integer operands', node)
     if (!numeric)
@@ -179,13 +176,14 @@ function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: Cp
       throw new InterpreterError('Integer division overflow', node)
     const result = op === '/' ? a / b : a % b
     if (floating)
-      return result
+      return type === 'float' ? Math.fround(result) : result
     // Both Math.trunc and % can produce negative zero, which integers lack.
     const integer = Math.trunc(result)
     return integer === 0 ? 0 : integer
   }
   asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
-  return binaryOps[op](lhs, rhs)
+  const result = binaryOps[op](lhs, rhs)
+  return type === 'float' && typeof result === 'number' ? Math.fround(result) : result
 }
 
 const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
@@ -426,9 +424,8 @@ function* processAssignment(
   const lhs = node.childForFieldName('left')!
   const rhs = node.childForFieldName('right')!
   let op = node.childForFieldName('operator')!.text
-  const division = op === '/=' || op === '%='
   let rhsType: CppType | undefined
-  let value = checksDefined(yield* evaluate(rhs, context, mem, division ? t => rhsType = t : undefined))
+  let value = checksDefined(yield* evaluate(rhs, context, mem, op === '=' ? undefined : t => rhsType = t))
   const [type, addr] = yield* writableTarget(lhs, context, mem)
   reportType?.(type)
   if (op !== '=') {
@@ -446,7 +443,7 @@ function* processAssignment(
         asserts(false, `Unsupported pointer operator: ${op}`)
     }
     else {
-      value = applyBinary(node, op, currentValue, value, isFloating(type) || isFloating(rhsType))
+      value = applyBinary(node, op, currentValue, value, promotedType(type, rhsType))
     }
   }
   context.currentNode = node
@@ -582,14 +579,9 @@ export function* evaluate(
         return isTruthy(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem)))
       }
 
-      let floating = false
-      function promoteDivision(type: CppType) {
-        floating = true
-        reportType?.(type)
-      }
-      const promoted = arithmeticType(op, op === '/' || op === '%' ? promoteDivision : reportType)
-      const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, promoted)))
-      const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, promoted)))
+      let left: CppType | undefined, right: CppType | undefined
+      const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, t => left = t)))
+      const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, t => right = t)))
 
       // Pointer arithmetic: ptr + int, int + ptr, ptr - int, ptr - ptr
       // All offsets are C-style (scaled by element stride in bytes).
@@ -632,15 +624,20 @@ export function* evaluate(
         }
       }
 
-      return applyBinary(node, op, lhs, rhs, floating)
+      const type = promotedType(left, right)
+      if (arithmeticOps.includes(op))
+        reportType?.(type)
+      return applyBinary(node, op, lhs, rhs, type)
     }
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
-      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, arithmeticType(op, reportType)))
+      let type: CppType | undefined
+      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, t => type = t))
       if (op === '!')
         return !isTruthy(operand)
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
+      reportType?.(promotedType(type))
       return unaryOps[op](operand)
     }
     case 'update_expression': {

@@ -232,6 +232,36 @@ describe('c++ output', () => {
     `)).toBe('0 1')
   })
 
+  it('uses single precision for float operands and promotes to double when required', () => {
+    expect(run(String.raw`
+      int main() {
+        float f = 16777216.0f;
+        int n = 16777217;
+        cout << (n == f) << (f < n) << (n != f) << ' ' << (n - f) << ' ' << (n * 3.0f - 50331648) << endl;
+        cout << (f + 1 - f) << ' ' << (1.0 + f - f) << ' ' << (f + 1.0 - f) << ' ' << (n / 1.0f - f) << endl;
+        n -= f;
+        cout << n << ' ' << (f + 3.0f - f) << ' ' << ((0.5 + f) - f) << endl;
+      }
+    `)).toBe('100 0 0\n0 1 1 0\n0 4 0.5\n')
+  })
+
+  it('rounds halfway cases to even without losing nearby non-ties', () => {
+    expect(run(String.raw`
+      int main() {
+        cout << 5033165.0 << ' ' << 5033175.0 << ' ' << 123456.5 << ' ' << -12.03125 << endl;
+        cout << 1.234565 << ' ' << 1.234575 << ' ' << 1.234585 << ' ' << 1.234595 << endl;
+      }
+    `)).toBe('5.03316e+06 5.03318e+06 123456 -12.0312\n1.23456 1.23457 1.23459 1.2346\n')
+  })
+
+  it('rounds fixed point output to even and preserves negative zero', () => {
+    expect(run(String.raw`
+      int main() {
+        printf("%.0f %.0f %.2f %.2f %.2f %.3f %.2f\n", 2.5, 3.5, 1.125, 1.375, 2.675, -0.0, -1.125);
+      }
+    `)).toBe('2 4 1.12 1.38 2.67 -0.000 -1.12\n')
+  })
+
   it('promotes a conditional divisor without running the skipped branch', () => {
     expect(run(`
       double other() { cout << "called"; return 2; }
