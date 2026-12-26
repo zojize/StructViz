@@ -117,6 +117,35 @@ describe('literals', () => {
     expect(evalExpr('undefined')).toBe('undefined') // toPlain marks the sentinel
   })
 
+  it('reads number separators in values and numeric property names', () => {
+    expect(evalExpr('1_024 + 0b1_010 + 0o1_1 + 0xF_F')).toBe(1298)
+    expect(evalExpr('5_0.3_5e+1_0')).toBe(50.35e10)
+    expect(evalExpr('({ 0x10: 1, 16: 2, 1_000: 3, 4e2: 4 })')).toEqual({ 16: 2, 1000: 3, 400: 4 })
+  })
+
+  it('decodes escapes in strings and property names without interpreting escaped backslashes twice', () => {
+    expect(evalExpr('"\\x41\\u0042\\u{1F331}"')).toBe('AB🌱')
+    expect(evalExpr('"\\uD83C\\uDF31\\v\\0"')).toBe('🌱\v\0')
+    expect(evalExpr('"\\\\u0041"')).toBe('\\u0041')
+    expect(evalExpr('({ "\\u0061": 42 }).a')).toBe(42)
+    for (const newline of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
+      expect(evalExpr(`"before\\${newline}after"`)).toBe('beforeafter')
+  })
+
+  it.each(['1_024n', '0b11n', '075', '"\\077"', '"\\09"'])('diagnoses unsupported literal %s at its source line', (literal) => {
+    const result = run(parser, `let first = 1;\nconsole.log(${literal});`)
+    expect(result.error).toBeInstanceOf(JsUnsupportedError)
+    expect(result.error?.line).toBe(2)
+    expect(result.stdout).toBe('')
+  })
+
+  it('reports an out-of-range Unicode escape at the literal instead of printing it', () => {
+    const result = run(parser, 'let first = 1;\nconsole.log("\\u{110000}");')
+    expect(result.error?.kind).toBe('parse')
+    expect(result.error?.line).toBe(2)
+    expect(result.stdout).toBe('')
+  })
+
   it('reads an empty string literal', () => {
     expect(evalExpr('""')).toBe('')
   })
