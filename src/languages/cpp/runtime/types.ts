@@ -38,6 +38,7 @@ export interface Allocation {
   size: number
   region: MemoryRegion
   dead: boolean
+  readOnly?: boolean
   layout: LayoutNode
 }
 
@@ -116,6 +117,9 @@ export interface InterpreterContext {
   callStack: { env: Record<string, EnvEntry>[] }[]
   /** The full MemoryManager — call .findAllocation(), .readScalar(), .space.version etc. */
   memory: MemoryManager
+  stdout: string
+  /** Static storage for string literals, keyed by source offset within this run. */
+  stringLiterals: Map<number, number>
   currentNode?: SyntaxNode
   /** A caller can span several steps while a callee runs. */
   trace?: { statement: CppAccess[], step: CppAccess[] }

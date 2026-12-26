@@ -68,6 +68,52 @@ describe('cppAdapter', () => {
     expect(adapter.recentEvents.value.some(e => e.kind === 'step')).toBe(true)
   })
 
+  it('publishes the live output and only the new text for each printing step', () => {
+    const cpp = useCppInterpreter(treeOf(String.raw`int main() {
+      int x = 5;
+      cout << "x = " << x << endl;
+      printf("");
+      printf("%d%%\n", 50);
+    }`))
+    const adapter = useCppAdapter(cpp)
+    const output = computed(() => adapter.state.stdout)
+    adapter.init()
+    expect(output.value).toBe('')
+    adapter.step()
+    adapter.step()
+    expect(output.value).toBe('x = 5\n')
+    expect(adapter.lastStep.value.reads).toContainEqual({ kind: 'byte', address: adapter.symbols!.addrOf('x'), length: 4 })
+    adapter.step()
+    adapter.step()
+    expect(output.value).toBe('x = 5\n50%\n')
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toBeNull()
+    const events = adapter.recentEvents.value
+    expect(events.filter(e => e.kind === 'stdout')).toMatchObject([
+      { text: 'x = 5\n', at: { line: 3 } },
+      { text: '50%\n', at: { line: 5 } },
+    ])
+    expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i))
+    expect(events.map(e => e.kind)).toEqual(['step', 'step', 'stdout', 'step', 'step', 'stdout', 'step', 'step', 'halt'])
+    expect(adapter.history!.position).toBe(5)
+    adapter.reset()
+    expect(output.value).toBe('')
+    expect(adapter.recentEvents.value).toEqual([])
+  })
+
+  it('keeps text inserted before a later operand fails in the same step', () => {
+    const cpp = useCppInterpreter(treeOf('int main() { int *p = nullptr; cout << "before" << *p; }'))
+    const adapter = useCppAdapter(cpp)
+    adapter.init()
+    adapter.step()
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.stdout).toBe('before')
+    expect(adapter.recentEvents.value.slice(-2)).toMatchObject([
+      { kind: 'stdout', text: 'before' },
+      { kind: 'error' },
+    ])
+  })
+
   it('emits a halt event when program completes', () => {
     const tree = treeOf(`int main() { return 0; }`)
     const cpp = useCppInterpreter(tree)

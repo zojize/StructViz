@@ -266,6 +266,8 @@ export function createAddressSpace(): MemoryManager {
     const a = allocations.get(address)
     if (!a)
       throw new Error(`free: no allocation at ${address}`)
+    if (a.readOnly)
+      throw new Error('Cannot delete a read-only string literal')
     a.dead = true
     bumpVersion()
   }
@@ -289,6 +291,10 @@ export function createAddressSpace(): MemoryManager {
     const alloc = findAllocation(address)
     if (!alloc || alloc.dead)
       throw new UseAfterFreeError(address)
+    if (alloc.readOnly)
+      throw new Error('Cannot write to a read-only string literal')
+    if (address + sizeOfScalar(type) > alloc.base + alloc.size)
+      throw new Error(`Out of bounds write at ${address}`)
     writeScalarImpl(address, type, value)
     bumpVersion()
   }

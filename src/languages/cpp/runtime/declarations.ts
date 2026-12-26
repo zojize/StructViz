@@ -3,6 +3,7 @@ import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
 import { asserts, castIfNull, checksDefined, getGeneratorReturn } from './helpers'
+import { literalBytes } from './literals'
 import { NULL_ADDRESS } from './types'
 
 /**
@@ -99,11 +100,25 @@ export function* processDeclaration(
             ))),
         }
       case 'init_declarator': {
-        const { type, ...rest } = yield* helper(baseType, declarator.childForFieldName('declarator')!)
+        const target = declarator.childForFieldName('declarator')!
+        const initializer = declarator.childForFieldName('value')!
+        // A char array owns a writable copy, including the terminating zero.
+        if (baseType === 'char' && target.type === 'array_declarator'
+          && (initializer.type === 'string_literal' || initializer.type === 'concatenated_string')) {
+          const bytes = literalBytes(initializer)
+          const size = Number(target.childForFieldName('size')?.text ?? bytes.length + 1)
+          asserts(size > bytes.length, 'String literal is too long for the char array')
+          const array = yield* helper({ type: 'array', of: 'char', size }, target.childForFieldName('declarator')!)
+          const value = array.value
+          asserts(typeof value === 'object' && value.type === 'array')
+          mem.space.buffer.set(bytes, value.base)
+          return array
+        }
+        const { type, ...rest } = yield* helper(baseType, target)
         return {
           type,
           ...rest,
-          value: castIfNull(type, yield* initializeValue(type, context, mem, declarator.childForFieldName('value')!)),
+          value: castIfNull(type, yield* initializeValue(type, context, mem, initializer)),
         }
       }
       case 'pointer_declarator':

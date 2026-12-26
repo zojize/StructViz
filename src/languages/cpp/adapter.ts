@@ -52,37 +52,50 @@ function stepEffects(ctx: Interpreter['context'], previous: Uint8Array): StepEff
 function createTrace() {
   return {
     position: 0,
+    nextSeq: 0,
     events: [] as AdapterEvent[],
     error: null as AdapterState['error'],
     effects: emptyEffects(),
   }
 }
 
+function recordStep(run: Run, trace: ReturnType<typeof createTrace>, outputStart: number, done = false) {
+  const at = trace.error ? trace.error.at : nodeLocation(run.context.currentNode)
+  const batch: AdapterEvent[] = []
+  // Output belongs to this step, even if a later operand failed.
+  if (run.context.stdout.length > outputStart)
+    batch.push({ seq: trace.nextSeq++, at, kind: 'stdout', text: run.context.stdout.slice(outputStart) })
+  if (trace.error) {
+    batch.push({ seq: trace.nextSeq++, at, kind: 'error', errorKind: trace.error.kind, message: trace.error.message })
+  }
+  else {
+    batch.push({ seq: trace.nextSeq++, at, kind: 'step' })
+    if (done)
+      batch.push({ seq: trace.nextSeq++, at, kind: 'halt', reason: 'main-return' })
+  }
+  trace.events = trace.events.concat(batch).slice(-EVENT_LOG_LIMIT)
+}
+
 function advance(run: Run, trace: ReturnType<typeof createTrace>, captureEffects = true): StepResult {
   // Only the destination of a seek needs a comparison of the full address space.
   const previous = captureEffects ? run.context.memory.space.buffer.slice() : null
-  const seq = ++trace.position
+  const outputStart = run.context.stdout.length
+  trace.position++
+  let result: StepResult
   try {
     const { done, breakpoint } = run.step()
-    const at = nodeLocation(run.context.currentNode)
-    trace.events = [...trace.events, { seq, at, kind: 'step' }]
-    if (done)
-      trace.events.push({ seq: seq + 1, at, kind: 'halt', reason: 'main-return' })
-    return { done, hitBreakpoint: breakpoint }
+    result = { done, hitBreakpoint: breakpoint }
   }
   catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     const at = nodeLocation(run.context.currentNode)
     trace.error = { kind: 'runtime', message, at }
-    trace.events = [...trace.events, { seq, at, kind: 'error', errorKind: 'runtime', message }]
-    return { done: true, hitBreakpoint: false }
+    result = { done: true, hitBreakpoint: false }
   }
-  finally {
-    if (trace.events.length > EVENT_LOG_LIMIT)
-      trace.events = trace.events.slice(-EVENT_LOG_LIMIT)
-    if (previous)
-      trace.effects = stepEffects(run.context, previous)
-  }
+  recordStep(run, trace, outputStart, result.done)
+  if (previous)
+    trace.effects = stepEffects(run.context, previous)
+  return result
 }
 
 export function useCppAdapter(cpp: Interpreter): AdapterHandle {
@@ -160,7 +173,10 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
     },
     get pc() { return null },
     get currentLocation() { return current.value.trace.events.at(-1)?.at ?? null },
-    get stdout() { return '' },
+    get stdout() {
+      void version.value
+      return cpp.context.stdout
+    },
     get error() { return current.value.trace.error },
   }
 
@@ -168,13 +184,12 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
     const trace = createTrace()
     try {
       cpp.init()
-      trace.events.push({ seq: 0, at: nodeLocation(cpp.context.currentNode), kind: 'step' })
     }
     catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       trace.error = { kind: 'parse', message, at: null }
-      trace.events.push({ seq: 0, at: null, kind: 'error', errorKind: 'parse', message })
     }
+    recordStep(cpp, trace, 0)
     publish(trace, 0)
   }
 
@@ -198,7 +213,7 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
       const position = from.trace.position
       const run = cpp.fork()
       const trace = createTrace()
-      trace.events.push({ seq: 0, at: nodeLocation(run.context.currentNode), kind: 'step' })
+      recordStep(run, trace, 0)
       return replayToStep(target, {
         isCurrent: () => !signal?.aborted && current.value.trace === from.trace && from.trace.position === position,
         advance: (finalStep) => {
