@@ -76,6 +76,25 @@ describe('execution history', () => {
     expect(p.release).not.toHaveBeenCalled()
   })
 
+  it('replays a commented branch and a grouped update with the same field access', async ({ onTestFinished }) => {
+    const p = program('let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);')
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [inspect(adapter)]
+    while (!adapter.state.halted && history.position < 20) {
+      adapter.step()
+      states.push(inspect(adapter))
+    }
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('🌱 1002 1\n')
+    for (let step = states.length - 2; step >= 0; step--) {
+      await history.seek(step)
+      expect(inspect(adapter)).toEqual(states[step])
+      adapter.step()
+      expect(inspect(adapter)).toEqual(states[step + 1])
+    }
+  })
+
   it('undoes partial effects on failure and can revisit the failing step', async ({ onTestFinished }) => {
     const p = program('let n = 1; console.log(n); console.log(n++, missing);')
     onTestFinished(p.dispose)
