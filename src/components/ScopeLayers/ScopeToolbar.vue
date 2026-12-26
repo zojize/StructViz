@@ -34,21 +34,21 @@ watch([path, () => props.focusedKey, () => current.value?.key, () => props.overv
 <template>
   <header class="scope-toolbar">
     <div class="toolbar-group" role="group" aria-label="Call view">
-      <button class="view-button" :aria-pressed="!overview && (!current || focusedKey === current.key)" @click="$emit('follow')">
+      <button type="button" class="view-button" :aria-pressed="!overview && (!current || focusedKey === current.key)" @click="$emit('follow')">
         Active call
       </button>
-      <button class="view-button" :aria-pressed="overview" @click="$emit('overview')">
+      <button type="button" class="view-button" :aria-pressed="overview" @click="$emit('overview')">
         All calls
       </button>
     </div>
     <div class="toolbar-group" role="group" aria-label="Scope layout">
-      <button class="icon-btn" aria-label="Zoom out" title="Zoom out" @click="$emit('zoomOut')">
+      <button type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out" @click="$emit('zoomOut')">
         <span class="i-carbon-zoom-out" aria-hidden="true" />
       </button>
-      <button class="icon-btn" aria-label="Zoom in" title="Zoom in" @click="$emit('zoomIn')">
+      <button type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in" @click="$emit('zoomIn')">
         <span class="i-carbon-zoom-in" aria-hidden="true" />
       </button>
-      <button class="icon-btn" aria-label="Reset scope layout" title="Reset scope layout" @click="$emit('reset')">
+      <button type="button" class="icon-btn" aria-label="Reset scope layout" title="Reset scope layout" @click="$emit('reset')">
         <span class="i-carbon-reset" aria-hidden="true" />
       </button>
     </div>
@@ -56,7 +56,7 @@ watch([path, () => props.focusedKey, () => current.value?.key, () => props.overv
       <template v-for="(frame, index) in frames" :key="frame.key">
         <span v-if="index" class="i-carbon-chevron-right" aria-hidden="true" />
         <button
-          class="call" :aria-pressed="!overview && frame.key === focusedKey"
+          type="button" class="call" :aria-pressed="!overview && frame.key === focusedKey"
           :aria-current="frame.active ? 'step' : undefined" @click="$emit('focusCall', frame.key)"
         >
           <span v-if="frame.active" aria-hidden="true">●</span>
