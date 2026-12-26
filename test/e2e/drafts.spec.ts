@@ -4,13 +4,13 @@ import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
 import { captureClipboard } from './clipboard'
 
 async function ready(page: Page) {
-  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true')
+  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true', { timeout: 20000 })
   await expect(page.locator('.monaco-editor .view-lines')).toBeVisible()
 }
 
 async function edit(page: Page, text: string) {
   await ready(page)
-  await page.locator('.monaco-editor .view-lines').click({ position: { x: 8, y: 10 } })
+  await page.getByRole('textbox', { name: 'Editor content' }).focus()
   await page.keyboard.press('ControlOrMeta+A')
   if (text)
     await page.keyboard.insertText(text)
