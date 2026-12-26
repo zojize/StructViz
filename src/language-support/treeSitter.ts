@@ -48,8 +48,13 @@ export function createSourceParser(code: Ref<string>, grammar: string) {
       }
     },
     async prepare() {
-      initialization ??= Parser.init()
+      initialization ??= Parser.init().catch((error) => {
+        initialization = undefined
+        throw error
+      })
       await initialization
+      if (disposed)
+        return
       const language = await Language.load(grammar)
       if (disposed)
         return
