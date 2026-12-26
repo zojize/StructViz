@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { PointerArrow } from '~/composables/useHoverHighlight'
 import { useLocalStorage } from '@vueuse/core'
-import { computed, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { computed, shallowRef, useId, useTemplateRef, watch, watchEffect } from 'vue'
+import { navigateTabs } from '~/components/tabNavigation'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { byteLoc } from '~/language-support/contract/values'
 import { useActiveAdapter } from '~/language-support/injection'
@@ -37,6 +38,11 @@ const hasValueViews = computed(() => adapter.value.values !== null)
 // LE/BE toggle only for adapters whose endianness is switchable (the cpp
 // arena, via the memory lens); fixed-endianness backends show a static chip.
 const canToggleEndianness = computed(() => adapter.value.memory?.endianness === 'switchable')
+const id = useId()
+const tabs = [
+  { value: 'allocation', label: 'Allocations', title: 'Allocations view — structured by struct/array/variable' },
+  { value: 'byte', label: 'Bytes', title: 'Byte view — raw bytes with type/padding hover details (CompArch view)' },
+] as const
 
 // Persist view preference across sessions. When the adapter has no typed
 // value views (register machines) the stored preference is ignored and
@@ -142,26 +148,24 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
       <!-- Tab buttons carry a transparent border so their box matches the
            adjacent LE/BE toggle (which has a 1px border) — prevents a 2px
            height jump in the toolbar when switching to Bytes mode. -->
-      <button
-        v-if="hasValueViews"
-        type="button"
-        class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
-        :class="mode === 'allocation' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
-        title="Allocations view — structured by struct/array/variable"
-        @click="mode = 'allocation'"
+      <div
+        v-if="hasValueViews" role="tablist" aria-label="Memory view"
+        class="flex items-center gap-1" @keydown="navigateTabs"
       >
-        Allocations
-      </button>
-      <button
-        v-if="hasValueViews"
-        type="button"
-        class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
-        :class="mode === 'byte' ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
-        title="Byte view — raw bytes with type/padding hover details (CompArch view)"
-        @click="mode = 'byte'"
-      >
-        Bytes
-      </button>
+        <button
+          v-for="tab in tabs" :id="`${id}-${tab.value}`" :key="tab.value"
+          type="button" role="tab"
+          :aria-selected="mode === tab.value"
+          :aria-controls="`${id}-panel`"
+          :tabindex="mode === tab.value ? 0 : -1"
+          class="cursor-pointer border border-transparent rounded bg-transparent px-2.5 py-0.5 text-inherit transition-opacity"
+          :class="mode === tab.value ? 'bg-gray-500/10 font-semibold opacity-100' : 'opacity-60 hover:opacity-85'"
+          :title="tab.title"
+          @click="mode = tab.value"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
       <!-- Padding to push the toggle buttons to the right -->
       <div class="flex-1" />
       <!-- Endianness toggle — only shown in Bytes mode, and only when the
@@ -201,12 +205,19 @@ watchEffect(() => hover.setAmbientArrows(ambientArrows.value))
         class="cursor-pointer border border-gray-500/25 rounded bg-transparent px-2 py-0.5 text-[0.7rem] text-inherit tracking-wider font-mono transition-colors hover:bg-gray-500/12"
         :class="showAllArrows ? 'bg-blue-500/10 text-blue-600 dark:text-blue-300' : ''"
         :title="showAllArrows ? 'Hide all pointer arrows' : 'Show all pointer arrows'"
+        aria-label="Show all pointer arrows"
+        :aria-pressed="showAllArrows"
         @click="showAllArrows = !showAllArrows"
       >
         arrows
       </button>
     </div>
-    <div ref="view-host" class="relative min-h-0 flex-1 overflow-auto overscroll-none">
+    <div
+      :id="`${id}-panel`" ref="view-host"
+      :role="hasValueViews ? 'tabpanel' : undefined"
+      :aria-labelledby="hasValueViews ? `${id}-${mode}` : undefined"
+      class="relative min-h-0 flex-1 overflow-auto overscroll-none"
+    >
       <!-- KeepAlive caches both views across toggles so ByteMap's
            useElementSize measurements (and scroll position, virtual-list
            state, etc.) survive a switch away and back — no re-measure

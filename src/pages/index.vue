@@ -478,9 +478,13 @@ const editorTarget = computed<HTMLElement | null>(() => {
       v-if="isMobile"
       ref="mobile-layout"
       v-model:mobile-tab="mobileTab"
+      :terminal-visible="terminalVisible"
       :has-inspector="!showScopeLayers && (hasMemory || hasScopes)"
       :show-detail="(selectedByteLoc !== null || selectedLoc !== null) && !running"
     >
+      <template #terminal>
+        <Terminal @close="terminalVisible = false" />
+      </template>
       <template #error-toast>
         <ErrorToast :error="saveError" @close="saveError = null" />
         <ErrorToast :error="executionError" @close="executionError = null" />

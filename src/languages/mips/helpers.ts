@@ -29,7 +29,7 @@ export function parseSpimDiagnostic(stderrLines: readonly string[]): AdapterErro
  * stderr and repeats them per instruction). Only lines matching this are
  * deduplicated; ordinary program output must never be swallowed.
  */
-export const SPIM_NOISE_RE = /^\s*(?:exception occurred at pc=0x|bad address in (?:data|stack|text)|unaligned address|memory address out of (?:bounds|range)|exception \d+\s*\[)/i
+const SPIM_NOISE_RE = /^\s*(?:exception occurred at pc=0x|bad address in (?:data|stack|text)|unaligned address|memory address out of (?:bounds|range)|exception \d+\s*\[)/i
 
 /**
  * Filter one print/printErr payload into displayable lines.
