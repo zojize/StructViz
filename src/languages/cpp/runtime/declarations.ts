@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
-import { asserts, castIfNull, checksDefined, getGeneratorReturn, unwrapParentheses } from './helpers'
+import { asserts, checksDefined, convertValue, getGeneratorReturn, unwrapParentheses } from './helpers'
 import { integerLiteral, literalBytes } from './literals'
 import { InterpreterError, NULL_ADDRESS, UnsupportedError } from './types'
 
@@ -217,5 +217,5 @@ export function* initializeValue(
 
   asserts(initializer.type !== 'initializer_list', 'Unsupported: initializer_list')
   asserts(_evaluate, 'evaluate function not registered — call setEvaluate() first')
-  return castIfNull(type, checksDefined(yield* _evaluate(initializer, context, mem)))
+  return convertValue(type, checksDefined(yield* _evaluate(initializer, context, mem)))
 }
