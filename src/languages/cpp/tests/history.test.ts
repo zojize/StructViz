@@ -51,6 +51,35 @@ function program(code: string) {
 }
 
 describe('c++ execution history', () => {
+  it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
+    const p = program(String.raw`int main() {
+      const char *label = "value";
+      cout << label << endl;
+      printf("%s = %d\n", label, 7);
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    const before = p.inspect()
+    adapter.step()
+    const first = p.inspect()
+    expect(first.state.stdout).toBe('value\n')
+    adapter.step()
+    const both = p.inspect()
+    expect(both.state.stdout).toBe('value\nvalue = 7\n')
+    await history.seek(2)
+    expect(p.inspect()).toEqual(first)
+    adapter.step()
+    expect(p.inspect()).toEqual(both)
+    await history.seek(1)
+    expect(p.inspect()).toEqual(before)
+    expect(adapter.state.stdout).toBe('')
+    await history.seek(0)
+    expect(adapter.recentEvents.value.map(e => e.kind)).toEqual(['step'])
+    await history.seek(3)
+    expect(p.inspect()).toEqual(both)
+  })
+
   it('restores calls, pointer targets, freed allocations, breakpoints and the final return', async ({ onTestFinished }) => {
     const p = program(`struct Node { int value; Node *next; };
 int inc(int *v) {
@@ -179,28 +208,39 @@ int main() {
     expect(updates).toEqual([expected])
   })
 
-  it('publishes only the requested step across a long loop and cancels on reset', async ({ onTestFinished }) => {
-    const p = program('int main() { int x = 0; while (true) { x++; } }')
+  it('keeps output beyond the event log, publishes only the requested step and cancels on reset', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 0; while (true) { cout << x++ << " "; } }')
     onTestFinished(p.dispose)
     const { adapter, history } = p
-    for (let i = 0; i < 310; i++) adapter.step()
+    const count = 155
+    adapter.step() // Declare x.
+    adapter.step() // Enter the loop.
+    for (let i = 0; i < count; i++) {
+      adapter.step() // Print and increment.
+      adapter.step() // Test the next iteration.
+    }
+    const target = history.position
     const before = p.inspect()
+    expect(before.state.stdout).toBe(Array.from({ length: count }, (_, i) => `${i} `).join(''))
+    expect(before.events[0].seq).toBeGreaterThan(0)
     adapter.step()
+    expect(adapter.state.stdout).toBe(`${before.state.stdout}${count} `)
     const updates = vi.fn()
-    const stop = watch(adapter.version, () => updates(history.position), { flush: 'sync' })
+    const stop = watch(adapter.version, () => updates(history.position, adapter.state.stdout), { flush: 'sync' })
     onTestFinished(stop)
-    await history.seek(310)
-    expect(updates.mock.calls).toEqual([[310]])
+    await history.seek(target)
+    expect(updates.mock.calls).toEqual([[target, before.state.stdout]])
     expect(p.inspect()).toEqual(before)
     let time = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 50)
     onTestFinished(() => clock.mockRestore())
-    const stale = history.seek(300)
+    const stale = history.seek(target - 10)
     expect(stale).toBeInstanceOf(Promise)
     expect(p.inspect()).toEqual(before)
     adapter.reset()
     await stale
     expect(history.position).toBe(0)
+    expect(adapter.state.stdout).toBe('')
     expect(adapter.values!.roots()).toEqual([])
     expect(p.release).toHaveBeenCalledOnce()
   })

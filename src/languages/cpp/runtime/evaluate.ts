@@ -2,11 +2,27 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, castIfNull, checksDefined, getGeneratorReturn, isTruthy } from './helpers'
+import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isTruthy } from './helpers'
 import { sizeOf } from './layout'
+import { charLiteral, stringLiteralAddress } from './literals'
+import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
 import { NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
 const MAX_CALL_DEPTH = 128
+
+// Stream insertion needs the type of an otherwise untagged number. Report it
+// during evaluation so an operand such as letters[i++] only runs once.
+type ReportType = (type: CppType) => void
+
+function arithmeticType(op: string, report?: ReportType): ReportType | undefined {
+  if (report && ['+', '-', '*', '/'].includes(op)) {
+    // Arithmetic promotes char to int, but preserves floating-point operands.
+    return (type) => {
+      if (type === 'float' || type === 'double')
+        report(type)
+    }
+  }
+}
 
 // ── Pointer equality ──────────────────────────────────────────────
 
@@ -179,6 +195,12 @@ function* lvalue(
   mem: MemoryManager,
 ): Generator<void, [type: CppType, address: number]> {
   switch (node.type) {
+    case 'string_literal':
+    case 'concatenated_string': {
+      const base = stringLiteralAddress(node, context)
+      const size = mem.space.allocations.get(base)!.size
+      return [{ type: 'array', of: 'char', size }, base]
+    }
     case 'identifier': {
       context.currentNode = node
       for (let i = context.envStack.length - 1; i >= 0; i--) {
@@ -268,8 +290,10 @@ function* processAssignment(
   op: string,
   context: InterpreterContext,
   mem: MemoryManager,
+  reportType?: ReportType,
 ): Generator<void, CppValue> {
   const [type, addr] = yield* lvalue(lhs, context, mem)
+  reportType?.(type)
   if (op !== '=') {
     op = op.slice(0, -1)
     // Read current value for compound assignment
@@ -278,9 +302,9 @@ function* processAssignment(
     if (typeof currentValue === 'object' && currentValue.type === 'pointer' && typeof value === 'number') {
       const stride = pointerStride(mem, currentValue.address)
       if (op === '+')
-        value = { type: 'pointer', address: currentValue.address + value * stride }
+        value = { ...currentValue, address: currentValue.address + value * stride }
       else if (op === '-')
-        value = { type: 'pointer', address: currentValue.address - value * stride }
+        value = { ...currentValue, address: currentValue.address - value * stride }
       else
         asserts(false, `Unsupported pointer operator: ${op}`)
     }
@@ -301,6 +325,7 @@ export function* evaluate(
   node: SyntaxNode,
   context: InterpreterContext,
   mem: MemoryManager,
+  reportType?: ReportType,
 ): Generator<void, CppValue | null | undefined> {
   function setCurrentNode(n: SyntaxNode) {
     context.currentNode = n
@@ -314,17 +339,30 @@ export function* evaluate(
       return true
     case 'false':
       return false
+    case 'char_literal':
+      reportType?.('char')
+      return charLiteral(node)
+    case 'string_literal':
+    case 'concatenated_string':
+      return { type: 'pointer', address: stringLiteralAddress(node, context), pointee: 'char' }
     case 'number_literal': {
-      const n = Number(node.text)
+      const text = node.text
+      const floating = !/^[-+]?0x/i.test(text) && /[.e]/i.test(text)
+      const single = floating && /f$/i.test(text)
+      const n = Number(single ? text.slice(0, -1) : text.replace(/u$/i, ''))
       asserts(!Number.isNaN(n))
-      return n
+      if (floating)
+        reportType?.(single ? 'float' : 'double')
+      return single ? Math.fround(n) : n
     }
+    case 'subscript_expression':
     case 'identifier': {
       const [type, addr] = yield* lvalue(node, context, mem)
+      reportType?.(type)
       return readOperand(context, node, addr, type)
     }
     case 'parenthesized_expression': {
-      return yield* evaluate(node.namedChildren[0], context, mem)
+      return yield* evaluate(node.namedChildren[0], context, mem, reportType)
     }
     case 'compound_statement': {
       context.envStack.push({})
@@ -382,6 +420,22 @@ export function* evaluate(
     case 'binary_expression': {
       const op = node.childForFieldName('operator')!.text
 
+      if (op === '<<') {
+        const operands = coutOperands(node, context)
+        if (operands) {
+          for (const operand of operands) {
+            if (isBuiltin(operand, 'endl', context)) {
+              context.stdout += '\n'
+              continue
+            }
+            let type: CppType | undefined
+            const value = checksDefined(yield* evaluate(operand, context, mem, t => type = t))
+            context.stdout += formatCout(value, type, mem)
+          }
+          return true
+        }
+      }
+
       // Short-circuit evaluation for logical operators
       if (op === '&&') {
         const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
@@ -396,8 +450,9 @@ export function* evaluate(
         return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
       }
 
-      const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
-      const rhs = checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
+      const promoted = arithmeticType(op, reportType)
+      const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, promoted)))
+      const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, promoted)))
 
       // Pointer arithmetic: ptr + int, int + ptr, ptr - int, ptr - ptr
       // All offsets are C-style (scaled by element stride in bytes).
@@ -407,17 +462,17 @@ export function* evaluate(
         if (op === '+') {
           if (lPtr && typeof rhs === 'number') {
             const base = (lhs as { address: number }).address
-            return { type: 'pointer', address: base + rhs * pointerStride(mem, base) }
+            return { ...lhs, address: base + rhs * pointerStride(mem, base) }
           }
           if (rPtr && typeof lhs === 'number') {
             const base = (rhs as { address: number }).address
-            return { type: 'pointer', address: base + lhs * pointerStride(mem, base) }
+            return { ...rhs, address: base + lhs * pointerStride(mem, base) }
           }
         }
         if (op === '-') {
           if (lPtr && typeof rhs === 'number') {
             const base = (lhs as { address: number }).address
-            return { type: 'pointer', address: base - rhs * pointerStride(mem, base) }
+            return { ...lhs, address: base - rhs * pointerStride(mem, base) }
           }
           if (lPtr && rPtr) {
             const la = (lhs as { address: number }).address
@@ -444,8 +499,8 @@ export function* evaluate(
       return binaryOps[op](lhs, rhs)
     }
     case 'unary_expression': {
-      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem))
       const op = node.childForFieldName('operator')!.text
+      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, arithmeticType(op, reportType)))
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
       return unaryOps[op](operand)
@@ -453,6 +508,7 @@ export function* evaluate(
     case 'update_expression': {
       const operand = node.childForFieldName('argument')!
       const [type, addr] = yield* lvalue(operand, context, mem)
+      reportType?.(type)
       const isPostfix = node.firstChild!.isNamed
       const op = node.childForFieldName('operator')!.text
       asserts(op === '++' || op === '--')
@@ -461,7 +517,7 @@ export function* evaluate(
       if (typeof old === 'object' && old.type === 'pointer') {
         const stride = pointerStride(mem, old.address)
         const delta = (op === '++' ? 1 : -1) * stride
-        const newVal: CppValue = { type: 'pointer', address: old.address + delta }
+        const newVal: CppValue = { ...old, address: old.address + delta }
         writeValue(mem, addr, type, newVal)
         recordAccess(context, 'write', operand, addr, type)
         return isPostfix ? old : newVal
@@ -479,11 +535,8 @@ export function* evaluate(
         op,
         context,
         mem,
+        reportType,
       )
-    }
-    case 'subscript_expression': {
-      const [type, addr] = yield* lvalue(node, context, mem)
-      return readOperand(context, node, addr, type)
     }
     case 'pointer_expression': {
       const argument = node.childForFieldName('argument')!
@@ -499,6 +552,7 @@ export function* evaluate(
         // Re-evaluating the operand to discover its type could repeat i++.
         const pointeeType = pointer.pointee ?? mem.describeByte(pointer.address)?.leafType
         asserts(pointeeType, `Cannot dereference pointer at ${pointer.address}: no allocation`)
+        reportType?.(pointeeType)
         return readOperand(context, node, pointer.address, pointeeType)
       }
       else if (operator.text === '&') {
@@ -509,10 +563,7 @@ export function* evaluate(
     }
     case 'declaration': {
       const typeNode = node.childForFieldName('type')!
-      // Support declaration lists: `int a, b, c;` has multiple declarators
-      // Filter by id since Tree-sitter creates new wrapper objects per access
-      const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
-      for (const declarator of declarators) {
+      for (const declarator of node.childrenForFieldName('declarator')) {
         const { type, name, value, identifier } = yield* processDeclaration(
           typeNode,
           declarator,
@@ -542,6 +593,17 @@ export function* evaluate(
       if (context.callStack.length >= MAX_CALL_DEPTH)
         throw new StackOverflowError(`Stack overflow: call depth exceeded ${MAX_CALL_DEPTH}`, node)
       const func = node.childForFieldName('function')!
+      if (isBuiltin(func, 'printf', context)) {
+        const args: (CppValue | null)[] = []
+        for (const arg of node.childForFieldName('arguments')!.namedChildren) {
+          if (arg.type !== 'comment')
+            args.push(checksDefined(yield* evaluate(arg, context, mem)))
+        }
+        setCurrentNode(node)
+        const output = formatPrintf(args, mem)
+        context.stdout += output
+        return new TextEncoder().encode(output).length
+      }
       asserts(func.type === 'identifier')
 
       // Built-in: breakpoint() pauses execution and stops play mode
@@ -553,7 +615,8 @@ export function* evaluate(
       }
 
       asserts(func.text in context.functions)
-      const { params, body } = context.functions[func.text]
+      const { params, body, returnType } = context.functions[func.text]
+      reportType?.(returnType)
       const argumentsNode = node.childForFieldName('arguments')!.namedChildren
       asserts(argumentsNode.length === params.length)
       const args: CppValue[] = []
@@ -589,6 +652,7 @@ export function* evaluate(
       const operator = node.childForFieldName('operator')!
       if (operator.text === '.') {
         const [type, addr] = yield* lvalue(node, context, mem)
+        reportType?.(type)
         return readOperand(context, node, addr, type)
       }
       else if (operator.text === '->') {
@@ -600,6 +664,7 @@ export function* evaluate(
         if (targetAlloc?.dead)
           throw new UseAfterFreeError(argumentValue.address, node)
         const { address: fieldAddr, type: fieldType } = mem.fieldAddress(argumentValue.address, field)
+        reportType?.(fieldType)
         return readOperand(context, node, fieldAddr, fieldType)
       }
       throw new UnsupportedError(node.text, node)
@@ -681,6 +746,7 @@ export function* evaluate(
           : node.childForFieldName('alternative')!,
         context,
         mem,
+        reportType,
       )
     }
     case 'break_statement':
@@ -776,6 +842,7 @@ export function* evaluate(
         leaveScope(context)
       return result
     }
+    case 'using_declaration':
     case 'comment':
       return
     default:

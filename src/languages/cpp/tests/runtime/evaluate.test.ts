@@ -95,6 +95,8 @@ function runProgram(code: string) {
     envStack: [],
     callStack: [],
     memory: mem,
+    stdout: '',
+    stringLiterals: new Map(),
     currentNode: undefined,
     endianness: 'le',
   }
@@ -249,6 +251,17 @@ function safeRunProgram(code: string) {
 // ── Literals ──────────────────────────────────────────────────────
 
 describe('literals', () => {
+  it('uses signed char bytes for literals, escapes and integer promotion', () => {
+    const { context, mem } = safeRunProgram(String.raw`
+      char a = 'a', nl = '\n', tab = '\t', nul = '\0', slash = '\\', quote = '\'';
+      int high = '\xFF', next = 0;
+      void main() { next = a + 1; }
+    `)
+    const values = ['a', 'nl', 'tab', 'nul', 'slash', 'quote', 'high', 'next']
+      .map(name => readGlobal(context, mem, name))
+    expect(values).toEqual([97, 10, 9, 0, 92, 39, -1, 98])
+  })
+
   it('boolean true', () => {
     const { context, mem } = safeRunProgram(`
       bool r = false;
