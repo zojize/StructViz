@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isTruthy } from './helpers'
+import { asserts, checksDefined, convertValue, decayArray, getGeneratorReturn, isTruthy } from './helpers'
 import { sizeOf } from './layout'
 import { charLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
@@ -103,17 +103,20 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
   }
 }
 
-// ── Pointer equality ──────────────────────────────────────────────
+function pointerAddress(value: CppValue | null) {
+  if (value === null || value === 0)
+    return NULL_ADDRESS
+  if (typeof value === 'object' && value.type === 'pointer')
+    return value.address
+}
 
 function eq(a: CppValue | null, b: CppValue | null): boolean {
   if (a === b)
     return true
-  // Treat null as a null pointer
-  const pa = a === null ? NULL_ADDRESS : (typeof a === 'object' && a.type === 'pointer' ? a.address : undefined)
-  const pb = b === null ? NULL_ADDRESS : (typeof b === 'object' && b.type === 'pointer' ? b.address : undefined)
-  if (pa !== undefined && pb !== undefined)
-    return pa === pb
-  return false
+  if (typeof a !== 'object' && typeof b !== 'object')
+    return Number(a) === Number(b)
+  const address = pointerAddress(a)
+  return address !== undefined && address === pointerAddress(b)
 }
 
 // ── Operator tables ───────────────────────────────────────────────
@@ -168,7 +171,6 @@ const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
   '+': a => +a,
   '-': a => -a,
   '~': a => ~a,
-  '!': a => !a,
 }
 
 // ── Loop control flow ─────────────────────────────────────────────
@@ -410,12 +412,12 @@ function* processAssignment(
         asserts(false, `Unsupported pointer operator: ${op}`)
     }
     else {
-      value = applyBinary(node, op, currentValue, castIfNull(type, value), isFloating(type) || isFloating(rhsType))
+      value = applyBinary(node, op, currentValue, value, isFloating(type) || isFloating(rhsType))
     }
   }
   if (division && (type === 'int' || type === 'char') && !Number.isFinite(value))
     throw new InterpreterError('Cannot store a non-finite result in an integer', node)
-  const newValue = castIfNull(type, value)
+  const newValue = convertValue(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
   // Return the converted scalar without recording another operand access.
@@ -539,18 +541,11 @@ export function* evaluate(
         }
       }
 
-      // Short-circuit evaluation for logical operators
-      if (op === '&&') {
-        const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
-        if (!isTruthy(lhs))
+      if (op === '&&' || op === '||') {
+        const lhs = isTruthy(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem)))
+        if ((op === '&&' && !lhs) || (op === '||' && lhs))
           return lhs
-        return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
-      }
-      if (op === '||') {
-        const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
-        if (isTruthy(lhs))
-          return lhs
-        return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
+        return isTruthy(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem)))
       }
 
       let floating = false
@@ -608,6 +603,8 @@ export function* evaluate(
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
       const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, arithmeticType(op, reportType)))
+      if (op === '!')
+        return !isTruthy(operand)
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
       return unaryOps[op](operand)
@@ -720,7 +717,7 @@ export function* evaluate(
       const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {
-        args.push(castIfNull(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
+        args.push(convertValue(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
       }
 
       const newEnv: Record<string, EnvEntry> = {}
@@ -742,7 +739,7 @@ export function* evaluate(
       const result = yield* evaluate(body, context, mem)
       if (trace && caller)
         trace.statement = caller
-      return result
+      return returnType === 'bool' && result !== undefined ? isTruthy(result) : result
     }
     case 'field_expression': {
       const argument = node.childForFieldName('argument')!
@@ -782,7 +779,7 @@ export function* evaluate(
           for (let i = 0; i < argNodes.length && i < fieldNames.length; i++) {
             const argValue = checksDefined(yield* evaluate(argNodes[i], context, mem))
             const { address: fieldAddr, type: fieldType } = mem.fieldAddress(base, fieldNames[i])
-            writeValue(mem, fieldAddr, fieldType, castIfNull(fieldType, argValue))
+            writeValue(mem, fieldAddr, fieldType, convertValue(fieldType, argValue))
           }
         }
 

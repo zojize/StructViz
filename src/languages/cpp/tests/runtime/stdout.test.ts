@@ -43,6 +43,52 @@ describe('c++ output', () => {
     `)).toBe('x = 42\n0.1 3.14159 10\n')
   })
 
+  it('converts logical results to bool and runs each required operand once', () => {
+    expect(run(`
+      int main() {
+        int n = 0;
+        cout << (2 || ++n) << (0 && ++n) << (0 || ++n) << (3 && ++n) << ' ' << n;
+      }
+    `)).toBe('1011 2')
+  })
+
+  it('uses pointer addresses in negation and skips guarded null dereferences', () => {
+    expect(run(`
+      int main() {
+        int x = 7;
+        int *p = nullptr;
+        cout << !p << (!p || *p) << (p && *p) << (!nullptr) << ' ';
+        p = &x;
+        cout << !p << (p && *p) << (p != 0);
+      }
+    `)).toBe('1101 011')
+  })
+
+  it('promotes bool for arithmetic comparisons and recognizes null pointer constants', () => {
+    expect(run(`
+      int main() {
+        int *p = nullptr;
+        cout << (true == 1) << (0 != false) << (true == 2) << (p == 0) << (nullptr == p);
+      }
+    `)).toBe('10011')
+  })
+
+  it('converts pointers at bool declarations, calls, returns and stores', () => {
+    expect(run(`
+      bool present(int *ptr) { return ptr; }
+      bool enabled(bool flag) { return flag; }
+      int main() {
+        int x = 7;
+        int *p = nullptr;
+        bool a = p;
+        bool b = &x;
+        bool c = true;
+        cout << a << b << present(p) << present(&x) << enabled(p) << ' ' << (c /= 2);
+        cout << ' ' << (a = &x) << (a = p);
+      }
+    `)).toBe('01010 0 10')
+  })
+
   it('decodes escapes and adjacent strings, stopping strings but not characters at NUL', () => {
     expect(run(String.raw`
       int main() {

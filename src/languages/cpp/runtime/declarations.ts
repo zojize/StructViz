@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
-import { asserts, castIfNull, checksDefined, getGeneratorReturn } from './helpers'
+import { asserts, checksDefined, convertValue, getGeneratorReturn } from './helpers'
 import { literalBytes } from './literals'
 import { NULL_ADDRESS } from './types'
 
@@ -118,7 +118,7 @@ export function* processDeclaration(
         return {
           type,
           ...rest,
-          value: castIfNull(type, yield* initializeValue(type, context, mem, initializer)),
+          value: yield* initializeValue(type, context, mem, initializer),
         }
       }
       case 'pointer_declarator':
@@ -182,5 +182,5 @@ export function* initializeValue(
 
   asserts(initializer.type !== 'initializer_list', 'Unsupported: initializer_list')
   asserts(_evaluate, 'evaluate function not registered — call setEvaluate() first')
-  return castIfNull(type, checksDefined(yield* _evaluate(initializer, context, mem)))
+  return convertValue(type, checksDefined(yield* _evaluate(initializer, context, mem)))
 }

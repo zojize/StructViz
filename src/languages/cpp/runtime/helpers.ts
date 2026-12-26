@@ -57,9 +57,14 @@ export function decayArray(value: CppValue | null): CppValue | null {
   return value
 }
 
-export function castIfNull(type: CppType, value: CppValue | null): CppValue {
-  if (typeof type === 'object' && type.type === 'pointer')
-    value = decayArray(value)
+export function convertValue(type: CppType, value: CppValue | null): CppValue {
+  if (type === 'bool')
+    return isTruthy(value)
+  if (typeof type === 'object' && type.type === 'pointer') {
+    if (value === null || value === 0)
+      return { type: 'pointer', address: NULL_ADDRESS, pointee: type.to }
+    return decayArray(value)!
+  }
   if (value != null)
     return value
 
@@ -69,16 +74,9 @@ export function castIfNull(type: CppType, value: CppValue | null): CppValue {
     case 'double':
     case 'char':
       return 0
-    case 'bool':
-      return false
     case 'void':
       throw new Error('Cannot assign null to void type')
     default:
-      switch (type.type) {
-        case 'pointer':
-          return { type: 'pointer', address: NULL_ADDRESS }
-        default:
-          throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
-      }
+      throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
   }
 }

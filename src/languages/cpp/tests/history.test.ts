@@ -51,6 +51,31 @@ function program(code: string) {
 }
 
 describe('c++ execution history', () => {
+  it('replays a guarded dereference and only the increments that ran', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int n = 3;
+      int *p = nullptr;
+      cout << (p && ++n) << (!p || *p);
+      p = &n;
+      cout << (p && ++n) << ' ' << n;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 3; i++)
+      adapter.step()
+    const guarded = p.inspect()
+    expect(guarded.state.stdout).toBe('01')
+    adapter.step()
+    adapter.step()
+    const advanced = p.inspect()
+    expect(advanced.state.stdout).toBe('011 4')
+    await history.seek(3)
+    expect(p.inspect()).toEqual(guarded)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(advanced)
+  })
+
   it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
     const p = program(String.raw`int main() {
       const char *label = "value";
