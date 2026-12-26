@@ -1,5 +1,6 @@
 import type { Parser } from 'web-tree-sitter'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { JsUnsupportedError } from '~/languages/javascript/runtime/types'
 import { getJsParser, getVar, run, toPlain } from './harness'
 
 let parser: Parser
@@ -19,6 +20,67 @@ describe('let / const declaration', () => {
   it('declares an uninitialized let as undefined', () => {
     const res = run(parser, 'let u;')
     expect(toPlain(res.context, getVar(res.context, 'u'))).toBe('undefined')
+  })
+
+  it.each([
+    ['let [a, b] = [1, 2];', '[a, b]'],
+    ['const { x } = obj;', '{ x }'],
+    ['if (true) let [a] = [1];', '[a]'],
+    ['for (let [n] = [1]; n < 3; n++) {}', '[n]'],
+    ['for (const { x } = obj; false;) {}', '{ x }'],
+  ])('rejects destructuring before binding or evaluating the initializer in %s', (code, pattern) => {
+    const { context, error } = run(parser, code)
+    expect(error?.message).toContain('destructuring pattern')
+    expect(error).toBeInstanceOf(JsUnsupportedError)
+    expect(error?.node?.text).toBe(pattern)
+    expect(context.frames[0].scopes.some(scope => scope.has(pattern))).toBe(false)
+    expect(context.heap.objects.size).toBe(0)
+  })
+
+  it('names var declarations in the unsupported diagnostic', () => {
+    const { error } = run(parser, 'var x = 1;')
+    expect(error).toBeInstanceOf(JsUnsupportedError)
+    expect(error?.message).toContain('var declaration')
+  })
+
+  it.each([
+    'let x = 1;\nlet x = 2;',
+    'const x = 1;\nconst x = 2;',
+    '{ const x = 1;\nlet x; }',
+    'let x = 1,\nx = 2;',
+    'for (let x = 0,\nx = 1; false;) {}',
+  ])('rejects the second declaration of a name in the same scope in %s', (code) => {
+    const { error } = run(parser, code)
+    expect(error?.kind).toBe('runtime')
+    expect(error?.message).toContain('Identifier \'x\' has already been declared')
+    expect(error?.line).toBe(2)
+    expect(error?.node?.text).toBe('x')
+  })
+
+  it.each(['const x;', '{ const a = 1, x; }', 'for (const x; false;) {}'])('rejects a missing const initializer in %s', (code) => {
+    const { error } = run(parser, code)
+    expect(error?.kind).toBe('runtime')
+    expect(error?.message).toContain('Missing initializer in const declaration')
+    expect(error?.node?.text).toBe('x')
+  })
+
+  it.each(['if (true) const x;', 'if (true) let x = missing();'])('rejects an unbraced declaration before its initializer in %s', (code) => {
+    const { error } = run(parser, code)
+    expect(error?.kind).toBe('runtime')
+    expect(error?.message).toContain('braces')
+    expect(error?.node?.text).toBe('x')
+  })
+
+  it('does not overwrite a same-named binding with an unbraced declaration', () => {
+    const { context, error } = run(parser, 'let x = 1; if (true) let x = 2;')
+    expect(error?.kind).toBe('runtime')
+    expect(getVar(context, 'x')).toBe(1)
+  })
+
+  it('allows let as a property name and inside strings and comments', () => {
+    const result = run(parser, 'const obj = { let: 0 }; obj.let = 1; /* let = 2 */ console.log("let =", obj.let);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('let = 1\n')
   })
 })
 
@@ -158,6 +220,18 @@ describe('do-while loop', () => {
 })
 
 describe('for loop', () => {
+  it('exits the loop scope on break and propagates a return from the body', () => {
+    const { context, error, stdout } = run(parser, `
+      function first() { for (let i = 4; i < 5; i++) return i; }
+      let i = 7;
+      for (let i = 0; i < 3; i++) break;
+      console.log(i, first());
+    `)
+    expect(error).toBeNull()
+    expect(stdout).toBe('7 4\n')
+    expect(context.frames[0].scopes).toHaveLength(1)
+  })
+
   it('sums with a for-scoped let counter', () => {
     const res = run(parser, `
       let sum = 0;
