@@ -1,8 +1,9 @@
-import type { Tree } from 'web-tree-sitter'
+import type { Node as SyntaxNode, Tree } from 'web-tree-sitter'
 import type { InterpEvent, JsContext, JsFrame, JsScope } from './types'
 import { hoistScope, runProgram } from './evaluate'
 import { collectGarbage } from './gc'
 import { createHeap } from './heap'
+import { JsInterpreterError } from './types'
 
 // Barrel the type surface for consumers (Task 6's adapter, tests). Runtime
 // helpers/errors/UNDEFINED live in ./types and are imported from there directly
@@ -34,6 +35,29 @@ export interface JsInterpreter {
 function freshGlobalFrame(): { frame: JsFrame, scope: JsScope } {
   const scope: JsScope = new Map()
   return { frame: { frameId: 0, name: 'global', scopes: [scope], pendingAccesses: [] }, scope }
+}
+
+function checkSyntax(root: SyntaxNode): void {
+  if (root.hasError) {
+    let node = root
+    while (!node.isError && !node.isMissing) {
+      // Missing punctuation can be an anonymous child.
+      const child = node.children.find(child => child.hasError)
+      if (!child)
+        break
+      node = child
+    }
+    const message = node.isMissing ? `Expected '${node.type}'` : `Syntax error near '${node.text.slice(0, 40)}'`
+    throw new JsInterpreterError(message, node, 'parse')
+  }
+
+  // The grammar accepts `let = 1` as a non-strict assignment. In this
+  // subset `let` starts a declaration and cannot be the assignment target.
+  for (const assignment of root.descendantsOfType('assignment_expression')) {
+    const target = assignment.childForFieldName('left')!
+    if (target.type === 'identifier' && target.text === 'let')
+      throw new JsInterpreterError('Expected a variable name after \'let\'', target, 'parse')
+  }
 }
 
 /**
@@ -94,6 +118,7 @@ export function createJsInterpreter(): JsInterpreter {
   function init(tree: Tree): void {
     reset()
     const root = tree.rootNode
+    checkSyntax(root)
     context.globals.source = root
     // Hoist top-level function declarations (callable immediately) and
     // lexical declarations (uninitialized → TDZ) into the global scope, then

@@ -1,5 +1,6 @@
 import type { Parser } from 'web-tree-sitter'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { isJsUndefined, JsUnsupportedError, UNDEFINED } from '~/languages/javascript/runtime/types'
 import { getJsParser, getVar, run, toPlain } from './harness'
 
 let parser: Parser
@@ -122,6 +123,15 @@ describe('literals', () => {
 })
 
 describe('object and array literals (incl. nested)', () => {
+  it.each(['1', 'missing()'])('rejects a computed property name before evaluating %s', (value) => {
+    const { context, error } = run(parser, `const k = "a";\nconst obj = { [k]: ${value} };`)
+    expect(error?.message).toContain('computed property name')
+    expect(error).toBeInstanceOf(JsUnsupportedError)
+    expect(error?.line).toBe(2)
+    expect(error?.node?.text).toBe('[k]')
+    expect([...context.heap.objects.values()].some(obj => obj.props.has('[k]'))).toBe(false)
+  })
+
   it('builds a flat object', () => {
     expect(evalExpr('{ a: 1, b: "hi", c: true }')).toEqual({ a: 1, b: 'hi', c: true })
   })
@@ -303,6 +313,27 @@ describe('cyclic stringification stays bounded (no stack overflow)', () => {
 })
 
 describe('member and index reads', () => {
+  it('reads string indices and length by property key', () => {
+    expect(evalExpr('"abc"[1]')).toBe('b')
+    expect(evalExpr('"abc"["0"]')).toBe('a')
+    expect(evalExpr('"abc"["length"]')).toBe(3)
+  })
+
+  it.each(['1.5', '"01"', '-1', '3', '""', 'true', 'null', '"missing"'])('returns the undefined sentinel for "abc"[%s]', (key) => {
+    const { context, error } = run(parser, `const result = "abc"[${key}];`)
+    expect(error).toBeNull()
+    const value = getVar(context, 'result')
+    expect(value).toBe(UNDEFINED)
+    expect(isJsUndefined(value!)).toBe(true)
+  })
+
+  it.each(['obj?.x', 'obj?.[0]', 'fn?.()', 'obj?.push(1)', 'obj?.[k]()'])('identifies optional chaining in %s', (expr) => {
+    const { error } = run(parser, `${expr};`)
+    expect(error?.message).toContain('optional chaining')
+    expect(error).toBeInstanceOf(JsUnsupportedError)
+    expect(error?.node?.text).toBe('?.')
+  })
+
   it('reads a property with dot notation', () => {
     expect(evalExpr('({ a: 7 }).a')).toBe(7)
   })

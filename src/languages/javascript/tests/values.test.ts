@@ -146,6 +146,18 @@ head = null;`
 // ── roots() ───────────────────────────────────────────────────────
 
 describe('jsValuesLens · roots', () => {
+  it.each([
+    { body: 'missing();', expected: [{ i: '1' }] },
+    { body: '{ const local = i + 1; missing(); }', expected: [{ i: '1' }, { local: '2' }] },
+  ])('retains the loop and body bindings on a runtime error in $body', ({ body, expected }) => {
+    const { adapter, lens } = makeHarness(`for (let i = 0; i < 3; i++) if (i === 1) ${body}`)
+    stepToEnd(adapter)
+    expect(adapter.state.error?.kind).toBe('runtime')
+    const scopes = lens.scopeStack!().frames[0].scopes
+    expect(scopes.map(scope => Object.fromEntries(scope.bindings.map(b => [b.label, b.display])))).toEqual(expected)
+    expect(lens.scopes!()).toContain(scopes[0])
+  })
+
   it('orders local (callee) → caller → global bindings with the right scopes', () => {
     const { adapter, lens } = makeHarness(PROG_SCOPES)
     stepUntilRoot(adapter, lens, 'z')
@@ -432,6 +444,33 @@ describe('jsValuesLens · children + arity', () => {
 // ── pointers() + referrersOf() ────────────────────────────────────
 
 describe('jsValuesLens · pointers + referrers', () => {
+  it('refreshes referrers when queried first after each step', () => {
+    const { adapter, lens } = makeHarness('let a = {}; let b = a; a = null; b = null;')
+    const target = loc('#1')
+    const referrers = () => lens.referrersOf(target).map(node => node.label)
+    adapter.step()
+    expect(referrers()).toEqual(['a'])
+    adapter.step()
+    expect(referrers()).toEqual(['a', 'b'])
+    adapter.step()
+    expect(referrers()).toEqual(['b'])
+    adapter.step()
+    expect(referrers()).toEqual([])
+  })
+
+  it('updates a computed that only reads referrersOf, even with a warm cache', () => {
+    const { adapter, lens } = makeHarness('const a = {}; const b = { next: a }; b.next = null;')
+    const target = loc('#1')
+    adapter.step()
+    expect(lens.referrersOf(target)).toHaveLength(1)
+    const keys = computed(() => lens.referrersOf(target).map(node => node.loc.key))
+    expect(keys.value).toEqual(['f0:a'])
+    adapter.step()
+    expect(keys.value).toEqual(['f0:a', '#2.next'])
+    adapter.step()
+    expect(keys.value).toEqual(['f0:a'])
+  })
+
   it('enumerates every non-null edge — binding→object and object→object', () => {
     const { adapter, lens } = makeHarness(PROG_LIST)
     stepToEnd(adapter)

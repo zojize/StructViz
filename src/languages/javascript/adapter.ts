@@ -7,7 +7,7 @@ import { effectsFromEvents, emptyEffects } from '~/language-support/effects'
 import { canSeek, replayToStep } from '~/language-support/history'
 import { nodeLocation } from '~/language-support/sourceIdentifiers'
 import { createJsInterpreter } from './runtime'
-import { JsInterpreterError, JsUnsupportedError } from './runtime/types'
+import { JsInterpreterError } from './runtime/types'
 import { createJsSource, valueTarget } from './source'
 import { jsValuesLens } from './values'
 
@@ -20,27 +20,24 @@ function createRun() {
   let events: AdapterEvent[] = []
   let batch: AdapterEvent[] = []
 
-  function recordError(e: unknown, whenParsing: boolean): AdapterError {
+  function recordError(e: unknown): AdapterError {
     const message = e instanceof Error ? e.message : String(e)
-    ctx.currentNode = e instanceof JsInterpreterError ? e.node : undefined
+    const cause = e instanceof JsInterpreterError ? e : undefined
+    ctx.currentNode = cause?.node
     ctx.halted = true
-    const kind = e instanceof JsUnsupportedError
-      ? 'unsupported'
-      : whenParsing
-        ? 'parse'
-        : 'runtime'
+    const kind = cause?.kind === 'parse' || cause?.kind === 'unsupported' ? cause.kind : 'runtime'
     return { kind, message, at: nodeLocation(ctx.currentNode) }
   }
 
   function start(tree: Tree | undefined) {
     try {
       if (!tree)
-        throw new Error('JavaScript grammar not ready')
+        throw new JsInterpreterError('JavaScript grammar not ready', undefined, 'parse')
       interpreter.init(tree)
       events.push({ seq: nextSeq++, at: nodeLocation(ctx.currentNode), kind: 'step' })
     }
     catch (e) {
-      error = recordError(e, true)
+      error = recordError(e)
       events.push({ seq: nextSeq++, at: error.at, kind: 'error', errorKind: error.kind, message: error.message })
     }
   }
@@ -50,7 +47,7 @@ function createRun() {
       interpreter.step()
     }
     catch (e) {
-      error = recordError(e, false)
+      error = recordError(e)
     }
 
     // Preserve the full batch, including partial effects on failure. The
