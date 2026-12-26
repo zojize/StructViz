@@ -136,7 +136,7 @@ export class InterpreterError extends Error {
   constructor(
     message: string,
     public node?: SyntaxNode,
-    public kind: 'runtime' | 'unsupported' | 'type' = 'runtime',
+    public kind: 'parse' | 'runtime' | 'unsupported' | 'type' = 'runtime',
   ) {
     super(message)
     this.name = 'InterpreterError'

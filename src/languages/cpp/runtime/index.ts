@@ -1,5 +1,5 @@
 import type { MaybeRefOrGetter } from 'vue'
-import type { Tree } from 'web-tree-sitter'
+import type { Node as SyntaxNode, Tree } from 'web-tree-sitter'
 import type { CppType, FieldMeta, InterpreterContext } from './types'
 import { toValue } from 'vue'
 import { parseFieldAnnotations, parseStructAnnotations } from '~/composables/vizAnnotations'
@@ -27,7 +27,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     program = source ? { tree: source, release: retainTree?.(source) } : undefined
     const run = createCppRun()
     try {
-      asserts(source)
+      asserts(source, 'C++ grammar not ready')
       run.init(source)
       run.setEndianness(live.context.endianness)
     }
@@ -63,6 +63,20 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     step: () => live.step(),
     setEndianness: (e: 'le' | 'be') => live.setEndianness(e),
   }
+}
+
+function checkSyntax(node: SyntaxNode) {
+  if (!node.hasError)
+    return
+  while (!node.isError && !node.isMissing) {
+    // Missing punctuation can be an anonymous child.
+    const child = node.children.find(child => child.hasError)
+    if (!child)
+      break
+    node = child
+  }
+  const message = node.isMissing ? `Expected '${node.type}'` : `Syntax error near '${node.text.slice(0, 40)}'`
+  throw new InterpreterError(message, node, 'parse')
 }
 
 function createCppRun() {
@@ -107,6 +121,20 @@ function createCppRun() {
   }
 
   function init({ rootNode }: Tree) {
+    try {
+      checkSyntax(rootNode)
+      loadDeclarations(rootNode)
+      asserts('main' in context.functions, 'Expected a main() function')
+    }
+    catch (e) {
+      context.currentNode = e instanceof InterpreterError ? e.node : undefined
+      throw e
+    }
+    gen = evaluate(context.functions.main.body, context, mem)
+    context.callStack.push({ env: [] })
+  }
+
+  function loadDeclarations(rootNode: SyntaxNode) {
     for (const node of rootNode.namedChildren) {
       switch (node.type) {
         case 'struct_specifier': {
@@ -212,10 +240,6 @@ function createCppRun() {
           throw new Error(`Unsupported node type: ${node.type}`)
       }
     }
-
-    asserts('main' in context.functions)
-    gen = evaluate(context.functions.main.body, context, mem)
-    context.callStack.push({ env: [] })
   }
 
   function step(): { done: boolean, breakpoint: boolean } {
