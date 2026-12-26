@@ -133,7 +133,7 @@ test.describe('phone picker', () => {
     await page.goto(sharedProgramUrl(baseURL!, code, 'javascript'))
     await ready(page)
     await page.getByTestId('btn-step').tap()
-    await page.getByRole('button', { name: 'Visualize', exact: true }).tap()
+    await page.getByRole('tab', { name: 'Visualize', exact: true }).tap()
     const binding = page.locator('[data-token-key="f0/f0:item"]')
     await expect(binding).toBeVisible()
     await page.getByTestId('template-picker').tap()

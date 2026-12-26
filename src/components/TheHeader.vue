@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { toggleDark } from '~/composables/dark'
+import { dark, toggleDark } from '~/composables/dark'
 </script>
 
 <template>
@@ -11,7 +11,7 @@ import { toggleDark } from '~/composables/dark'
     </div>
 
     <div class="flex items-center gap-1">
-      <button class="icon-btn" title="Toggle theme" @click="toggleDark($event)">
+      <button class="icon-btn" title="Toggle theme" aria-label="Dark mode" :aria-pressed="dark" @click="toggleDark($event)">
         <div class="i-carbon-sun dark:i-carbon-moon" />
       </button>
       <a
@@ -20,6 +20,7 @@ import { toggleDark } from '~/composables/dark'
         href="https://github.com/zojize/structviz"
         target="_blank"
         title="GitHub"
+        aria-label="StructViz on GitHub"
       >
         <div class="i-carbon-logo-github" />
       </a>

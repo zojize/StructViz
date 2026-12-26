@@ -122,6 +122,7 @@ const {
   },
   contentBounds: () => placementRef?.getContentBounds() ?? null,
 })
+const zoomLabel = computed(() => `${Math.round(zoom.value * 100)}%`)
 
 // ---- Placement engine (uses panOffset for viewport-aware placement) ----
 
@@ -692,6 +693,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       <button
         class="rounded p-1 transition-colors hover:bg-gray-300/80 hover:text-gray-700 dark:hover:bg-gray-600/80 dark:hover:text-gray-300"
         title="Zoom out (Cmd/Ctrl+scroll)"
+        aria-label="Zoom out"
         @click="zoomOut()"
       >
         <div class="i-carbon-zoom-out h-3.5 w-3.5" />
@@ -699,13 +701,15 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       <button
         class="min-w-10 rounded px-1 text-[10px] font-mono transition-colors hover:bg-gray-300/80 hover:text-gray-700 dark:hover:bg-gray-600/80 dark:hover:text-gray-300"
         title="Reset zoom"
+        :aria-label="`Reset zoom (${zoomLabel})`"
         @click="resetZoom()"
       >
-        {{ Math.round(zoom * 100) }}%
+        {{ zoomLabel }}
       </button>
       <button
         class="rounded p-1 transition-colors hover:bg-gray-300/80 hover:text-gray-700 dark:hover:bg-gray-600/80 dark:hover:text-gray-300"
         title="Zoom in (Cmd/Ctrl+scroll)"
+        aria-label="Zoom in"
         @click="zoomIn()"
       >
         <div class="i-carbon-zoom-in h-3.5 w-3.5" />
@@ -714,6 +718,7 @@ const kindBg: Partial<Record<ValueNode['kind'], string>> = {
       <button
         class="rounded p-1 transition-colors hover:bg-gray-300/80 hover:text-gray-700 dark:hover:bg-gray-600/80 dark:hover:text-gray-300"
         title="Auto-layout"
+        aria-label="Auto-layout"
         @click="autoLayout"
       >
         <div class="i-carbon-flow h-3.5 w-3.5" />

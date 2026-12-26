@@ -4,7 +4,7 @@ import { nextTick, watch } from 'vue'
 import VitesseDark from '~/vitesse/vitesse-dark.json'
 import VitesseLight from '~/vitesse/vitesse-light.json'
 
-const dark = useDark()
+export const dark = useDark()
 
 /**
  * Toggle the theme with a circular reveal centered on the click point.
