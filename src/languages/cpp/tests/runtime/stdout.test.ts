@@ -94,6 +94,14 @@ describe('c++ output', () => {
     `)).toBe('3 3 1 1')
   })
 
+  it('divides by the integer stored by an assignment', () => {
+    expect(run('int main() { int d; cout << 7 / (d = 2.5); }')).toBe('3')
+  })
+
+  it('reports division by zero when an assigned divisor converts to zero', () => {
+    expect(() => run('int main() { int d; cout << 7 / (d = 0.5); }')).toThrow('Integer division by zero')
+  })
+
   it('promotes a conditional divisor without running the skipped branch', () => {
     expect(run(`
       double other() { cout << "called"; return 2; }
@@ -103,6 +111,18 @@ describe('c++ output', () => {
         cout << 7 / (true ? 2 : d++) << ' ' << d << ' ' << 7 / (true ? 0 : *p);
       }
     `)).toBe('3.5 3.5 3.5 2 inf')
+  })
+
+  it('distinguishes pointer differences from offsets in skipped conditional arms', () => {
+    expect(run(`
+      int main() {
+        int a[2], i = 1;
+        double b[2];
+        cout << 7 / (true ? 2 : (&a[1] - &a[0]) + 1.0) << ' ';
+        cout << 7 / (false ? (&b[i++] - b) + 1.0 : 2) << ' ';
+        cout << 7 / (true ? 2 : *(&b[1] - 1)) << ' ' << i;
+      }
+    `)).toBe('3.5 3.5 3.5 1')
   })
 
   it('distinguishes a floating field from a comparison on that field', () => {

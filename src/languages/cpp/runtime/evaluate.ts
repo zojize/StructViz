@@ -18,6 +18,10 @@ function isFloating(type?: CppType) {
   return type === 'float' || type === 'double'
 }
 
+function isPointerOperand(type?: CppType) {
+  return typeof type === 'object' && (type.type === 'pointer' || type.type === 'array')
+}
+
 function numberType(text: string) {
   if (/^[-+]?0x/i.test(text) || !/[.e]/i.test(text))
     return 'int'
@@ -67,10 +71,13 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
     case 'unary_expression':
       return arithmeticOps.includes(node.childForFieldName('operator')!.text) ? field('argument') : undefined
     case 'binary_expression': {
-      if (!arithmeticOps.includes(node.childForFieldName('operator')!.text))
+      const op = node.childForFieldName('operator')!.text
+      if (!arithmeticOps.includes(op))
         return
       const left = field('left')
-      return isFloating(left) || typeof left === 'object' ? left : field('right')
+      if (isPointerOperand(left))
+        return op === '-' && isPointerOperand(field('right')) ? 'int' : left
+      return isFloating(left) ? left : field('right')
     }
     case 'conditional_expression': {
       const first = field('consequence')
@@ -411,8 +418,8 @@ function* processAssignment(
   const newValue = castIfNull(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
-  // A mixed quotient is converted to the destination type on assignment.
-  return division ? readValue(mem, addr, type) : newValue
+  // Return the converted scalar without recording another operand access.
+  return typeof type === 'string' ? mem.readScalar(addr, type) : newValue
 }
 
 // ── evaluate ──────────────────────────────────────────────────────
