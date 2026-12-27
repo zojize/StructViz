@@ -117,6 +117,20 @@ int main() {
     expect(p.adapter.lastStep.value.writes).toEqual([{ kind: 'byte', address: i, length: 4 }])
   })
 
+  it('updates a parenthesized target once and distinguishes pointer reads from writes', ({ onTestFinished }) => {
+    const p = program('int main() { int n = 4; int *p = &n; cout << (*p)++; cout << ++(/* target */ *p); }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const n = p.address('n')
+    const pointer = p.address('p')
+    for (const output of ['4', '46']) {
+      expect(p.step()).toEqual({ reads: [pointer, n], writes: [n] })
+      expect(p.adapter.state.stdout).toBe(output)
+    }
+    expect(p.cpp.context.memory.readScalar(n, 'int')).toBe(6)
+  })
+
   it('evaluates an assigned divisor once without tracing a read of the destination', ({ onTestFinished }) => {
     const p = program('int main() { int a[2], i = 0; double d = 2.5; cout << 7 / (a[i++] = d++); }')
     onTestFinished(p.dispose)
