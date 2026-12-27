@@ -11,14 +11,16 @@ const hover = useHoverHighlight()
 const { lastStepRegisters } = useStepHighlights()
 
 /** Registers have no byte address of their own. Use the pointee for both
- *  ends and let the overlay locate the tail via `data-pointer-source`. */
-function onRowEnter(r: Row) {
-  if (r.jumpTarget !== null)
+ *  ends and let the overlay locate the tail via `data-pointer-source`.
+ *  Use pointer movement or focus. Opening a pane can move a different row
+ *  under a stationary pointer and fire pointerenter during the jump. */
+function previewRegister(r: Row) {
+  if (r.jumpTarget !== null && hover.pointerArrow.value?.target.address !== r.jumpTarget)
     hover.setPointerArrow({ source: byteLoc(r.jumpTarget), sourceSize: 4, target: byteLoc(r.jumpTarget) })
 }
 function onRowLeave() {
   // Leave must clear unconditionally (unlike enter): jumpTarget may have
-  // changed since pointerenter, so re-reading it here could skip the
+  // changed since the preview began, so re-reading it here could skip the
   // clear and leave a stale arrow drawn; a no-op clear is harmless.
   hover.setPointerArrow(null)
 }
@@ -130,7 +132,7 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
               !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
               r.zero && !r.read && !r.written ? 'opacity-45' : '',
             ]"
-            @pointerenter="onRowEnter(r)"
+            @pointermove="previewRegister(r)"
             @pointerleave="onRowLeave()"
           >
             <td class="py-0.5 pr-3" :class="{ 'operand-read': r.read }" :title="r.purpose">
@@ -150,7 +152,7 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
                 class="cursor-pointer rounded-sm underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
                 :title="`Jump to ${r.hex} in memory`"
                 :aria-label="`Jump to ${r.hex} in memory`"
-                @focus="onRowEnter(r)"
+                @focus="previewRegister(r)"
                 @blur="onRowLeave()"
                 @click="emit('jumpTo', r.jumpTarget)"
               >
