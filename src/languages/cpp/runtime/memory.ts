@@ -1,7 +1,7 @@
 import type { LayoutNode } from './layout'
 import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType } from './types'
 import { alignOf, alignUp, fieldNodeToType, sizeOf } from './layout'
-import { MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
+import { MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
 export interface StructSnapshot {
   name: string
@@ -14,11 +14,13 @@ export interface MemoryManager {
   registerStructLayout: (name: string, layout: LayoutNode) => void
   alloc: (type: CppType, region: MemoryRegion, init?: CppValue) => number
   allocStruct: (name: string, region: MemoryRegion, snapshot?: StructSnapshot) => number
+  snapshotStruct: (name: string, value: CppValue) => StructSnapshot
+  writeStruct: (address: number, value: StructSnapshot) => void
   allocArray: (elementType: CppType, length: number, region: MemoryRegion) => number
   free: (address: number) => void
   readScalar: (address: number, type: CppPrimitiveType | PointerType) => number | boolean
   writeScalar: (address: number, type: CppPrimitiveType | PointerType, value: number | boolean) => void
-  fieldAddress: (structBase: number, fieldName: string) => { type: CppType, address: number }
+  fieldAddress: (structBase: number, fieldName: string, name?: string) => { type: CppType, address: number }
   elementAddress: (arrayBase: number, index: number) => { type: CppType, address: number }
   /**
    * Like elementAddress but uses the provided array CppType for stride/element info
@@ -216,14 +218,41 @@ export function createAddressSpace(): MemoryManager {
     const layout = resolveStruct(name)
     const base = reserve(layout.size, alignOfLayout(layout), region)
     allocations.set(base, { base, size: layout.size, region, dead: false, layout })
-    if (snapshot) {
-      buffer.set(snapshot.bytes, base)
-      // A nested call can pause while the user switches byte order.
-      if (snapshot.endianness !== getEndianness())
-        byteSwapByLayout(base, layout)
-    }
-    bumpVersion()
+    if (snapshot)
+      writeStruct(base, snapshot)
+    else
+      bumpVersion()
     return base
+  }
+
+  function snapshotStruct(name: string, value: CppValue): StructSnapshot {
+    if (typeof value !== 'object' || value.type !== 'struct' || value.name !== name)
+      throw new UnsupportedError(`expected a ${name} value`)
+    if (value.snapshot)
+      return value.snapshot
+    const owner = findAllocation(value.base)
+    if (!owner || owner.dead)
+      throw new UseAfterFreeError(value.base)
+    const end = value.base + resolveStruct(name).size
+    if (end > owner.base + owner.size)
+      throw new Error(`Out of bounds read at ${value.base}`)
+    return { name, bytes: buffer.slice(value.base, end), endianness: getEndianness() }
+  }
+
+  function writeStruct(address: number, value: StructSnapshot) {
+    const owner = findAllocation(address)
+    if (!owner || owner.dead)
+      throw new UseAfterFreeError(address)
+    if (owner.readOnly)
+      throw new Error('Cannot write to a read-only string literal')
+    const layout = resolveStruct(value.name)
+    if (value.bytes.length !== layout.size || address + layout.size > owner.base + owner.size)
+      throw new Error(`Out of bounds write at ${address}`)
+    buffer.set(value.bytes, address)
+    // A nested call can pause while the user switches byte order.
+    if (value.endianness !== getEndianness())
+      byteSwapByLayout(address, layout)
+    bumpVersion()
   }
 
   /** Build an array LayoutNode without allocating memory (used for nested arrays). */
@@ -378,10 +407,10 @@ export function createAddressSpace(): MemoryManager {
     return a
   }
 
-  function fieldAddress(structBase: number, fieldName: string): { type: CppType, address: number } {
+  function fieldAddress(structBase: number, fieldName: string, name?: string): { type: CppType, address: number } {
     // Fast path: structBase is the base of a top-level struct allocation.
     const direct = allocations.get(structBase)
-    if (direct && direct.layout.kind === 'struct') {
+    if (direct && direct.layout.kind === 'struct' && (!name || direct.layout.structName === name)) {
       const field = direct.layout.fields.find(f => f.name === fieldName)
       if (!field)
         throw new Error(`Unknown field: ${fieldName}`)
@@ -393,7 +422,7 @@ export function createAddressSpace(): MemoryManager {
     if (!owner)
       throw new Error(`fieldAddress: no struct at ${structBase}`)
     const offset = structBase - owner.base
-    const structNode = findStructNodeAtOffset(owner.layout, offset)
+    const structNode = findStructNodeAtOffset(owner.layout, offset, name)
     if (!structNode)
       throw new Error(`fieldAddress: no struct at offset ${offset} in allocation at ${owner.base}`)
     const field = structNode.fields.find(f => f.name === fieldName)
@@ -405,15 +434,15 @@ export function createAddressSpace(): MemoryManager {
   function findStructNodeAtOffset(
     layout: LayoutNode,
     offset: number,
+    name?: string,
   ): Extract<LayoutNode, { kind: 'struct' }> | null {
-    if (layout.kind === 'struct' && offset === 0)
+    // A containing struct and its first field can have the same address.
+    if (layout.kind === 'struct' && offset === 0 && (!name || layout.structName === name))
       return layout
     if (layout.kind === 'struct') {
       for (const f of layout.fields) {
-        if (offset === f.offset && f.node.kind === 'struct')
-          return f.node
         if (offset >= f.offset && offset < f.offset + f.node.size)
-          return findStructNodeAtOffset(f.node, offset - f.offset)
+          return findStructNodeAtOffset(f.node, offset - f.offset, name)
       }
     }
     if (layout.kind === 'array') {
@@ -422,7 +451,7 @@ export function createAddressSpace(): MemoryManager {
       const elemIdx = Math.floor(offset / layout.stride)
       const intoElem = offset - elemIdx * layout.stride
       if (elemIdx >= 0 && elemIdx < layout.length)
-        return findStructNodeAtOffset(layout.element, intoElem)
+        return findStructNodeAtOffset(layout.element, intoElem, name)
     }
     return null
   }
@@ -581,6 +610,8 @@ export function createAddressSpace(): MemoryManager {
     registerStructLayout,
     alloc,
     allocStruct,
+    snapshotStruct,
+    writeStruct,
     allocArray,
     free,
     readScalar,

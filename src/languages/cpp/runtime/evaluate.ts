@@ -1,9 +1,10 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
+import type { LayoutNode } from './layout'
 import type { MemoryManager, StructSnapshot } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { initializeValue, processDeclaration, recordVarLayout, setEvaluate } from './declarations'
 import { asserts, checksDefined, convertValue, decayArray, isTruthy } from './helpers'
-import { sizeOf } from './layout'
+import { fieldNodeToType, sizeOf } from './layout'
 import { charLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
 import { InterpreterError, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
@@ -281,7 +282,61 @@ function writeValue(mem: MemoryManager, addr: number, type: CppType, value: CppV
       mem.writeScalar(addr, type, ptrVal.address)
     }
   }
-  // struct/array: in-place, no write needed (they share the allocation)
+  else if (type.type === 'struct') {
+    mem.writeStruct(addr, mem.snapshotStruct(type.name, value))
+  }
+}
+
+function initializerArguments(list: SyntaxNode | null) {
+  return list?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
+}
+
+function* initializeAggregate(
+  layout: LayoutNode,
+  base: number,
+  args: SyntaxNode[],
+  context: InterpreterContext,
+  mem: MemoryManager,
+): Generator<void> {
+  let index = 0
+  let pending: CppValue | null | undefined
+  // With omitted braces an expression can initialize a whole member or its
+  // first scalar. Evaluate it once, then descend until the types match.
+  function* fill(target: LayoutNode, address: number, root = false): Generator<void> {
+    if (index >= args.length)
+      return
+    const arg = args[index]
+    if (arg.type === 'initializer_list') {
+      if (!root || target.kind === 'scalar') {
+        index++
+        yield* initializeAggregate(target, address, initializerArguments(arg), context, mem)
+        return
+      }
+    }
+    else {
+      if (pending === undefined)
+        pending = checksDefined(yield* evaluate(arg, context, mem))
+      if (target.kind === 'scalar' || (target.kind === 'struct' && typeof pending === 'object'
+        && pending?.type === 'struct' && pending.name === target.structName)) {
+        const type = fieldNodeToType(target)
+        writeValue(mem, address, type, convertValue(type, pending))
+        pending = undefined
+        index++
+        return
+      }
+    }
+    if (target.kind === 'struct') {
+      for (const field of target.fields)
+        yield* fill(field.node, address + field.offset)
+    }
+    else if (target.kind === 'array') {
+      for (let i = 0; i < target.length && index < args.length; i++)
+        yield* fill(target.element, address + i * target.stride)
+    }
+  }
+  yield* fill(layout, base, true)
+  if (index < args.length)
+    throw new InterpreterError('Too many initializers', args[index])
 }
 
 // ── lvalue ────────────────────────────────────────────────────────
@@ -326,6 +381,10 @@ function* lvalue(
   switch (node.type) {
     case 'parenthesized_expression':
       return yield* lvalue(groupedOperand(node), context, mem)
+    case 'assignment_expression': {
+      const { type, address } = yield* processAssignment(node, context, mem)
+      return [type, address]
+    }
     case 'string_literal':
     case 'concatenated_string': {
       const base = stringLiteralAddress(node, context)
@@ -355,13 +414,14 @@ function* lvalue(
       if (operator.text === '.') {
         const [type, addr] = yield* lvalue(argument, context, mem)
         asserts(typeof type === 'object' && type.type === 'struct')
-        const { address: fieldAddr, type: fieldType } = mem.fieldAddress(addr, field)
+        const { address: fieldAddr, type: fieldType } = mem.fieldAddress(addr, field, type.name)
         return [fieldType, fieldAddr]
       }
       else if (operator.text === '->') {
         const value = checksDefined(yield* evaluate(argument, context, mem))
-        const [, owner] = pointerTarget(value, node, context)
-        const { address, type } = mem.fieldAddress(owner, field)
+        const [pointee, owner] = pointerTarget(value, node, context)
+        asserts(typeof pointee === 'object' && pointee.type === 'struct')
+        const { address, type } = mem.fieldAddress(owner, field, pointee.name)
         return [type, address]
       }
       throw new UnsupportedError(node.text, node)
@@ -397,7 +457,7 @@ function* processAssignment(
   context: InterpreterContext,
   mem: MemoryManager,
   reportType?: ReportType,
-): Generator<void, CppValue> {
+): Generator<void, { type: CppType, address: number, value: CppValue }> {
   const lhs = node.childForFieldName('left')!
   const rhs = node.childForFieldName('right')!
   let op = node.childForFieldName('operator')!.text
@@ -429,8 +489,8 @@ function* processAssignment(
   const newValue = convertValue(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
-  // Return the converted scalar without recording another operand access.
-  return typeof type === 'string' ? mem.readScalar(addr, type) : newValue
+  // An assignment denotes its destination, including in &(a = b).
+  return { type, address: addr, value: readValue(mem, addr, type) }
 }
 
 // ── evaluate ──────────────────────────────────────────────────────
@@ -518,7 +578,11 @@ export function* evaluate(
       const expr = node.firstNamedChild
       if (!expr)
         return null
-      const returnValue = yield* evaluate(expr, context, mem)
+      const result = yield* evaluate(expr, context, mem)
+      // Preserve the returned fields before leaving the callee's scope.
+      const returnValue = typeof result === 'object' && result?.type === 'struct'
+        ? { ...result, snapshot: mem.snapshotStruct(result.name, result) }
+        : result
       setCurrentNode(node)
       yield
       return returnValue
@@ -634,7 +698,7 @@ export function* evaluate(
       return isPostfix ? old : newVal
     }
     case 'assignment_expression':
-      return yield* processAssignment(node, context, mem, reportType)
+      return (yield* processAssignment(node, context, mem, reportType)).value
     case 'pointer_expression': {
       const argument = node.childForFieldName('argument')!
       const operator = node.childForFieldName('operator')!
@@ -719,14 +783,8 @@ export function* evaluate(
         const type = params[i].type
         const value = convertValue(type, checksDefined(yield* evaluate(argumentsNode[i], context, mem)))
         if (typeof type === 'object' && type.type === 'struct') {
-          if (typeof value !== 'object' || value.type !== 'struct' || value.name !== type.name)
-            throw new UnsupportedError(argumentsNode[i].text, argumentsNode[i])
           // Capture inline fields now, but allocate only once all arguments succeed.
-          const source = mem.findAllocation(value.base)
-          const end = value.base + context.structLayouts[type.name].size
-          if (!source || end > source.base + source.size)
-            throw new InterpreterError(`Out of bounds read at ${value.base}`, argumentsNode[i])
-          args.push({ name: type.name, bytes: mem.space.buffer.slice(value.base, end), endianness: mem.getEndianness() })
+          args.push(mem.snapshotStruct(type.name, value))
         }
         else {
           args.push(value)
@@ -760,20 +818,13 @@ export function* evaluate(
     }
     case 'new_expression': {
       const type = allocatedType(node)
-      const argNodes = node.childForFieldName('arguments')?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
+      const argNodes = initializerArguments(node.childForFieldName('arguments'))
 
       if (typeof type === 'object' && type.type === 'struct') {
         asserts(type.name in context.structs, `Struct ${type.name} not found`)
         const base = mem.allocStruct(type.name, 'heap')
 
-        if (argNodes.length) {
-          const fieldNames = Object.keys(context.structs[type.name])
-          for (let i = 0; i < argNodes.length && i < fieldNames.length; i++) {
-            const argValue = checksDefined(yield* evaluate(argNodes[i], context, mem))
-            const { address: fieldAddr, type: fieldType } = mem.fieldAddress(base, fieldNames[i])
-            writeValue(mem, fieldAddr, fieldType, convertValue(fieldType, argValue))
-          }
-        }
+        yield* initializeAggregate(context.structLayouts[type.name], base, argNodes, context, mem)
 
         return {
           type: 'pointer',

@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { LayoutNode } from './layout'
 // NOTE: import type (erased at runtime) avoids a circular value-level import;
 // MemoryManager is only referenced in the InterpreterContext type.
-import type { MemoryManager } from './memory'
+import type { MemoryManager, StructSnapshot } from './memory'
 import type { ArrowFieldMeta, StructAnnotations } from '~/composables/vizAnnotations'
 import type { GridLayoutHint } from '~/language-support/contract/values'
 
@@ -29,7 +29,7 @@ export type CppValue
     | boolean
     | { type: 'pointer', address: number, pointee: CppType }
     | { type: 'array', base: number, length: number, elementType: CppType }
-    | { type: 'struct', name: string, base: number }
+    | { type: 'struct', name: string, base: number, snapshot?: StructSnapshot }
 
 export type MemoryRegion = 'global' | 'stack' | 'heap'
 

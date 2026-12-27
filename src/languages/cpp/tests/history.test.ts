@@ -113,6 +113,39 @@ int main() {
     expect(p.inspect()).toEqual(done)
   })
 
+  it('replays edits to a returned copy without changing its source', async ({ onTestFinished }) => {
+    const p = program(`struct Pair { int x; int y; };
+Pair change(Pair a) {
+  a.x++;
+  return a;
+}
+int main() {
+  Pair a;
+  a.x = 7;
+  a.y = 2;
+  Pair b = change(a);
+  Pair c;
+  c = b;
+  c.y++;
+  cout << a.x << ' ' << b.x << ' ' << b.y << ' ' << c.y;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [p.inspect()]
+    while (!adapter.state.halted && history.position < 30) {
+      adapter.step()
+      states.push(p.inspect())
+    }
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('7 8 2 3')
+    for (let i = states.length - 2; i >= 0; i--) {
+      await history.seek(i)
+      expect(p.inspect()).toEqual(states[i])
+      adapter.step()
+      expect(p.inspect()).toEqual(states[i + 1])
+    }
+  })
+
   it('does not allocate a struct parameter if another argument fails', async ({ onTestFinished }) => {
     const p = program(`struct Item { int count; };
 int sum(Item item, int n) { return item.count + n; }
@@ -242,6 +275,54 @@ int main() {
       adapter.step()
       expect(p.inspect()).toEqual(states[i + 1])
     }
+  })
+
+  it.for(['[2]', '[]'])('replays the lifetime of an element returned through array parameter items%s', async (bound, { onTestFinished }) => {
+    const p = program(`struct Item { int count; };
+Item *next(Item items${bound}) {
+  items[1].count++;
+  return items + 1;
+}
+int main() {
+  Item *alias = nullptr;
+  {
+    Item data[2];
+    data[1].count = 4;
+    alias = next(data);
+    alias->count += 3;
+    cout << data[1].count << ' ' << alias->count;
+  }
+  cout << alias->count;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [p.inspect()]
+    while (!adapter.state.halted && states.length < 24) {
+      adapter.step()
+      states.push(p.inspect())
+    }
+    expect(adapter.state.stdout).toBe('8 8')
+    expect(adapter.state.error?.message).toContain('Use after free')
+    for (let i = states.length - 2; i >= 0; i--) {
+      await history.seek(i)
+      expect(p.inspect()).toEqual(states[i])
+      adapter.step()
+      expect(p.inspect()).toEqual(states[i + 1])
+    }
+  })
+
+  it('checks array parameter arity before evaluating arguments', ({ onTestFinished }) => {
+    const p = program(`int first(int items[]) { return items[0]; }
+int main() { int a[2]; int i = 0; cout << first(a, i++); }`)
+    onTestFinished(p.dispose)
+    const { adapter } = p
+    adapter.step()
+    adapter.step()
+    const before = p.inspect()
+    adapter.step()
+    expect(adapter.state.error?.message).toBe('first expects 1 argument, got 2')
+    expect(p.inspect().bytes).toEqual(before.bytes)
+    expect(p.inspect().allocations).toEqual(before.allocations)
   })
 
   it('replays calls with empty void parameter lists and comments in printf', async ({ onTestFinished }) => {

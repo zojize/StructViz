@@ -123,27 +123,35 @@ export function* processDeclaration(
           mem.space.buffer.set(bytes, value.base)
           return array
         }
-        const { type, ...rest } = yield* helper(baseType, target)
-        return {
-          type,
-          ...rest,
-          value: yield* initializeValue(type, context, mem, initializer),
+        const declaration = yield* helper(baseType, target)
+        const value = yield* initializeValue(declaration.type, context, mem, initializer)
+        const destination = declaration.value
+        if (typeof destination === 'object' && destination.type === 'struct') {
+          mem.writeStruct(destination.base, mem.snapshotStruct(destination.name, value))
+          return declaration
         }
+        return { ...declaration, value }
       }
       case 'pointer_declarator':
         return yield* helper(
           { type: 'pointer', to: baseType },
           declarator.childForFieldName('declarator')!,
         )
-      case 'array_declarator':
+      case 'array_declarator': {
+        const target = declarator.childForFieldName('declarator')!
+        // Only the dimension next to the parameter name decays to a pointer.
+        // In int rows[][3], the pointee is still an entire row of three ints.
+        if (type.parent?.type === 'parameter_declaration' && target.type === 'identifier')
+          return yield* helper({ type: 'pointer', to: baseType }, target)
         return yield* helper(
           {
             type: 'array',
             of: baseType,
             size: Number(declarator.childForFieldName('size')!.text),
           },
-          declarator.childForFieldName('declarator')!,
+          target,
         )
+      }
       default:
         throw new Error(`Unsupported declarator type: ${declarator.type}`)
     }
