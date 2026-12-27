@@ -6,7 +6,7 @@ import { initializeValue, processDeclaration, recordVarLayout, setEvaluate } fro
 import { asserts, checksDefined, convertValue, decayArray, isTruthy } from './helpers'
 import { fieldNodeToType, sizeOf } from './layout'
 import { charLiteral, numericLiteral, stringLiteralAddress } from './literals'
-import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
+import { coutOperands, formatCout, formatPrintf, isBuiltin, writeStdout } from './output'
 import { InterpreterError, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
 const MAX_CALL_DEPTH = 128
@@ -608,12 +608,12 @@ export function* evaluate(
         if (operands) {
           for (const operand of operands) {
             if (isBuiltin(operand, 'endl', context)) {
-              context.stdout += '\n'
+              writeStdout(context, '\n')
               continue
             }
             let type: CppType | undefined
             const value = checksDefined(yield* evaluate(operand, context, mem, t => type = t))
-            context.stdout += formatCout(value, type, mem)
+            writeStdout(context, formatCout(value, type, mem))
           }
           return true
         }
@@ -761,9 +761,7 @@ export function* evaluate(
             args.push(checksDefined(yield* evaluate(arg, context, mem)))
         }
         setCurrentNode(node)
-        const output = formatPrintf(args, mem)
-        context.stdout += output
-        return new TextEncoder().encode(output).length
+        return writeStdout(context, formatPrintf(args, mem))
       }
       if (func.type !== 'identifier')
         throw new UnsupportedError(`call to ${func.text}`, func)
