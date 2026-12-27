@@ -1,3 +1,4 @@
+import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { JsHeap, JsValue } from './types'
 import { arrayIndices, arrayLength, getProp } from './heap'
 import { isJsUndefined, isRef, JsInterpreterError } from './types'
@@ -22,45 +23,37 @@ export function isTruthy(v: JsValue): boolean {
 }
 
 // ── Coercion ──────────────────────────────────────────────────────
-/** ToNumber, JS semantics. Refs (objects/arrays) → NaN. */
-export function jsToNumber(v: JsValue): number {
-  if (v === null)
-    return 0
+// Native undefined is safe for the duration of an operator. The interpreter
+// keeps its sentinel everywhere else to distinguish it from a missing value.
+function toPrimitive(v: JsValue, heap: JsHeap, node: SyntaxNode) {
   if (isJsUndefined(v))
-    return Number.NaN
-  if (isRef(v))
-    return Number.NaN
-  switch (typeof v) {
-    case 'number':
-      return v
-    case 'boolean':
-      return v ? 1 : 0
-    case 'string':
-      return v.trim() === '' ? 0 : Number(v)
-  }
-  return Number.NaN
+    return undefined
+  return isRef(v) ? jsToString(v, heap, node) : v
 }
 
-/**
- * ToString for the `+` concat path and coercion. Refs stringify shallowly:
- * arrays join their elements with ',', objects → "[object Object]" (matching
- * JS's default object ToPrimitive). We do NOT emulate object→string ToPrimitive
- * in `obj + number` (that stays numeric → NaN); only an actual string operand
- * triggers concatenation (see applyBinary).
- */
-export function jsToString(v: JsValue, heap: JsHeap, seen: Set<number> = new Set()): string {
+export function jsToNumber(v: JsValue, heap: JsHeap, node: SyntaxNode): number {
+  return Number(toPrimitive(v, heap, node))
+}
+
+export function jsToString(v: JsValue, heap: JsHeap, node: SyntaxNode, seen?: Set<number>): string {
   if (v === null)
     return 'null'
   if (isJsUndefined(v))
     return 'undefined'
   if (isRef(v)) {
     const obj = heap.get(v.ref)
+    // Own properties in this subset are data, never callable methods.
+    if (obj?.props.has('toString'))
+      throw new JsInterpreterError('Cannot convert object to primitive value', node, 'type')
     if (obj?.kind === 'array') {
+      if (obj.props.has('join'))
+        return '[object Array]'
       // Cycle guard: a self-referential array (`a.push(a)`) would otherwise
       // recurse forever. `seen` tracks the ancestor chain (add on enter,
       // remove on exit, so shared-but-acyclic elements still stringify); a
       // repeat visit renders as '' — exactly what real JS Array.join does for
       // a circular element. Keeps every stringification bounded.
+      seen ??= new Set()
       if (seen.has(v.ref))
         return ''
       seen.add(v.ref)
@@ -68,14 +61,14 @@ export function jsToString(v: JsValue, heap: JsHeap, seen: Set<number> = new Set
       // String coercion requires one comma per gap. Limit the resulting
       // string and generate sparse runs without materializing the holes.
       if (n > 1_000_000)
-        throw new JsInterpreterError('Array too long to convert to a string')
+        throw new JsInterpreterError('Array too long to convert to a string', node)
       const parts: string[] = []
       let cursor = 0
       for (const index of arrayIndices(obj)) {
         const el = obj.props.get(String(index))!
         if (el === null || isJsUndefined(el))
           continue
-        parts.push(','.repeat(index - cursor), jsToString(el, heap, seen))
+        parts.push(','.repeat(index - cursor), jsToString(el, heap, node, seen))
         cursor = index
       }
       if (n > 0)
@@ -108,57 +101,46 @@ function strictEquals(a: JsValue, b: JsValue): boolean {
 // Handles the subset's arithmetic (+ - * / %), comparison (< <= > >=), and
 // strict equality (=== !==). Short-circuit && / || and the rejected == / != /
 // bitwise operators are handled in evaluate.ts, never here.
-export function applyBinary(op: string, a: JsValue, b: JsValue, heap: JsHeap): JsValue {
+export function applyBinary(op: string, a: JsValue, b: JsValue, heap: JsHeap, node: SyntaxNode): JsValue {
+  if (op === '===' || op === '!==')
+    return op === '===' ? strictEquals(a, b) : !strictEquals(a, b)
+
+  const left = toPrimitive(a, heap, node)
+  const right = toPrimitive(b, heap, node)
   switch (op) {
     case '+':
-      // Concat iff at least one operand is a string primitive; otherwise add.
-      if (typeof a === 'string' || typeof b === 'string')
-        return jsToString(a, heap) + jsToString(b, heap)
-      return jsToNumber(a) + jsToNumber(b)
+      if (typeof left === 'string' || typeof right === 'string')
+        return String(left) + String(right)
+      return Number(left) + Number(right)
     case '-':
-      return jsToNumber(a) - jsToNumber(b)
+      return Number(left) - Number(right)
     case '*':
-      return jsToNumber(a) * jsToNumber(b)
+      return Number(left) * Number(right)
     case '/':
-      return jsToNumber(a) / jsToNumber(b)
+      return Number(left) / Number(right)
     case '%':
-      return jsToNumber(a) % jsToNumber(b)
-    case '<':
-    case '<=':
-    case '>':
-    case '>=':
-      return compare(op, a, b)
-    case '===':
-      return strictEquals(a, b)
-    case '!==':
-      return !strictEquals(a, b)
-    default:
-      // evaluate.ts guards the unsupported operators before reaching here.
-      throw new Error(`applyBinary: unexpected operator ${op}`)
+      return Number(left) % Number(right)
   }
-}
 
-function compare(op: string, a: JsValue, b: JsValue): boolean {
-  // Relational: string↔string is lexicographic, everything else numeric
-  // (JS's abstract relational comparison, simplified for the subset).
-  const bothStrings = typeof a === 'string' && typeof b === 'string'
-  const x: number | string = bothStrings ? (a as string) : jsToNumber(a)
-  const y: number | string = bothStrings ? (b as string) : jsToNumber(b)
+  // Relational operators compare two strings lexicographically.
+  const bothStrings = typeof left === 'string' && typeof right === 'string'
+  const x = bothStrings ? left : Number(left)
+  const y = bothStrings ? right : Number(right)
   switch (op) {
     case '<': return x < y
     case '<=': return x <= y
     case '>': return x > y
     case '>=': return x >= y
+    default: throw new Error(`applyBinary: unexpected operator ${op}`)
   }
-  return false
 }
 
-export function applyUnary(op: string, v: JsValue): JsValue {
+export function applyUnary(op: string, v: JsValue, heap: JsHeap, node: SyntaxNode): JsValue {
   switch (op) {
     case '-':
-      return -jsToNumber(v)
+      return -jsToNumber(v, heap, node)
     case '+':
-      return jsToNumber(v)
+      return jsToNumber(v, heap, node)
     case '!':
       return !isTruthy(v)
     default:

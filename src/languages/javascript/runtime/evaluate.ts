@@ -315,14 +315,6 @@ function lvalueRoots(target: LValue): JsValue[] {
   return target.kind === 'prop' ? [target.receiver, target.key] : []
 }
 
-function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
-  if (typeof index === 'number')
-    return String(index)
-  if (typeof index === 'string')
-    return index
-  return jsToString(index, heap)
-}
-
 function accessTarget(node: SyntaxNode, field: 'object' | 'function'): SyntaxNode {
   const target = ungroup(node.childForFieldName(field)!)
   // Calls inspect the callee directly, so check both obj?.m() and obj.m?.().
@@ -402,11 +394,11 @@ function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: 
     recordWrite(context, node, bindingField(target.name, target))
     return
   }
-  const key = propKeyOf(target.key, context.heap)
+  const key = jsToString(target.key, context.heap, node)
   const obj = expectObject(target.receiver, node, key, context)
   const index = obj.kind === 'array' ? arrayIndex(key) : null
   if (obj.kind === 'array' && key === 'length') {
-    const length = jsToNumber(value)
+    const length = jsToNumber(value, context.heap, node)
     if (!Number.isInteger(length) || length < 0 || length > 0xFFFFFFFF)
       throw new JsInterpreterError('Invalid array length', node)
     // Only the stored length is unsigned. The assignment can still return -0.
@@ -430,7 +422,7 @@ function readLValue(target: LValue, node: SyntaxNode, context: JsContext): JsVal
     recordRead(context, node, bindingField(target.name, target))
     return target.binding.value
   }
-  const key = propKeyOf(target.key, context.heap)
+  const key = jsToString(target.key, context.heap, node)
   if (isRef(target.receiver)) {
     const obj = context.heap.get(target.receiver.ref)!
     recordRead(context, node.childForFieldName('property') ?? node, propertyField(obj, key))
@@ -486,21 +478,21 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       context.pendingRoots.push([lhs])
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
       context.pendingRoots.pop()
-      return applyBinary(op, lhs, rhs, heap)
+      return applyBinary(op, lhs, rhs, heap, node)
     }
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
       if (op !== '-' && op !== '+' && op !== '!')
         throw new JsUnsupportedError(`${op} operator`, node)
       const val = yield* evalExpr(node.childForFieldName('argument')!, context)
-      return applyUnary(op, val)
+      return applyUnary(op, val, heap, node)
     }
     case 'update_expression': {
       const argNode = ungroup(node.childForFieldName('argument')!)
       const op = node.childForFieldName('operator')!.text
       const isPostfix = node.firstChild!.isNamed
       const target = yield* resolveLValue(argNode, context)
-      const old = jsToNumber(readLValue(target, argNode, context))
+      const old = jsToNumber(readLValue(target, argNode, context), heap, argNode)
       const next = op === '++' ? old + 1 : old - 1
       writeLValue(target, next, argNode, context)
       return isPostfix ? old : next
@@ -533,7 +525,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       context.pendingRoots.push([...lvalueRoots(target), current])
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
       context.pendingRoots.pop()
-      const result = applyBinary(base, current, rhs, heap)
+      const result = applyBinary(base, current, rhs, heap, node)
       writeLValue(target, result, left, context)
       return result
     }
@@ -626,7 +618,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     case 'member_expression':
     case 'subscript_expression': {
       const target = yield* evalExpr(accessTarget(node, 'object'), context)
-      const key = propKeyOf(yield* memberKey(node, target, context), heap)
+      const key = jsToString(yield* memberKey(node, target, context), heap, node)
       const value = readMember(target, key, node, heap)
       readProperty(context, node, target, key, value)
       return value
@@ -704,7 +696,7 @@ function* evalMethod(node: SyntaxNode, member: SyntaxNode, context: JsContext): 
   const objectNode = accessTarget(member, 'object')
   const isConsole = objectNode.type === 'identifier' && identifierName(objectNode) === 'console' && !resolveName(context, objectNode)
   const receiver = isConsole ? UNDEFINED : yield* evalExpr(objectNode, context)
-  const method = propKeyOf(yield* memberKey(member, receiver, context), context.heap)
+  const method = jsToString(yield* memberKey(member, receiver, context), context.heap, member)
   if (isConsole) {
     const args = yield* evalArguments(node, context)
     if (method !== 'log')

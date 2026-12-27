@@ -56,6 +56,54 @@ describe('string concatenation (real JS + coercion)', () => {
   })
 })
 
+describe('implicit array and object conversions', () => {
+  it('converts both operands before choosing addition or concatenation', () => {
+    expect(evalExpr('[2] + 3')).toBe('23')
+    expect(evalExpr('1 + [2, 3]')).toBe('12,3')
+    expect(evalExpr('[] + []')).toBe('')
+    expect(evalExpr('({}) + null')).toBe('[object Object]null')
+    expect(evalExpr('[undefined] + true')).toBe('true')
+  })
+
+  it('compares two converted strings lexicographically and mixed operands numerically', () => {
+    expect(evalExpr('[10] < [2]')).toBe(true)
+    expect(evalExpr('[10] < 2')).toBe(false)
+    expect(evalExpr('[10] >= 2')).toBe(true)
+    expect(evalExpr('[] <= false')).toBe(true)
+    expect(evalExpr('[2] === "2"')).toBe(false)
+  })
+
+  it('uses joined array elements in numeric expressions', () => {
+    expect(evalExpr('+[]')).toBe(0)
+    expect(evalExpr('-[null]')).toBe(-0)
+    expect(evalExpr('[[4]] * 2')).toBe(8)
+    expect(evalExpr('[1, 2] - 1')).toBeNaN()
+    expect(evalExpr('({}) / 2')).toBeNaN()
+  })
+
+  it('resizes arrays using the converted length and keeps the assigned reference', () => {
+    const result = run(parser, 'const xs = [0, 1, 2]; const size = [2]; const y = xs.length = size; console.log(xs, y === size);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('[0, 1] true\n')
+    expect(run(parser, 'const xs = []; xs.length = [1, 2];').error?.message).toBe('Invalid array length')
+  })
+
+  it('skips conversion for identity and truthiness, including arrays too large to stringify', () => {
+    const result = run(parser, 'const xs = []; xs.length = 1000001; console.log(xs === xs, xs !== [], !xs, xs && 2);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('true true false 2\n')
+    expect(run(parser, 'const xs = []; xs.length = 1000001; +xs;').error?.message).toBe('Array too long to convert to a string')
+  })
+
+  it('uses the default tag when an array shadows join and rejects a hidden conversion method', () => {
+    const result = run(parser, 'const xs = [3]; xs.join = false; console.log(xs + 1);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('[object Array]1\n')
+    const { error } = run(parser, 'const x = { toString: 3 };\nx + 1;')
+    expect(error).toMatchObject({ kind: 'type', line: 2, message: 'Cannot convert object to primitive value' })
+  })
+})
+
 describe('comparison operators', () => {
   it('orders numbers', () => {
     expect(evalExpr('1 < 2')).toBe(true)
