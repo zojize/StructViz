@@ -72,7 +72,13 @@ const dropdownRegions = computed(() =>
   allRegions.value.filter(r => hiddenIds.value.has(r.id)),
 )
 
-const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
+const columnRefs = useTemplateRef<InstanceType<typeof ByteColumn>[]>('column-refs')
+
+// A reopened column can mount between two existing panes. Template refs
+// follow mount order, which need not match the visible region order.
+function columnFor(id: string) {
+  return columnRefs.value?.find(column => column.regionId === id)
+}
 
 /** Map of region id → initial scroll address. Read by ByteColumn on mount
  *  so the user lands on the non-zero content rather than empty padding. */
@@ -164,10 +170,7 @@ function jumpToAddress(addr: number) {
     return
   if (hiddenIds.value.has(region.id))
     openRegion(region.id)
-  nextTick(() => {
-    const idx = visibleRegions.value.findIndex(r => r.id === region.id)
-    columnRefs.value?.[idx]?.scrollToAddress(addr)
-  })
+  nextTick(() => columnFor(region.id)?.scrollToAddress(addr))
 }
 
 // ---- Scroll-to-pointer-target ----
@@ -180,13 +183,12 @@ watch(() => hover.pointerArrow.value?.target.address, (target) => {
   if (target == null)
     return
   const src = hover.source.value
-  for (let i = 0; i < visibleRegions.value.length; i++) {
-    const region = visibleRegions.value[i]
+  for (const region of visibleRegions.value) {
     if (target < region.base || target >= region.base + region.size)
       continue
     if (src === `byte-${region.id}`)
       return
-    columnRefs.value?.[i]?.scrollToAddress(target)
+    columnFor(region.id)?.scrollToAddress(target)
     return
   }
 })
