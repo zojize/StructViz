@@ -150,6 +150,34 @@ describe('execution history', () => {
     }
   })
 
+  it('replays a popped object and its output across a failed construction', async ({ onTestFinished }) => {
+    const p = program(`
+      class Node {}
+      const stack = [{ value: 5 }, { value: 8 }];
+      function take() {
+        const item = stack.pop();
+        console.log("removed", item.value);
+        return item;
+      }
+      { const Node = stack[0]; new Node(take()); }
+    `)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [inspect(adapter)]
+    while (!adapter.state.halted && history.position < 12) {
+      adapter.step()
+      states.push(inspect(adapter))
+    }
+    expect(adapter.state.error?.message).toContain('Node is not a constructor')
+    expect(adapter.state.stdout).toBe('removed 8\n')
+    for (let step = states.length - 2; step >= 0; step--) {
+      await history.seek(step)
+      expect(inspect(adapter)).toEqual(states[step])
+      adapter.step()
+      expect(inspect(adapter)).toEqual(states[step + 1])
+    }
+  })
+
   it('undoes partial effects on failure and can revisit the failing step', async ({ onTestFinished }) => {
     const p = program('let n = 1; console.log(n); console.log(n++, missing);')
     onTestFinished(p.dispose)
