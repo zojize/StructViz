@@ -97,7 +97,12 @@ export function useProgramDrafts(catalog: readonly LanguageDefinition[]) {
   const isShared = computed(() => source.value.kind === 'shared')
   const hasShared = computed(() => !isShared.value && shared.value?.definition === definition.value)
   const hasDraft = computed(() => source.value.kind !== 'draft' && read(draftKey(definition.value.id)) !== null)
-  const documentKey = computed(() => isShared.value && shared.value ? shared.value.key : draftKey(definition.value.id))
+  const documentKey = computed(() => {
+    if (isShared.value && shared.value)
+      return shared.value.key
+    const key = draftKey(definition.value.id)
+    return source.value.kind === 'template' ? `preview:${key}` : key
+  })
 
   function saveShared() {
     const copy = shared.value
