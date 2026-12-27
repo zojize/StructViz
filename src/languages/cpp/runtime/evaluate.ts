@@ -850,14 +850,20 @@ export function* evaluate(
       }
     }
     case 'delete_expression': {
-      asserts(node.childCount !== 4, 'Unsupported: delete expression with array')
-      const [type, addr] = yield* lvalue(node.lastNamedChild!, context, mem)
-      asserts(typeof type === 'object' && type.type === 'pointer')
-      const ptrAddress = mem.readScalar(addr, type) as number
-      recordAccess(context, 'read', node.lastNamedChild!, addr, type)
-      if (ptrAddress === NULL_ADDRESS)
-        throw new NullPointerError(node)
-      mem.free(ptrAddress)
+      if (node.children.some(child => child.type === '['))
+        throw new UnsupportedError('delete expression with array', node)
+      const operand = node.namedChildren.find(child => child.type !== 'comment')!
+      const value = checksDefined(yield* evaluate(operand, context, mem))
+      // A conditional can select a null pointer constant without evaluating
+      // the other arm that supplies its pointer type.
+      if ((value === null || value === 0) && isPointerOperand(unevaluatedType(operand, context)))
+        return
+      if (typeof value !== 'object' || value?.type !== 'pointer')
+        throw new InterpreterError('Expected a pointer to delete', operand, 'type')
+      if (value.address !== NULL_ADDRESS) {
+        setCurrentNode(operand)
+        mem.free(value.address)
+      }
       return
     }
     case 'if_statement': {

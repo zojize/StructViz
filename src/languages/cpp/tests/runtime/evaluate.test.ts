@@ -883,14 +883,49 @@ describe('error paths', () => {
     `)).toThrow('Null pointer dereference')
   })
 
-  it('nullPointerError on delete nullptr', () => {
-    expect(() => safeRunProgram(`
+  it('deleting a null pointer leaves other objects alive and continues execution', () => {
+    const { context, mem } = safeRunProgram(`
       struct Node { int data; };
-      void main() {
-        Node *p = nullptr;
-        delete p;
+      int result = 0;
+      int main() {
+        Node *first = new Node;
+        first->data = 7;
+        Node *other = nullptr;
+        delete other;
+        result = first->data;
+        delete first;
+        first = nullptr;
+        delete first;
       }
-    `)).toThrow('Null pointer dereference')
+    `)
+    expect(readGlobal(context, mem, 'result')).toBe(7)
+  })
+
+  it('deletes only the selected pointer and evaluates its operand once', () => {
+    const { context, mem } = safeRunProgram(`
+      int calls = 0;
+      int *take(int *p) { calls++; return p; }
+      int main() {
+        int *p = new int(5);
+        delete (false ? take(p) : nullptr);
+        delete take(p);
+        delete new int(6);
+      }
+    `)
+    expect(readGlobal(context, mem, 'calls')).toBe(1)
+    const heap = [...mem.space.allocations.values()].filter(a => a.region === 'heap')
+    expect(heap.map(a => a.dead)).toEqual([true, true])
+  })
+
+  it('rejects repeated deletes and pointers to stack storage', () => {
+    expect(() => safeRunProgram('int main() { int *p = new int; delete p; delete p; }')).toThrow(/already deleted/i)
+    expect(() => safeRunProgram('int main() { int n = 3; int *p = &n; delete p; }')).toThrow(/heap/i)
+  })
+
+  it('rejects non-pointer and array deletes', () => {
+    expect(() => safeRunProgram('int main() { delete 0; }')).toThrow(/pointer/i)
+    expect(() => safeRunProgram('int main() { delete nullptr; }')).toThrow(/pointer/i)
+    expect(() => safeRunProgram('int main() { int *p = nullptr; delete /* array */ [] p; }')).toThrow(/array/i)
   })
 
   it('useAfterFreeError on access after delete', () => {
