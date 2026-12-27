@@ -374,6 +374,26 @@ describe('c++ output', () => {
     `)).toBe('01 3 3')
   })
 
+  it('recognizes grouped streams after comments without consuming a numeric shift', () => {
+    expect(run(`
+      int main() {
+        int cout = 3;
+        (/* label */ std::cout) << "result: ";
+        (// start the chain
+          std::cout << 1) << ((/* shift */ cout) << 2);
+      }
+    `)).toBe('result: 112')
+  })
+
+  it('inserts a grouped endl but still reads a shadowing local variable', () => {
+    expect(run(`
+      int main() {
+        int endl = 3;
+        cout << 'a' << (/* flush */ (::std::endl)) << (endl);
+      }
+    `)).toBe('a\n3')
+  })
+
   it('preserves integer shifts and respects locally declared names', () => {
     expect(run(`
       int main() {

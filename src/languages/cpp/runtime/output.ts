@@ -1,7 +1,7 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext } from './types'
-import { asserts } from './helpers'
+import { asserts, unwrapParentheses } from './helpers'
 import { NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
 
 export function isBuiltin(node: SyntaxNode, name: string, context: InterpreterContext): boolean {
@@ -22,9 +22,7 @@ export function coutOperands(node: SyntaxNode, context: InterpreterContext): Syn
   const operands: SyntaxNode[] = []
   while (node.type === 'binary_expression' && node.childForFieldName('operator')!.text === '<<') {
     operands.push(node.childForFieldName('right')!)
-    node = node.childForFieldName('left')!
-    while (node.type === 'parenthesized_expression')
-      node = node.firstNamedChild!
+    node = unwrapParentheses(node.childForFieldName('left')!)
   }
   if (isBuiltin(node, 'cout', context))
     return operands.reverse()
