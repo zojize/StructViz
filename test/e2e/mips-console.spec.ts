@@ -34,6 +34,7 @@ main:
   // Execute move, li and print_char. Reset before exit flushes the line.
   for (let i = 0; i < 3; i++)
     await step.click()
+  await expect(page.getByRole('region', { name: 'Terminal' })).toHaveText('A')
   await page.getByTestId('btn-reset').click()
   await expect(step).toHaveAttribute('data-step', '0')
   await page.getByTestId('btn-run').click()
