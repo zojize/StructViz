@@ -48,6 +48,7 @@ function userDataWords(module: JsSpimModule): Int32Array {
 }
 
 interface EmscriptenFS {
+  getStream: (fd: number) => { tty?: { input: number[], output: number[] } } | undefined
   open: (path: string, flags: string) => unknown
   write: (stream: unknown, buf: Uint8Array, offset: number, length: number, position: number) => number
   close: (stream: unknown) => void
@@ -581,6 +582,15 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       const fs = window.FS
       if (!fs)
         throw new Error('JsSpim FS global not available — module may not be fully loaded')
+      // JsSpim resets the CPU but reuses Emscripten's terminal. Unread
+      // characters and unterminated output belong to the previous run.
+      for (const fd of [0, 1, 2]) {
+        const tty = fs.getStream(fd)?.tty
+        if (tty) {
+          tty.input.length = 0
+          tty.output.length = 0
+        }
+      }
       const bytes = new TextEncoder().encode(source.value)
       const stream = fs.open('input.s', 'w+')
       fs.write(stream, bytes, 0, bytes.byteLength, 0)

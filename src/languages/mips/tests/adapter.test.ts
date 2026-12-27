@@ -54,7 +54,7 @@ async function harness(throwOnStep = false) {
     })
     return node
   })
-  vi.stubGlobal('FS', { open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
+  vi.stubGlobal('FS', { getStream: () => undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
   const code = shallowRef('li $t0, 42\nsw $t0, 0($sp)\nsyscall')
   const adapter = useJsSpimAdapter(code)
   const source = adapter.source!
