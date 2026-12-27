@@ -123,6 +123,29 @@ describe('c++ execution history', () => {
     expect(p.inspect()).toEqual(advanced)
   })
 
+  it('replays a conditional character without reading the skipped string or advancing its index', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int i = 0;
+      cout << (true ? 'Y' : "No"[i++]);
+      cout << (false ? "Up"[i++] : "es"[i++]) << ' ' << i;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 3; i++)
+      adapter.step()
+    const first = p.inspect()
+    expect(first.state.stdout).toBe('Y')
+    adapter.step()
+    adapter.step()
+    const both = p.inspect()
+    expect(both.state.stdout).toBe('Ye 1')
+    await history.seek(3)
+    expect(p.inspect()).toEqual(first)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(both)
+  })
+
   it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
     const p = program(String.raw`int main() {
       const char *label = "value";

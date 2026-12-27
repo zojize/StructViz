@@ -58,6 +58,9 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
       return numberType(node.text)
     case 'char_literal':
       return 'char'
+    case 'string_literal':
+    case 'concatenated_string':
+      return { type: 'pointer', to: 'char' }
     case 'true':
     case 'false':
       return 'bool'
