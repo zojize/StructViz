@@ -97,6 +97,21 @@ describe('execution history', () => {
       stdout: 'undefined 3 2 2\n',
     },
     {
+      name: 'a nested helper calling the global list counter',
+      code: `
+        function count(node) {
+          function countRest(next) {
+            if (next === null) return 0;
+            return count(next);
+          }
+          return 1 + countRest(node.next);
+        }
+        const tail = { next: null };
+        console.log(count({ next: tail }), count(tail));
+      `,
+      stdout: '2 1\n',
+    },
+    {
       name: 'an array call whose argument shadows the method and replaces the binding',
       code: `
         let a = [7];
