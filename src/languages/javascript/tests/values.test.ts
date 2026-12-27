@@ -762,6 +762,14 @@ describe('jsValuesLens · @viz-layout grid', () => {
     expect(arr.layout).toEqual({ kind: 'grid', cols: 3 })
   })
 
+  it.each(['a[1_000_000_000] = 3', 'a.extra = 3'])('keeps explicit labels for a grid with %s', (update) => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid 3 */\nconst a = [1, , 2]; ${update};`)
+    stepToEnd(adapter)
+    const array = rootByKey(lens, '#1')!
+    expect(array.layout).toBeUndefined()
+    expect(array.children().map(child => child.display)).toEqual(['1', '2', '3'])
+  })
+
   it('re-binding the array to another name changes nothing (hint lives on the object)', () => {
     const { adapter, lens } = makeHarness(`/** @viz-layout grid 2 */\nlet m = [1, 2, 3, 4];\nlet k = m;`)
     stepToEnd(adapter)
