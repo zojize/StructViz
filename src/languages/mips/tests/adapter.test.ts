@@ -34,28 +34,30 @@ async function harness(throwOnStep = false) {
   vi.resetModules()
   const { useJsSpimAdapter } = await import('../adapter')
   const machine = simulator(throwOnStep)
-  let finishLoading!: () => void
+  // Header and version for an empty WebAssembly module.
+  vi.stubGlobal('fetch', async () => new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))
+  const script = Promise.withResolvers<() => void>()
   let sinks!: { print: (text: string) => void, printErr: (text: string) => void }
   vi.spyOn(document.head, 'appendChild').mockImplementation((node) => {
     const config = window.Module as typeof sinks & { postRun: Array<() => void> }
     sinks = config
-    finishLoading = () => {
+    script.resolve(() => {
       window.Module = machine
       config.postRun[0]()
-    }
+    })
     return node
   })
   vi.stubGlobal('FS', { open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
   const code = shallowRef('li $t0, 42\nsw $t0, 0($sp)\nsyscall')
   const adapter = useJsSpimAdapter(code)
   const source = adapter.source!
-  return { adapter, source, code, machine, load: () => finishLoading(), output: () => sinks }
+  return { adapter, source, code, machine, load: () => script.promise.then(finish => finish()), output: () => sinks }
 }
 
 async function preparedHarness() {
   const context = await harness()
   const ready = context.adapter.prepare()
-  context.load()
+  await context.load()
   await ready
   return context
 }
@@ -213,7 +215,7 @@ describe('mips adapter lifecycle and effects', () => {
   it('preserves partial register and memory differences on failure', async () => {
     const { adapter, load } = await harness(true)
     const ready = adapter.prepare()
-    load()
+    await load()
     await ready
     adapter.init()
     expect(adapter.step().done).toBe(true)
@@ -227,7 +229,7 @@ describe('mips adapter lifecycle and effects', () => {
     const { adapter, machine, load } = await harness()
     adapter.init()
     adapter.dispose()
-    load()
+    await load()
     await Promise.resolve()
     expect(machine.init).not.toHaveBeenCalled()
     expect(adapter.step().done).toBe(true)
@@ -239,7 +241,7 @@ describe('instruction history', () => {
     const { adapter, machine, load, output, source } = await harness()
     onTestFinished(adapter.dispose)
     const ready = adapter.prepare()
-    load()
+    await load()
     await ready
     const data = 0x10000000
     const top = 0x80000000
@@ -336,7 +338,7 @@ describe('instruction history', () => {
     const { adapter, machine, code, load } = await harness(true)
     onTestFinished(adapter.dispose)
     const ready = adapter.prepare()
-    load()
+    await load()
     await ready
     const execute = vi.spyOn(machine, 'step')
     adapter.init()
@@ -367,7 +369,7 @@ describe('instruction history', () => {
     const { adapter, machine, load } = await harness()
     onTestFinished(adapter.dispose)
     const ready = adapter.prepare()
-    load()
+    await load()
     await ready
     const reg = machine.getGeneralRegVals()
     machine.step = () => {
