@@ -159,6 +159,39 @@ describe('runtime errors carry the source line', () => {
   })
 })
 
+describe('call evaluation', () => {
+  it.each([['push', '0'], ['pop', 'undefined']])('honors an own %s property after evaluating nested arguments', (method, value) => {
+    const result = run(parser, `
+      const a = [7];
+      const alias = a;
+      alias["${method}"] = ${value};
+      function tick(n) { console.log(n); return n; }
+      a.${method}(tick(1), tick(2));
+    `)
+    expect(result.stdout).toBe('1\n2\n')
+    expect(result.error).toMatchObject({ kind: 'type', line: 6, message: `a.${method} is not a function` })
+    expect(toPlain(result.context, getVar(result.context, 'a'))).toEqual([7])
+  })
+
+  it.each(['x', 'x.push'])('evaluates arguments before rejecting a non-callable %s', (callee) => {
+    const result = run(parser, `const x = { push: null }; let i = 0; ${callee}(i++);`)
+    expect(result.error).toMatchObject({ kind: 'type', message: `${callee} is not a function` })
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('stops at the first failing argument even if the callee is not callable', () => {
+    const result = run(parser, 'const x = { push: 0 }; let i = 0; x.push(i++, missing(), i++);')
+    expect(result.error?.message).toBe('missing is not defined')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('stops before arguments if reading the callee fails', () => {
+    const result = run(parser, 'let i = 0; const x = null; x.push(i++);')
+    expect(result.error?.message).toContain('Cannot read properties of null')
+    expect(getVar(result.context, 'i')).toBe(0)
+  })
+})
+
 describe('array mutation semantics', () => {
   it('evaluates all push and pop arguments before changing the array', () => {
     const result = run(parser, 'const a = [1]; a.push(2, a.length); console.log(a); let i = 0; a.pop(i++); console.log(i);')
