@@ -191,11 +191,26 @@ describe('interpreter integration tests', () => {
     expect(mem.readScalar(yAddr, 'int')).toBe(0)
   })
 
+  it('initializes scalar heap cells with the declared types and empty defaults', () => {
+    const { context } = runProgram(`
+      int main() {
+        int *n = new int(3.75);
+        bool *b = new bool(2);
+        char *c = new char{/* letter */ 'A'};
+        float *f = new float{1.5f};
+        double *d = new double(2.5);
+        int *zero = new int{};
+        cout << *n << *b << *c << *f << ' ' << *d << ' ' << *zero;
+      }
+    `)
+    expect(context.stdout).toBe('31A1.5 2.5 0')
+  })
+
   it('new Node(val) initializes fields', () => {
     const { mem } = runProgram(`
       struct Node { int data; Node *next; };
       void main() {
-        Node *p = new Node(99);
+        Node *p = new Node(/* data */ 99);
       }
     `)
 
@@ -310,6 +325,168 @@ describe('interpreter integration tests', () => {
 })
 
 describe('scope cleanup', () => {
+  it('initializes nested structs in order, with and without inner braces', () => {
+    const { context } = runProgram(`
+      struct Pair { int x; int y; };
+      struct Row { Pair pair; int tag; };
+      int next(int *p) { *p += 1; return *p; }
+      int main() {
+        int count = 4;
+        Row *a = new Row{next(&count), /* y */ next(&count), next(&count)};
+        Row *b = new Row{{9}, 2};
+        cout << a->pair.x << ' ' << a->pair.y << ' ' << a->tag << ' ' << count;
+        cout << ' ' << b->pair.x << ' ' << b->pair.y << ' ' << b->tag;
+        delete a;
+        delete b;
+      }
+    `)
+    expect(context.stdout).toBe('5 6 7 7 9 0 2')
+  })
+
+  it('stops a nested initializer at the end of its array field', () => {
+    const helpers = 'struct Row { int values[2]; int tag; };'
+    const { context } = runProgram(`${helpers}
+      int main() {
+        Row *r = new Row{{1, 2}, 9};
+        cout << r->values[1] << ' ' << r->tag;
+        delete r;
+      }
+    `)
+    expect(context.stdout).toBe('2 9')
+    expect(() => runProgram(`${helpers}
+      int main() { Row *r = new Row{{1, 2, 3}, 9}; }
+    `)).toThrow('Too many initializers')
+  })
+
+  it('initializes a single pointer member from nullptr', () => {
+    const { context } = runProgram(`
+      struct Link { int *target; };
+      int main() {
+        Link *link = new Link{nullptr};
+        if (!link->target) cout << "empty";
+        delete link;
+      }
+    `)
+    expect(context.stdout).toBe('empty')
+  })
+
+  it('copies struct storage for declarations, heap copies, and assignment', () => {
+    const { context } = runProgram(`
+      struct Item { int counts[2]; int *out; };
+      int main() {
+        int written = 0;
+        Item a;
+        a.counts[0] = 7;
+        a.counts[1] = 4;
+        a.out = &written;
+        Item b = a;
+        b.counts[0]++;
+        Item *c = new Item(b);
+        c->counts[1]++;
+        *c->out = 6;
+        cout << a.counts[0] << ' ' << b.counts[0] << ' ' << b.counts[1] << ' ' << written;
+        a = *c;
+        delete c;
+        cout << ' ' << a.counts[0] << ' ' << a.counts[1];
+      }
+    `)
+    expect(context.stdout).toBe('7 8 4 6 8 5')
+  })
+
+  it('uses the selected subobject even when a member shares its parent address', () => {
+    const { context } = runProgram(`
+      struct Pair { int x; int y; };
+      struct Row { Pair pair; int x; };
+      int main() {
+        Row r;
+        r.x = 9;
+        r.pair.x = 4;
+        r.pair.y = 5;
+        Pair p = r.pair;
+        Pair list[2];
+        list[0] = list[1] = p;
+        Pair *changed = &(r.pair = list[0]);
+        changed->x = 8;
+        list[0].x++;
+        cout << r.x << ' ' << r.pair.x << ' ' << p.x << ' ' << list[0].x << ' ' << list[1].x;
+      }
+    `)
+    expect(context.stdout).toBe('9 8 4 5 4')
+  })
+
+  it('keeps independent copies of returned structs and fields initialized from them', () => {
+    const { context } = runProgram(`
+      struct Pair { int x; int y; };
+      struct Row { int tag; Pair pair; };
+      Pair make() { Pair p; p.x = 7; p.y = 3; return p; }
+      int main() {
+        Pair a = make();
+        Row *b = new Row{1, a};
+        { Pair c = a; c.x = 8; cout << c.x << ' '; }
+        a.x = 9;
+        cout << b->pair.x << ' ' << a.x;
+        a = make();
+        cout << ' ' << a.y;
+        delete b;
+      }
+    `)
+    expect(context.stdout).toBe('8 7 9 3')
+  })
+
+  it('copies each struct argument from its own address, including members and array elements', () => {
+    const { context } = runProgram(`
+      struct Pair { int a; int b; };
+      struct Row { int id; Pair part; };
+      int change(Pair first, Pair second) {
+        first.a++;
+        return first.a + second.a;
+      }
+      int main() {
+        Row row;
+        row.id = 20;
+        row.part.a = 4;
+        row.part.b = 5;
+        Pair pairs[2];
+        pairs[1].a = 6;
+        pairs[1].b = 7;
+        Pair *heap = new Pair(8, 1);
+        cout << change(row.part, pairs[1]) << ' ' << row.part.a << ' ' << pairs[1].a << ' ';
+        cout << change(*heap, *heap) << ' ' << heap->a;
+        delete heap;
+      }
+    `)
+    expect(context.stdout).toBe('11 4 6 17 8')
+  })
+
+  it('accepts a returned struct value but rejects a pointer to an expired struct', () => {
+    const helpers = `
+      struct Item { int count; };
+      Item make() { Item x; x.count = 10; return x; }
+      int read(Item x) { return x.count; }
+    `
+    expect(runProgram(`${helpers} int main() { cout << read(make()); }`).context.stdout).toBe('10')
+    expect(() => runProgram(`${helpers}
+      int main() {
+        Item *p;
+        { Item local; local.count = 7; p = &local; }
+        cout << read(*p);
+      }
+    `)).toThrow('Use after free')
+  })
+
+  it('adjusts only the outer dimension of a matrix parameter', () => {
+    const { context } = runProgram(`
+      void mark(int rows[][3]) { rows[1][2] = 13; }
+      int main() {
+        int grid[2][3];
+        grid[0][2] = 4;
+        mark(grid);
+        cout << grid[0][2] << ' ' << grid[1][2];
+      }
+    `)
+    expect(context.stdout).toBe('4 13')
+  })
+
   it('marks function parameters dead on return', () => {
     const { context } = runProgram(`
       void foo(int x, int y) {}
