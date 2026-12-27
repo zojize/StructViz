@@ -64,10 +64,18 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     })
   })
 
-  watch([documentKey, code], ([key, text], [previousKey]) => {
+  watch([documentKey, code], ([key, text], [previousKey, previousText]) => {
     const ed = editor.value
     if (!ed)
       return
+    // The first keystroke turns an example into a draft. Move its model too,
+    // so the caret and undo stack stay with the program being edited.
+    if (previousKey === `preview:${key}` && text !== previousText && ed.getValue() === text) {
+      documents.get(key)?.model.dispose()
+      documents.set(key, documents.get(previousKey)!)
+      documents.delete(previousKey)
+      return
+    }
     const document = activeDocument()
     if (key !== previousKey) {
       documents.get(previousKey)!.view = ed.saveViewState()
@@ -80,9 +88,8 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
       // therefore emit different text, but must never save it as a user edit.
       applyingSource = true
       try {
-        ed.pushUndoStop()
-        ed.executeEdits('program', [{ range: document.model.getFullModelRange(), text }])
-        ed.pushUndoStop()
+        // Loading another example or a newer draft from another tab is not an undoable edit.
+        document.model.setValue(text)
       }
       finally {
         applyingSource = false
