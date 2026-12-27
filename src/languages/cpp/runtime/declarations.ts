@@ -196,7 +196,7 @@ export function* initializeValue(
       default:
         switch (type.type) {
           case 'pointer':
-            return { type: 'pointer', address: NULL_ADDRESS }
+            return { type: 'pointer', address: NULL_ADDRESS, pointee: type.to }
           case 'array': {
             const base = mem.allocArray(type.of, type.size, 'stack')
             // allocArray carves out the full flat block for all elements.

@@ -99,6 +99,45 @@ describe('c++ output', () => {
     `)).toBe('1011 2')
   })
 
+  it('counts elements when subtracting from a one-past-the-end pointer', () => {
+    expect(run(`
+      int main() {
+        int values[3];
+        int count = (values + 3) - values;
+        printf("%d", count);
+      }
+    `)).toBe('3')
+  })
+
+  it('moves by whole structs when indexing or updating a pointer', () => {
+    expect(run(`
+      struct Point { int x; int y; };
+      int main() {
+        Point points[3];
+        Point *p = points;
+        p[1].x = 17;
+        p++;
+        p->y = 23;
+        p += 2;
+        --p;
+        p->x = 42;
+        printf("%d %d %d", points[1].x, points[1].y, points[2].x);
+      }
+    `)).toBe('17 23 42')
+  })
+
+  it('advances a matrix by rows and a row pointer by scalars', () => {
+    expect(run(`
+      int main() {
+        int grid[2][3];
+        grid[0][2] = 3;
+        grid[1][1] = 9;
+        int *row = *(1 + grid);
+        printf("%d", row[1]);
+      }
+    `)).toBe('9')
+  })
+
   it('uses pointer addresses in negation and skips guarded null dereferences', () => {
     expect(run(`
       int main() {

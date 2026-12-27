@@ -269,28 +269,10 @@ function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   asserts(false, `readValue: unsupported type ${JSON.stringify(type)}`)
 }
 
-/**
- * Return the byte stride for pointer arithmetic on a pointer whose current
- * address is `ptrAddr`.  We inspect the allocation that owns that byte:
- *   - If it is an array allocation → use the array stride.
- *   - Otherwise → use the size of the leaf scalar/struct at that byte.
- * Falls back to 1 if nothing can be determined.
- */
-function pointerStride(mem: MemoryManager, ptrAddr: number): number {
-  const desc = mem.describeByte(ptrAddr)
-  if (!desc)
-    return 1
-  // Use the leaf element's size so that pointer arithmetic always moves by the
-  // size of the innermost element being pointed at.  Using alloc.layout.stride
-  // (the outer array's row stride) was wrong for int* pointing into a row of a
-  // 2D array — it gave stride=16 instead of stride=4.
-  const leafType = desc.leafType
-  if (typeof leafType === 'string') {
-    const sizes: Record<string, number> = { int: 4, float: 4, double: 8, char: 1, bool: 1, void: 1 }
-    return sizes[leafType] ?? 1
-  }
-  // pointer-to type
-  return 4
+// A pointer can be one past the array or point at the first byte of a
+// whole struct or row. Only its pointee type determines the element size.
+function pointerStride(context: InterpreterContext, pointee: CppType): number {
+  return sizeOf(pointee, name => context.structLayouts[name]) || 1
 }
 
 /** Write a CppValue to memory at the given address+type. */
@@ -384,7 +366,7 @@ function* lvalue(
         // offset by index * stride (same logic as binary pointer arithmetic).
         const ptrValue = mem.readScalar(addr, type) as number
         recordAccess(context, 'read', array, addr, type)
-        const stride = pointerStride(mem, ptrValue)
+        const stride = pointerStride(context, type.to)
         return [type.to, ptrValue + indexValue * stride, type.pointeeConst]
       }
       throw new Error(`subscript_expression: expected array or pointer type, got ${JSON.stringify(type)}`)
@@ -434,7 +416,7 @@ function* processAssignment(
     const currentValue = readOperand(context, lhs, addr, type)
     // Pointer compound assignment (ptr += n, ptr -= n) — stride-scaled
     if (typeof currentValue === 'object' && currentValue.type === 'pointer' && typeof value === 'number') {
-      const stride = pointerStride(mem, currentValue.address)
+      const stride = pointerStride(context, currentValue.pointee)
       if (op === '+')
         value = { ...currentValue, address: currentValue.address + value * stride }
       else if (op === '-')
@@ -590,24 +572,18 @@ export function* evaluate(
       if (lPtr || rPtr) {
         if (op === '+') {
           if (lPtr && typeof rhs === 'number') {
-            const base = (lhs as { address: number }).address
-            return { ...lhs, address: base + rhs * pointerStride(mem, base) }
+            return { ...lhs, address: lhs.address + rhs * pointerStride(context, lhs.pointee) }
           }
           if (rPtr && typeof lhs === 'number') {
-            const base = (rhs as { address: number }).address
-            return { ...rhs, address: base + lhs * pointerStride(mem, base) }
+            return { ...rhs, address: rhs.address + lhs * pointerStride(context, rhs.pointee) }
           }
         }
         if (op === '-') {
           if (lPtr && typeof rhs === 'number') {
-            const base = (lhs as { address: number }).address
-            return { ...lhs, address: base - rhs * pointerStride(mem, base) }
+            return { ...lhs, address: lhs.address - rhs * pointerStride(context, lhs.pointee) }
           }
           if (lPtr && rPtr) {
-            const la = (lhs as { address: number }).address
-            const ra = (rhs as { address: number }).address
-            const stride = pointerStride(mem, la)
-            return (la - ra) / stride
+            return (lhs.address - rhs.address) / pointerStride(context, lhs.pointee)
           }
         }
         // Pointer comparison
@@ -650,7 +626,7 @@ export function* evaluate(
       const old = readOperand(context, operand, addr, type)
       // Pointer increment/decrement (stride-scaled)
       if (typeof old === 'object' && old.type === 'pointer') {
-        const stride = pointerStride(mem, old.address)
+        const stride = pointerStride(context, old.pointee)
         const delta = (op === '++' ? 1 : -1) * stride
         const newVal: CppValue = { ...old, address: old.address + delta }
         writeValue(mem, addr, type, newVal)
@@ -676,10 +652,8 @@ export function* evaluate(
         if (targetAlloc?.dead)
           throw new UseAfterFreeError(pointer.address, node)
         // Re-evaluating the operand to discover its type could repeat i++.
-        const pointeeType = pointer.pointee ?? mem.describeByte(pointer.address)?.leafType
-        asserts(pointeeType, `Cannot dereference pointer at ${pointer.address}: no allocation`)
-        reportType?.(pointeeType)
-        return readOperand(context, node, pointer.address, pointeeType)
+        reportType?.(pointer.pointee)
+        return readOperand(context, node, pointer.address, pointer.pointee)
       }
       else if (operator.text === '&') {
         const [pointee, addr, pointeeConst] = yield* lvalue(argument, context, mem)
@@ -815,6 +789,7 @@ export function* evaluate(
         return {
           type: 'pointer',
           address: base,
+          pointee: type,
         }
       }
       else {
@@ -824,6 +799,7 @@ export function* evaluate(
         return {
           type: 'pointer',
           address: addr,
+          pointee: type,
         }
       }
     }
