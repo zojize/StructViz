@@ -112,6 +112,15 @@ describe('execution history', () => {
       stdout: '2 1\n',
     },
     {
+      name: 'parameters shadowing undefined across repeated calls',
+      code: `
+        class Box { constructor(undefined) { this.value = undefined; } }
+        function next(undefined) { return new Box(++undefined); }
+        console.log(next(3).value, next(6).value, undefined, { undefined }.undefined);
+      `,
+      stdout: '4 7 undefined undefined\n',
+    },
+    {
       name: 'an array call whose argument shadows the method and replaces the binding',
       code: `
         let a = [7];
