@@ -37,7 +37,7 @@ function bindingOccurrences(tree: Tree): Map<number, SourceRange[]> {
   }
   walk(tree.rootNode)
   function collect(node: SyntaxNode) {
-    if (['identifier', 'shorthand_property_identifier', 'this'].includes(node.type)) {
+    if (['identifier', 'undefined', 'shorthand_property_identifier', 'this'].includes(node.type)) {
       let scope: LexicalScope | undefined = scopes.get(node.id)
       while (scope && !scope.declarations.has(node.text)) scope = scope.parent
       const declaration = scope?.declarations.get(node.text)

@@ -140,6 +140,35 @@ describe('flat scope model (NO closures)', () => {
     expect(result.stdout).toBe('5\n')
   })
 
+  it('lets a local constructor call its global factory recursively', () => {
+    const result = run(parser, `
+      function make(n) {
+        class Link {
+          constructor(value) {
+            this.value = value;
+            this.next = value > 0 ? make(value - 1) : null;
+          }
+        }
+        return new Link(n);
+      }
+      console.log(make(2).next.value);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('1\n')
+  })
+
+  it('still rejects a capture when a parameter shadows the enclosing global function', () => {
+    const result = run(parser, `
+      function count(count) {
+        function read() { return count; }
+        return read();
+      }
+      count(3);
+    `)
+    expect(result.error?.kind).toBe('unsupported')
+    expect(result.error?.message).toContain('closure over \'count\'')
+  })
+
   it('resolves parameters, block declarations and uninitialized bindings before global functions', () => {
     const global = 'function answer() { return 1; }'
     expect(run(parser, `${global} function call(answer) { return answer(); } call(3);`).error?.message).toContain('answer is not a function')

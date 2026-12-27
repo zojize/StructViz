@@ -190,6 +190,17 @@ describe('javaScript source lens', () => {
     expect(p.adapter.lastStep.value.writes).toHaveLength(1)
   })
 
+  it('links reads of a shadowed undefined only to its local declaration', ({ onTestFinished }) => {
+    const p = program('console.log(undefined);\n{ let undefined = 5;\nconsole.log(undefined); }\nconsole.log(undefined);')
+    onTestFinished(p.dispose)
+    expect(p.step().reads).toEqual([])
+    const { writes } = p.step()
+    expect(p.step().reads).toEqual(writes)
+    const local = p.adapter.values!.roots().find(root => root.varName === 'undefined')!
+    expect(p.adapter.source!.occurrences(local.loc).map(range => range.startLine)).toEqual([2, 3])
+    expect(p.step().reads).toEqual([])
+  })
+
   it('finds addressless variable occurrences while excluding strings and property names', () => {
     const code = shallowRef('let x = 1;\nlet object = { x: "x" };\nx = x + 1;')
     const tree = shallowRef(parser.parse(code.value)!)
