@@ -3,7 +3,7 @@ import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
 import { asserts, checksDefined, convertValue, getGeneratorReturn } from './helpers'
-import { literalBytes } from './literals'
+import { literalBytes, numericLiteral } from './literals'
 import { NULL_ADDRESS, UnsupportedError } from './types'
 
 /**
@@ -115,7 +115,8 @@ export function* processDeclaration(
         if (baseType === 'char' && target.type === 'array_declarator'
           && (initializer.type === 'string_literal' || initializer.type === 'concatenated_string')) {
           const bytes = literalBytes(initializer)
-          const size = Number(target.childForFieldName('size')?.text ?? bytes.length + 1)
+          const bound = target.childForFieldName('size')
+          const size = bound ? numericLiteral(bound.text) : bytes.length + 1
           asserts(size > bytes.length, 'String literal is too long for the char array')
           const array = yield* helper({ type: 'array', of: 'char', size }, target.childForFieldName('declarator')!)
           const value = array.value
@@ -147,7 +148,7 @@ export function* processDeclaration(
           {
             type: 'array',
             of: baseType,
-            size: Number(declarator.childForFieldName('size')!.text),
+            size: numericLiteral(declarator.childForFieldName('size')!.text),
           },
           target,
         )

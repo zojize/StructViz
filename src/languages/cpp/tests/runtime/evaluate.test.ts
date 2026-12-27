@@ -251,6 +251,16 @@ function safeRunProgram(code: string) {
 // ── Literals ──────────────────────────────────────────────────────
 
 describe('literals', () => {
+  it('uses octal bounds for ordinary arrays and character buffers', () => {
+    const { context, mem } = safeRunProgram(`
+      int counts[010];
+      char word[010] = "example";
+      int main() {}
+    `)
+    for (const name of ['counts', 'word'])
+      expect(readGlobal(context, mem, name)).toMatchObject({ length: 8 })
+  })
+
   it('uses signed char bytes for literals, escapes and integer promotion', () => {
     const { context, mem } = safeRunProgram(String.raw`
       char a = 'a', nl = '\n', tab = '\t', nul = '\0', slash = '\\', quote = '\'';

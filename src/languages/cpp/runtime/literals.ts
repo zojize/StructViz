@@ -17,6 +17,11 @@ const escapes: Record<string, string> = {
   '?': '?',
 }
 
+// A leading zero selects octal only on integers. 010.5 and 010e1 stay decimal.
+export function numericLiteral(text: string): number {
+  return /^[-+]?0[0-7]+$/.test(text) ? Number.parseInt(text, 8) : Number(text)
+}
+
 export function literalBytes(node: SyntaxNode): Uint8Array {
   const bytes: number[] = []
   const parts = node.type === 'concatenated_string' ? node.namedChildren : [node]

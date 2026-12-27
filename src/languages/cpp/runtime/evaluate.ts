@@ -5,7 +5,7 @@ import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { initializeValue, processDeclaration, recordVarLayout, setEvaluate } from './declarations'
 import { asserts, checksDefined, convertValue, decayArray, isTruthy } from './helpers'
 import { fieldNodeToType, sizeOf } from './layout'
-import { charLiteral, stringLiteralAddress } from './literals'
+import { charLiteral, numericLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
 import { InterpreterError, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
@@ -27,6 +27,13 @@ function numberType(text: string) {
   if (/^[-+]?0x/i.test(text) || !/[.e]/i.test(text))
     return 'int'
   return /f$/i.test(text) ? 'float' : 'double'
+}
+
+function numericResult(type: CppType, value: number): number {
+  if (type === 'float')
+    return Math.fround(value)
+  // Integer zero loses its sign before any surrounding floating-point operation.
+  return type === 'int' && value === 0 ? 0 : value
 }
 
 function allocatedType(node: SyntaxNode): CppType {
@@ -174,18 +181,14 @@ function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: Cp
     if (!floating && a === -0x80000000 && b === -1)
       throw new InterpreterError('Integer division overflow', node)
     const result = op === '/' ? a / b : a % b
-    if (floating)
-      return type === 'float' ? Math.fround(result) : result
-    // Both Math.trunc and % can produce negative zero, which integers lack.
-    const integer = Math.trunc(result)
-    return integer === 0 ? 0 : integer
+    return numericResult(type, floating ? result : Math.trunc(result))
   }
   asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
   const result = binaryOps[op](lhs, rhs)
-  return type === 'float' && typeof result === 'number' ? Math.fround(result) : result
+  return typeof result === 'number' ? numericResult(type, result) : result
 }
 
-const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
+const unaryOps: Record<string, (a: number | boolean) => number> = {
   '+': a => +a,
   '-': a => -a,
   '~': a => ~a,
@@ -526,11 +529,11 @@ export function* evaluate(
       const text = node.text
       const type = numberType(text)
       const single = type === 'float'
-      const n = Number(single ? text.slice(0, -1) : text.replace(/u$/i, ''))
+      const n = numericLiteral(single ? text.slice(0, -1) : text.replace(/u$/i, ''))
       asserts(!Number.isNaN(n))
       if (isFloating(type))
         reportType?.(type)
-      return single ? Math.fround(n) : n
+      return numericResult(type, n)
     }
     case 'field_expression':
     case 'subscript_expression':
@@ -675,8 +678,9 @@ export function* evaluate(
         return !isTruthy(operand)
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
-      reportType?.(promotedType(type))
-      return unaryOps[op](operand)
+      const resultType = promotedType(type)
+      reportType?.(resultType)
+      return numericResult(resultType, unaryOps[op](operand))
     }
     case 'update_expression': {
       const operand = node.childForFieldName('argument')!
