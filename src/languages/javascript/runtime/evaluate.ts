@@ -794,9 +794,13 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
   const resolved = resolveName(context, nameNode)
   if (!resolved)
     throw new JsReferenceError(nameNode.text, node)
+  const argNodes = node.childForFieldName('arguments')?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
   if (!('classDefinition' in resolved)) {
-    if ('binding' in resolved && !resolved.binding.initialized)
-      throw new JsTDZError(nameNode.text, node)
+    // Read the constructor first, but evaluate arguments before the type check.
+    if ('binding' in resolved) {
+      const value = readBinding(context, nameNode.text, nameNode)
+      yield* appendArguments(argNodes, context, [value])
+    }
     throw new JsInterpreterError(`${nameNode.text} is not a constructor`, node, 'type')
   }
   const definition = resolved.classDefinition
@@ -811,25 +815,18 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
       throw new JsUnsupportedError(friendly(param), param)
   }
   const roots: JsValue[] = []
-  context.pendingRoots.push(roots)
-  for (const arg of node.childForFieldName('arguments')?.namedChildren ?? []) {
-    if (arg.type !== 'comment')
-      roots.push(yield* evalExpr(arg, context))
-  }
+  yield* appendArguments(argNodes, context, roots)
   const object = context.heap.alloc('object')
   object.className = definition.name
   const self = { ref: object.id }
-  if (!ctor) {
-    context.pendingRoots.pop()
+  if (!ctor)
     return self
-  }
   const frameId = context.nextFrameId++
   const scope: JsScope = new Map()
   scope.source = ctor
   params.forEach((param, i) => scope.set(param.text, { kind: 'let', value: i < roots.length ? roots[i] : UNDEFINED, initialized: true, loc: bindingLoc(frameId, param.text), declaration: param }))
   scope.set('this', { kind: 'const', value: self, initialized: true, loc: bindingLoc(frameId, 'this'), declaration: ctor })
   context.frames.push({ frameId, name: `${definition.name}.constructor`, scopes: [scope], enclosingNames: definition.enclosingNames, pendingAccesses: [] })
-  context.pendingRoots.pop()
   const completion = yield* execBlock(ctor.childForFieldName('body')!, context)
   context.frames.pop()
   return completion?.type === 'return' && isRef(completion.value) ? completion.value : self

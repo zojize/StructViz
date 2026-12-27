@@ -77,6 +77,29 @@ describe('lexical class declarations', () => {
     expect(result.error?.line).toBe(2)
   })
 
+  it('evaluates arguments before rejecting a value that shadows a constructor', () => {
+    const result = run(parser, `
+      class Node {}
+      const stack = [5, 8];
+      {
+        const Node = null;
+        new Node(stack.pop(), /* next */ console.log(stack.length));
+      }
+    `)
+    expect(result.error?.message).toBe('Node is not a constructor')
+    expect(result.stdout).toBe('1\n')
+    expect(toPlain(result.context, getVar(result.context, 'stack'))).toEqual([5])
+  })
+
+  it('stops at the first argument error but checks an uninitialized name first', () => {
+    const badArg = run(parser, 'const Node = 0; new Node(missing, console.log(1));')
+    expect(badArg.error?.message).toBe('missing is not defined')
+    expect(badArg.stdout).toBe('')
+    const early = run(parser, 'new Node(console.log(1)); const Node = 0;')
+    expect(early.error?.message).toContain('before initialization')
+    expect(early.stdout).toBe('')
+  })
+
   it('rejects unsupported class values instead of reading a shadowed outer value', () => {
     const result = run(parser, 'const Box = 42; { class Box {} console.log(Box); }')
     expect(result.error?.message).toContain('Unsupported: class values')
