@@ -168,3 +168,32 @@ test('self-referencing array fields keep a visible loop and can be pinned from t
   expect(loop[2]).toBeGreaterThan(loop[0])
   expect(loop[7]).not.toBe(loop[1])
 })
+
+test('a sparse grid keeps the same array coordinates when a gap is filled and replayed', async ({ page }) => {
+  await openStore(page, `/** @viz-layout grid 3 */
+const board = [10, , 12, 20, 21, 22];
+const alias = board;
+let i = 2;
+alias[i++] += 1;
+board[1] = 11;
+console.log(board[2], i);`)
+  const grid = page.getByTestId('ds-item-#1')
+  const cell = (index: number) => grid.locator(`[data-field-addr="#1[${index}]"]`)
+  await stepUntil(page, async () => await cell(2).isVisible() && await cell(2).textContent() === '13')
+  async function checkBoard(filled: boolean) {
+    await expect(cell(1)).toHaveCount(filled ? 1 : 0)
+    await expect(cell(2)).toHaveText('13')
+    const [first, third, fourth, sixth] = await Promise.all([0, 2, 3, 5].map(index => cell(index).boundingBox()))
+    expect(third!.y).toBeCloseTo(first!.y)
+    expect(fourth!.y).toBeGreaterThan(first!.y)
+    expect(fourth!.x).toBeCloseTo(first!.x)
+    expect(sixth!.x).toBeCloseTo(third!.x)
+  }
+  await checkBoard(false)
+  await page.getByTestId('btn-step').click()
+  await checkBoard(true)
+  await page.getByTestId('btn-step-back').click()
+  await checkBoard(false)
+  await page.getByTestId('btn-step').click()
+  await checkBoard(true)
+})
