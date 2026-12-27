@@ -338,21 +338,54 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   const seenNoise = new Set<string>()
   const stderrLines: string[] = []
   const kernelLines: string[] = []
+  function appendOutput(text: string, stderr = false) {
+    output += text
+    if (!stderr)
+      batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text })
+  }
+
+  // Emscripten holds a partial line until newline or exit. Show newly printed
+  // bytes on their own instruction, even if the next syscall waits for input.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  let pendingBytes = 0
+  let shownLength = 0
+  function readPartialLine() {
+    const bytes = window.FS?.getStream(1)?.tty?.output
+    if (!bytes || bytes.length <= pendingBytes)
+      return
+    const text = decoder.decode(Uint8Array.from(bytes.slice(pendingBytes)), { stream: true })
+    pendingBytes = bytes.length
+    shownLength += text.length
+    if (text)
+      appendOutput(text)
+  }
+  function clearPartialLine() {
+    decoder.decode()
+    pendingBytes = 0
+    shownLength = 0
+  }
+
   function writeOutput(text: string, stderr: boolean) {
     if (disposed)
       return
+    const kernel = (timeline.current.pc ?? 0) >= 0x80000000
+    // The flush callback contains the whole line, including our prefix.
+    if (!stderr && pendingBytes) {
+      text = text.slice(shownLength)
+      clearPartialLine()
+      if (!kernel) {
+        appendOutput(`${text}\n`)
+        return
+      }
+    }
     // Terminal deduplication must not hide a fault from the current instruction.
     if (stderr)
       stderrLines.push(...text.split('\n'))
-    else if ((timeline.current.pc ?? 0) >= 0x80000000)
+    else if (kernel)
       kernelLines.push(...text.split('\n'))
     const filtered = filterSpimOutput(text, seenNoise)
-    if (!filtered.length)
-      return
-    const joined = `${filtered.join('\n')}\n`
-    output += joined
-    if (!stderr)
-      batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text: joined })
+    if (filtered.length)
+      appendOutput(`${filtered.join('\n')}\n`, stderr)
   }
   activeSinks = {
     print: text => writeOutput(text, false),
@@ -554,6 +587,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     loading = false
     timeline = createInstructionHistory(firstInstruction())
     output = ''
+    clearPartialLine()
     seenNoise.clear()
     stderrLines.length = 0
     kernelLines.length = 0
@@ -682,6 +716,9 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       error = caughtError(e, 'runtime')
     }
 
+    // Kernel diagnostics must stay buffered for whole-line filtering.
+    if ((previous.pc ?? 0) < 0x80000000)
+      readPartialLine()
     const pc = module.getSpecialRegVals()[0] >>> 0
     const registers = module.getGeneralRegVals().slice()
     const disasm = previous.pc !== null ? pcToDisasm.get(previous.pc) : undefined
