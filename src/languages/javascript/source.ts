@@ -99,7 +99,7 @@ export function createJsSource(state: AdapterState, values: ValuesLens, tree: Ma
       const at = values.at(loc)
       if (!at)
         return []
-      if (context.currentNode?.type === 'return_statement' && values.scopes?.().some(scope => scope.returnValue === at)) {
+      if ((context.currentNode?.type === 'return_statement' || context.currentNode?.type === 'return') && values.scopes?.().some(scope => scope.returnValue === at)) {
         return [nodeRange(context.currentNode.namedChildren.find(child => child.type !== 'comment') ?? context.currentNode)]
       }
       for (const frame of context.frames) {

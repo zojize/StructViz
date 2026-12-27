@@ -76,8 +76,28 @@ describe('execution history', () => {
     expect(p.release).not.toHaveBeenCalled()
   })
 
-  it('replays a commented branch and a grouped update with the same field access', async ({ onTestFinished }) => {
-    const p = program('let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);')
+  it.for([
+    {
+      name: 'a commented branch and grouped update',
+      code: 'let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);',
+      stdout: '🌱 1002 1\n',
+    },
+    {
+      name: 'a call below a conditional return on both branches',
+      code: `
+        const xs = [10, 20, 30];
+        function take() { return xs.pop(); }
+        function choose(stop) {
+          if (stop) return
+            (take());
+          return xs.length;
+        }
+        console.log(choose(true), xs.length, choose(false), xs.length);
+      `,
+      stdout: 'undefined 3 2 2\n',
+    },
+  ])('replays $name with the same field accesses', async ({ code, stdout }, { onTestFinished }) => {
+    const p = program(code)
     onTestFinished(p.dispose)
     const { adapter, history } = p
     const states = [inspect(adapter)]
@@ -86,7 +106,7 @@ describe('execution history', () => {
       states.push(inspect(adapter))
     }
     expect(adapter.state.error).toBeNull()
-    expect(adapter.state.stdout).toBe('🌱 1002 1\n')
+    expect(adapter.state.stdout).toBe(stdout)
     for (let step = states.length - 2; step >= 0; step--) {
       await history.seek(step)
       expect(inspect(adapter)).toEqual(states[step])

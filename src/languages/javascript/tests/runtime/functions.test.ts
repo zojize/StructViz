@@ -55,6 +55,18 @@ describe('return semantics', () => {
     expect(getVar(res.context, 'b')).toBe('neg')
   })
 
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029', ' /* note */\n', ' /*\n*/'])('ends a return before a line break %j', (gap) => {
+    const result = run(parser, `const xs = [1, 2]; function f() { return${gap}[xs.pop()]; } console.log(f(), xs.length);`)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('undefined 2\n')
+  })
+
+  it('keeps an expression that starts on the return line and continues below it', () => {
+    const result = run(parser, 'function f() { return /* same */ (\n  42\n); } console.log(f());')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('42\n')
+  })
+
   it('binds missing arguments to undefined', () => {
     const res = run(parser, 'function greet(name, greeting) { return greeting; } let g = greet("Bob");')
     expect(toPlain(res.context, getVar(res.context, 'g'))).toBe('undefined')

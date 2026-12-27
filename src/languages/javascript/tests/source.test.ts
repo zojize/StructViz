@@ -95,6 +95,17 @@ describe('javaScript source lens', () => {
     expect(values.at({ key: 'f0:item', address: null })?.pointer?.target.key).toBe(result.pointer?.target.key)
   })
 
+  it('marks only the return keyword when the next line starts a separate expression', ({ onTestFinished }) => {
+    const p = program('function f() {\n  return\n  (1);\n}\nf();')
+    onTestFinished(p.dispose)
+    expect(p.step()).toEqual({ reads: [], writes: [] })
+    const result = p.adapter.values!.scopes!()[0].returnValue!
+    expect(result.display).toBe('undefined')
+    const range = { startLine: 2, startColumn: 3, endLine: 2, endColumn: 9 }
+    expect(p.adapter.source!.current().range).toEqual(range)
+    expect(p.adapter.source!.occurrences(result.loc)).toEqual([range])
+  })
+
   it('keeps yielding on an empty, infinite loop', ({ onTestFinished }) => {
     const p = program('for (;;) {}')
     onTestFinished(p.dispose)
