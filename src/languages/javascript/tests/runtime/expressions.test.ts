@@ -381,6 +381,70 @@ describe('member and index reads', () => {
 })
 
 describe('member and index writes', () => {
+  it.each(['null', 'undefined'])('evaluates the key and value before a failed store on %s', (receiver) => {
+    const result = run(parser, `
+      let a = ${receiver};
+      function key() { console.log("key"); return "x"; }
+      function value() { console.log("value"); a = {}; return 7; }
+      a[key()] = value();
+    `)
+    expect(result.stdout).toBe('key\nvalue\n')
+    expect(result.error).toMatchObject({ kind: 'type', line: 5, message: `Cannot set properties of ${receiver} (setting 'x')` })
+    expect(toPlain(result.context, getVar(result.context, 'a'))).toEqual({})
+  })
+
+  it('keeps earlier writes in order when a simple assignment fails', () => {
+    const result = run(parser, 'let a = null; let i = 0; let j = 0; a[i++] = ++j;')
+    expect(result.error?.kind).toBe('type')
+    const writes = result.context.events.filter(event => event.kind === 'write')
+    expect(writes.map(event => event.target.loc.key)).toEqual(['f0:i', 'f0:j'])
+  })
+
+  it.each(['a[i++] += i++', 'a[i++]++'])('reads the current value before updating %s', (expression) => {
+    const result = run(parser, `let a = null; let i = 0; ${expression};`)
+    expect(result.error?.message).toContain('Cannot read properties of null')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it.each([
+    ['a.x = missing()', 0],
+    ['a[i++] = missing()', 1],
+    ['a[missing()] = i++', 0],
+    ['missing[i++] = i++', 0],
+    ['missing = i++', 1],
+    ['missing += i++', 0],
+  ] as const)('reports the first failure in %s', (expression, count) => {
+    const result = run(parser, `let a = null; let i = 0; ${expression};`)
+    expect(result.error).toMatchObject({ kind: 'reference', message: 'missing is not defined' })
+    expect(getVar(result.context, 'i')).toBe(count)
+  })
+
+  it.each(['=', '+='])('evaluates the RHS before a primitive property store with %s', (operator) => {
+    const result = run(parser, `let i = 0; const n = 3; n.x ${operator} i++;`)
+    expect(result.error?.kind).toBe('type')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('captures the receiver and computed key once, then uses the current key value at each access', () => {
+    const result = run(parser, `
+      let a = [3, 7];
+      const original = a;
+      const index = [0];
+      function key() { console.log("key"); return index; }
+      function value() { a = [9]; index[0] = 1; return 2; }
+      a[key()] += value();
+      console.log(original[0], original[1], a[0]);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('key\n3 5 9\n')
+  })
+
+  it('keeps a temporary key alive during a nested call', () => {
+    const result = run(parser, 'const a = {}; function value() { return 8; } a[["x"]] = value(); console.log(a.x);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('8\n')
+  })
+
   it('writes through dot and bracket notation', () => {
     const res = run(parser, 'let o = { a: 1 }; o.a = 5; o["b"] = 6;')
     expect(toPlain(res.context, getVar(res.context, 'o'))).toEqual({ a: 5, b: 6 })
