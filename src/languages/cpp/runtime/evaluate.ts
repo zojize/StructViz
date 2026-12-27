@@ -314,6 +314,33 @@ function writeValue(mem: MemoryManager, addr: number, type: CppType, value: CppV
 
 // ── lvalue ────────────────────────────────────────────────────────
 
+function pointerTarget(value: CppValue | null, node: SyntaxNode, context: InterpreterContext, index = 0): [CppType, number, boolean?] {
+  const pointer = decayArray(value)
+  asserts(typeof pointer === 'object' && pointer?.type === 'pointer')
+  if (pointer.address === NULL_ADDRESS)
+    throw new NullPointerError(node)
+  // A one-past pointer can coincide with a different allocation. Check
+  // the element being accessed, after applying the subscript.
+  const address = index === 0 ? pointer.address : offsetPointer(context, pointer, index).address
+  if (context.memory.findAllocation(address)?.dead)
+    throw new UseAfterFreeError(address, node)
+  return [pointer.pointee, address, pointer.pointeeConst]
+}
+
+// Indexing an array uses its address without reading all of its elements.
+// A pointer, including a computed one, is evaluated before the index.
+function* subscriptBase(node: SyntaxNode, context: InterpreterContext, mem: MemoryManager) {
+  node = unwrapParentheses(node)
+  if (['identifier', 'field_expression', 'subscript_expression', 'string_literal', 'concatenated_string'].includes(node.type)
+    || (node.type === 'pointer_expression' && node.childForFieldName('operator')!.text === '*')) {
+    const [type, addr] = yield* lvalue(node, context, mem)
+    if (typeof type === 'object' && type.type === 'array')
+      return readValue(mem, addr, type)
+    return readOperand(context, node, addr, type)
+  }
+  return checksDefined(yield* evaluate(node, context, mem))
+}
+
 function* lvalue(
   node: SyntaxNode,
   context: InterpreterContext,
@@ -321,7 +348,7 @@ function* lvalue(
 ): Generator<void, [type: CppType, address: number, readOnly?: boolean]> {
   switch (node.type) {
     case 'parenthesized_expression':
-      return yield* lvalue(node.namedChildren.find(child => child.type !== 'comment')!, context, mem)
+      return yield* lvalue(unwrapParentheses(node), context, mem)
     case 'string_literal':
     case 'concatenated_string': {
       const base = stringLiteralAddress(node, context)
@@ -355,17 +382,10 @@ function* lvalue(
         return [fieldType, fieldAddr]
       }
       else if (operator.text === '->') {
-        const [type, addr] = yield* lvalue(argument, context, mem)
-        asserts(typeof type === 'object' && type.type === 'pointer')
-        const ptrAddress = mem.readScalar(addr, type) as number
-        recordAccess(context, 'read', argument, addr, type)
-        if (ptrAddress === NULL_ADDRESS)
-          throw new NullPointerError(node)
-        const targetAlloc = mem.findAllocation(ptrAddress)
-        if (targetAlloc?.dead)
-          throw new UseAfterFreeError(ptrAddress, node)
-        const { address: fieldAddr, type: fieldType } = mem.fieldAddress(ptrAddress, field)
-        return [fieldType, fieldAddr]
+        const value = checksDefined(yield* evaluate(argument, context, mem))
+        const [, owner] = pointerTarget(value, node, context)
+        const { address, type } = mem.fieldAddress(owner, field)
+        return [type, address]
       }
       throw new UnsupportedError(node.text, node)
     }
@@ -373,34 +393,20 @@ function* lvalue(
       const array = node.childForFieldName('argument')!
       const index = node.childForFieldName('indices')!
       asserts(index.namedChildCount === 1, 'Unsupported: multiple indices')
-      const [type, addr] = yield* lvalue(array, context, mem)
+      const base = yield* subscriptBase(array, context, mem)
       const expression = index.namedChildren[0]
       const indexValue = elementOffset(checksDefined(yield* evaluate(expression, context, mem)), expression)
-      if (typeof type === 'object' && type.type === 'array') {
-        // Use elementAddressTyped so multi-dimensional arrays (where inner rows share
-        // the same base address as the outer allocation) are indexed correctly.
-        const { address: elemAddr, type: elemType } = mem.elementAddressTyped(addr, indexValue, type)
-        return [elemType, elemAddr]
+      if (typeof base === 'object' && base?.type === 'array') {
+        const type = { type: 'array' as const, of: base.elementType, size: base.length }
+        const element = mem.elementAddressTyped(base.base, indexValue, type)
+        return [element.type, element.address]
       }
-      else if (typeof type === 'object' && type.type === 'pointer') {
-        const pointer = readOperand(context, array, addr, type)
-        asserts(typeof pointer === 'object' && pointer.type === 'pointer')
-        const target = offsetPointer(context, pointer, indexValue)
-        return [target.pointee, target.address, target.pointeeConst]
-      }
-      throw new Error(`subscript_expression: expected array or pointer type, got ${JSON.stringify(type)}`)
+      return pointerTarget(base, node, context, indexValue)
     }
     case 'pointer_expression': {
-      const pointer = node.childForFieldName('argument')!
-      const [type, addr] = yield* lvalue(pointer, context, mem)
-      const operator = node.childForFieldName('operator')!
-      asserts(operator.text === '*')
-      asserts(typeof type === 'object' && type.type === 'pointer')
-      const ptrAddress = mem.readScalar(addr, type) as number
-      recordAccess(context, 'read', pointer, addr, type)
-      if (ptrAddress === NULL_ADDRESS)
-        throw new NullPointerError(node)
-      return [type.to, ptrAddress, type.pointeeConst]
+      asserts(node.childForFieldName('operator')!.text === '*')
+      const operand = yield* evaluate(node.childForFieldName('argument')!, context, mem)
+      return pointerTarget(checksDefined(operand), node, context)
     }
     default:
       throw new UnsupportedError(`not a valid lvalue: ${node.text}`, node)
@@ -488,6 +494,7 @@ export function* evaluate(
         reportType?.(type)
       return numericResult(type, n)
     }
+    case 'field_expression':
     case 'subscript_expression':
     case 'identifier': {
       const [type, addr] = yield* lvalue(node, context, mem)
@@ -638,16 +645,9 @@ export function* evaluate(
       const argument = node.childForFieldName('argument')!
       const operator = node.childForFieldName('operator')!
       if (operator.text === '*') {
-        const pointer = yield* evaluate(argument, context, mem)
-        asserts(typeof pointer === 'object' && pointer?.type === 'pointer')
-        if (pointer.address === NULL_ADDRESS)
-          throw new NullPointerError(node)
-        const targetAlloc = mem.findAllocation(pointer.address)
-        if (targetAlloc?.dead)
-          throw new UseAfterFreeError(pointer.address, node)
-        // Re-evaluating the operand to discover its type could repeat i++.
-        reportType?.(pointer.pointee)
-        return readOperand(context, node, pointer.address, pointer.pointee)
+        const [type, addr] = yield* lvalue(node, context, mem)
+        reportType?.(type)
+        return readOperand(context, node, addr, type)
       }
       else if (operator.text === '&') {
         const [pointee, addr, pointeeConst] = yield* lvalue(argument, context, mem)
@@ -739,29 +739,6 @@ export function* evaluate(
       if (trace && caller)
         trace.statement = caller
       return result === undefined || returnType === 'void' ? result : convertValue(returnType, result)
-    }
-    case 'field_expression': {
-      const argument = node.childForFieldName('argument')!
-      const field = node.childForFieldName('field')!.text
-      const operator = node.childForFieldName('operator')!
-      if (operator.text === '.') {
-        const [type, addr] = yield* lvalue(node, context, mem)
-        reportType?.(type)
-        return readOperand(context, node, addr, type)
-      }
-      else if (operator.text === '->') {
-        const argumentValue = checksDefined(yield* evaluate(argument, context, mem))
-        asserts(typeof argumentValue === 'object' && argumentValue !== null && argumentValue.type === 'pointer')
-        if (argumentValue.address === NULL_ADDRESS)
-          throw new NullPointerError(node)
-        const targetAlloc = mem.findAllocation(argumentValue.address)
-        if (targetAlloc?.dead)
-          throw new UseAfterFreeError(argumentValue.address, node)
-        const { address: fieldAddr, type: fieldType } = mem.fieldAddress(argumentValue.address, field)
-        reportType?.(fieldType)
-        return readOperand(context, node, fieldAddr, fieldType)
-      }
-      throw new UnsupportedError(node.text, node)
     }
     case 'new_expression': {
       const type = allocatedType(node)
