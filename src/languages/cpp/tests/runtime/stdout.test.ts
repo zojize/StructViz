@@ -216,6 +216,17 @@ describe('c++ output', () => {
     `)).toBe('65 66 42\nB 97 90\n68 69 90\nX B 1')
   })
 
+  it('preserves character output when either alternative reads a string literal', () => {
+    expect(run(`
+      int main() {
+        for (int i = 0; i < 2; ++i)
+          cout << (i == 0 ? "ABC"[i] : "abc"[i]);
+        cout << (true ? 'C' : *"D") << (false ? "E" "F"[1] : 'G');
+        cout << ' ' << (true ? 'A' : "B"[0] + 1);
+      }
+    `)).toBe('AbCG 65')
+  })
+
   it('rounds the selected integer to the common floating type before arithmetic', () => {
     expect(run(`
       int main() {
