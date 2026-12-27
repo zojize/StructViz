@@ -3,7 +3,7 @@ import type { LayoutNode } from './layout'
 import type { MemoryManager, StructSnapshot } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { initializeValue, processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, checksDefined, convertValue, decayArray, isTruthy } from './helpers'
+import { asserts, checksDefined, convertValue, decayArray, isTruthy, unwrapParentheses } from './helpers'
 import { fieldNodeToType, sizeOf } from './layout'
 import { charLiteral, numericLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin, writeStdout } from './output'
@@ -81,7 +81,7 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
     case 'new_expression':
       return { type: 'pointer', to: allocatedType(node) }
     case 'parenthesized_expression':
-      return unevaluatedType(groupedOperand(node), context)
+      return unevaluatedType(unwrapParentheses(node), context)
     case 'update_expression':
       return field('argument')
     case 'assignment_expression':
@@ -347,10 +347,6 @@ function* initializeAggregate(
 
 // ── lvalue ────────────────────────────────────────────────────────
 
-function groupedOperand(node: SyntaxNode) {
-  return node.namedChildren.find(child => child.type !== 'comment')!
-}
-
 function pointerTarget(value: CppValue | null, node: SyntaxNode, context: InterpreterContext, index = 0): [CppType, number] {
   const pointer = decayArray(value)
   asserts(typeof pointer === 'object' && pointer?.type === 'pointer')
@@ -367,8 +363,7 @@ function pointerTarget(value: CppValue | null, node: SyntaxNode, context: Interp
 // Indexing an array uses its address without reading all of its elements.
 // A pointer, including a computed one, is evaluated before the index.
 function* subscriptBase(node: SyntaxNode, context: InterpreterContext, mem: MemoryManager) {
-  while (node.type === 'parenthesized_expression')
-    node = groupedOperand(node)
+  node = unwrapParentheses(node)
   if (['identifier', 'field_expression', 'subscript_expression', 'string_literal', 'concatenated_string'].includes(node.type)
     || (node.type === 'pointer_expression' && node.childForFieldName('operator')!.text === '*')) {
     const [type, addr] = yield* lvalue(node, context, mem)
@@ -386,7 +381,7 @@ function* lvalue(
 ): Generator<void, [type: CppType, address: number]> {
   switch (node.type) {
     case 'parenthesized_expression':
-      return yield* lvalue(groupedOperand(node), context, mem)
+      return yield* lvalue(unwrapParentheses(node), context, mem)
     case 'assignment_expression': {
       const { type, address } = yield* processAssignment(node, context, mem)
       return [type, address]
@@ -544,7 +539,7 @@ export function* evaluate(
       return readOperand(context, node, addr, type)
     }
     case 'parenthesized_expression': {
-      return yield* evaluate(groupedOperand(node), context, mem, reportType)
+      return yield* evaluate(unwrapParentheses(node), context, mem, reportType)
     }
     case 'compound_statement': {
       context.envStack.push({})
@@ -608,7 +603,7 @@ export function* evaluate(
         const operands = coutOperands(node, context)
         if (operands) {
           for (const operand of operands) {
-            if (isBuiltin(operand, 'endl', context)) {
+            if (isBuiltin(unwrapParentheses(operand), 'endl', context)) {
               writeStdout(context, '\n')
               continue
             }

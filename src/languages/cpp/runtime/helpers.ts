@@ -1,5 +1,12 @@
+import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { CppType, CppValue } from './types'
 import { NULL_ADDRESS } from './types'
+
+export function unwrapParentheses(node: SyntaxNode) {
+  while (node.type === 'parenthesized_expression')
+    node = node.namedChildren.find(child => child.type !== 'comment')!
+  return node
+}
 
 export function asserts(condition: any, message?: string): asserts condition {
   if (!condition) {

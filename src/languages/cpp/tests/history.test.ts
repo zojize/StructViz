@@ -100,6 +100,31 @@ int main() {
     })
   })
 
+  it('replays both calls of a grouped output chain in order', async ({ onTestFinished }) => {
+    const p = program(`
+      int calls = 0;
+      int tick() { calls++; return calls; }
+      int main() {
+        (/* first */ cout << tick()) << tick() << calls;
+      }
+    `)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [p.inspect()]
+    while (!adapter.state.halted && states.length < 24) {
+      adapter.step()
+      states.push(p.inspect())
+    }
+    expect(adapter.state.error).toBeFalsy()
+    expect(adapter.state.stdout).toBe('122')
+    for (let i = states.length - 2; i >= 0; i--) {
+      await history.seek(i)
+      expect(p.inspect()).toEqual(states[i])
+      adapter.step()
+      expect(p.inspect()).toEqual(states[i + 1])
+    }
+  })
+
   it('replays only the guard and else helpers that ran past comments', async ({ onTestFinished }) => {
     const p = program(`
       int calls = 0;
