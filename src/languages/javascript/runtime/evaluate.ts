@@ -133,6 +133,12 @@ function resolveName(context: JsContext, node: SyntaxNode): ResolvedBinding | { 
   return null
 }
 
+// Tree-sitter gives undefined its own token, even as a parameter. At a
+// write or call site only a shadowing declaration can supply a target.
+function isBindingName(node: SyntaxNode, context?: JsContext): boolean {
+  return node.type === 'identifier' || (node.type === 'undefined' && (!context || !!resolveName(context, node)))
+}
+
 function resolveBinding(context: JsContext, name: string, node: SyntaxNode): ResolvedBinding | null {
   const resolved = resolveName(context, node)
   if (resolved && 'fn' in resolved)
@@ -153,6 +159,8 @@ function resolveBinding(context: JsContext, name: string, node: SyntaxNode): Res
  */
 function readBinding(context: JsContext, name: string, node: SyntaxNode): JsValue {
   const r = resolveBinding(context, name, node)
+  if (!r && name === 'undefined')
+    return UNDEFINED
   if (!r)
     throw new JsReferenceError(name, node)
   if (!r.binding.initialized)
@@ -181,7 +189,7 @@ function readProperty(context: JsContext, node: SyntaxNode, receiver: JsValue, k
 
 function declaratorName(decl: SyntaxNode): SyntaxNode {
   const name = decl.childForFieldName('name')!
-  if (name.type !== 'identifier')
+  if (!isBindingName(name))
     throw new JsUnsupportedError(friendly(name), name)
   return name
 }
@@ -241,7 +249,7 @@ function registerFunction(scope: JsScope, node: SyntaxNode): void {
   const name = node.childForFieldName('name')!.text
   const params = node.childForFieldName('parameters')!.namedChildren.filter(p => p.type !== 'comment')
   for (const p of params) {
-    if (p.type !== 'identifier')
+    if (!isBindingName(p))
       throw new JsUnsupportedError(friendly(p), p)
   }
   scope.functions ??= new Map()
@@ -341,13 +349,13 @@ function ungroup(node: SyntaxNode): SyntaxNode {
 // Capture the reference once. A plain assignment can fail at the store,
 // while an update must read the current value before evaluating its RHS.
 function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
+  if (isBindingName(node, context)) {
+    const r = resolveBinding(context, node.text, node)
+    if (!r)
+      return { kind: 'missing', name: node.text }
+    return { kind: 'binding', name: node.text, binding: r.binding, frameId: r.frameId }
+  }
   switch (node.type) {
-    case 'identifier': {
-      const r = resolveBinding(context, node.text, node)
-      if (!r)
-        return { kind: 'missing', name: node.text }
-      return { kind: 'binding', name: node.text, binding: r.binding, frameId: r.frameId }
-    }
     case 'member_expression': {
       const objectNode = accessTarget(node, 'object')
       const property = node.childForFieldName('property')!.text
@@ -458,7 +466,6 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     case 'null':
       return null
     case 'undefined':
-      return UNDEFINED
     case 'identifier':
       return readBinding(context, node.text, node)
     case 'parenthesized_expression':
@@ -740,7 +747,7 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     )
   }
 
-  if (funcNode.type !== 'identifier')
+  if (!isBindingName(funcNode, context))
     throw new JsUnsupportedError(`call of ${friendly(funcNode)}`, node)
 
   const name = funcNode.text
@@ -782,7 +789,7 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
 /** Construct one class instance; this stays rooted throughout yielding field writes. */
 function* constructInstance(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
   const nameNode = node.childForFieldName('constructor')!
-  if (nameNode.type !== 'identifier')
+  if (!isBindingName(nameNode, context))
     throw new JsUnsupportedError(`new ${nameNode.text}`, node)
   const resolved = resolveName(context, nameNode)
   if (!resolved)
@@ -800,7 +807,7 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
   const ctor = definition.constructor
   const params = ctor?.childForFieldName('parameters')?.namedChildren.filter(p => p.type !== 'comment') ?? []
   for (const param of params) {
-    if (param.type !== 'identifier')
+    if (!isBindingName(param))
       throw new JsUnsupportedError(friendly(param), param)
   }
   const roots: JsValue[] = []
