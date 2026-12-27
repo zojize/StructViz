@@ -335,6 +335,44 @@ describe('instruction history', () => {
     expect(adapter.state.currentLocation).toEqual({ line: 2 })
   })
 
+  it('preserves blank and whitespace-only lines from print syscalls without adding an exit line', async ({ onTestFinished }) => {
+    const { adapter, machine, output } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    vi.spyOn(machine, 'getUserText').mockReturnValue('[0x00400000] 0x0000000c syscall ; 1: syscall')
+    const registers = machine.getGeneralRegVals()
+    registers[2] = 4
+    const execute = vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        for (const line of ['Header', '', '   ', 'Footer'])
+          output().print(line)
+        registers[2] = 11
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('')
+        registers[2] = 10
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('')
+        output().printErr('Execution finished')
+        return 0
+      })
+    adapter.init()
+    const lines = 'Header\n\n   \nFooter\n'
+    const expected = [lines, `${lines}\n`, `${lines}\n`]
+    for (let pass = 0; pass < 2; pass++) {
+      await adapter.history!.seek(0)
+      expect(adapter.state.stdout).toBe('')
+      for (const text of expected) {
+        adapter.step()
+        expect(adapter.state.stdout).toBe(text)
+      }
+    }
+    expect(execute).toHaveBeenCalledTimes(3)
+    expect(adapter.recentEvents.value.filter(e => e.kind === 'stdout').map(e => e.text).join('')).toBe(expected.at(-1))
+  })
+
   it('shows complete UTF-8 characters on their print steps and appends only the rest on flush', async ({ onTestFinished }) => {
     const { adapter, machine, output, tty } = await preparedHarness()
     onTestFinished(adapter.dispose)
