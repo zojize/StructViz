@@ -248,7 +248,16 @@ function registerFunction(scope: JsScope, node: SyntaxNode): void {
   scope.functions.set(name, { name, params, body: node.childForFieldName('body')! })
 }
 
-// ── String literals ───────────────────────────────────────────────
+// ── Literals ──────────────────────────────────────────────────────
+
+function parseNumberLiteral(node: SyntaxNode): number {
+  const raw = node.text
+  if (raw.endsWith('n'))
+    throw new JsUnsupportedError('BigInt literal', node)
+  if (/^0[0-7]+$/.test(raw))
+    throw new JsUnsupportedError('legacy octal literal (use 0o instead)', node)
+  return Number(raw.replaceAll('_', ''))
+}
 
 const ESCAPES: Record<string, string> = {
   '\\n': '\n',
@@ -261,6 +270,23 @@ const ESCAPES: Record<string, string> = {
   '\\0': '\0',
   '\\b': '\b',
   '\\f': '\f',
+  '\\v': '\v',
+}
+
+function parseEscape(node: SyntaxNode): string {
+  const raw = node.text
+  if (/^\\(?:[1-9]|0\d)/.test(raw) || (raw === '\\0' && /^\d/.test(node.nextSibling?.text ?? '')))
+    throw new JsUnsupportedError('legacy decimal or octal escape', node)
+  if (/^\\[\r\n\u2028\u2029]/.test(raw))
+    return ''
+  if (raw.startsWith('\\x') || raw.startsWith('\\u')) {
+    const hex = raw.startsWith('\\u{') ? raw.slice(3, -1) : raw.slice(2)
+    const codePoint = Number.parseInt(hex, 16)
+    if (!Number.isInteger(codePoint) || codePoint > 0x10FFFF)
+      throw new JsInterpreterError('Invalid Unicode escape', node, 'parse')
+    return String.fromCodePoint(codePoint)
+  }
+  return ESCAPES[raw] ?? raw.slice(1)
 }
 
 function parseStringLiteral(node: SyntaxNode): string {
@@ -269,7 +295,7 @@ function parseStringLiteral(node: SyntaxNode): string {
     if (child.type === 'string_fragment')
       out += child.text
     else if (child.type === 'escape_sequence')
-      out += ESCAPES[child.text] ?? child.text.slice(1)
+      out += parseEscape(child)
   }
   return out
 }
@@ -308,6 +334,13 @@ function accessTarget(node: SyntaxNode, field: 'object' | 'function'): SyntaxNod
   if (chain)
     throw new JsUnsupportedError(friendly(chain), chain)
   return target
+}
+
+function ungroup(node: SyntaxNode): SyntaxNode {
+  let inner = node
+  while (inner.type === 'parenthesized_expression')
+    inner = inner.namedChildren.find(child => child.type !== 'comment')!
+  return inner
 }
 
 function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
@@ -404,7 +437,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return yield* constructInstance(node, context)
 
     case 'number':
-      return Number(node.text)
+      return parseNumberLiteral(node)
     case 'string':
       return parseStringLiteral(node)
     case 'true':
@@ -418,7 +451,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     case 'identifier':
       return readBinding(context, node.text, node)
     case 'parenthesized_expression':
-      return yield* evalExpr(node.namedChildren[0], context)
+      return yield* evalExpr(ungroup(node), context)
     case 'binary_expression': {
       const op = node.childForFieldName('operator')!.text
       if (op === '&&') {
@@ -451,7 +484,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return applyUnary(op, val)
     }
     case 'update_expression': {
-      const argNode = node.childForFieldName('argument')!
+      const argNode = ungroup(node.childForFieldName('argument')!)
       const op = node.childForFieldName('operator')!.text
       const isPostfix = node.firstChild!.isNamed
       const target = yield* resolveLValue(argNode, context)
@@ -468,7 +501,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return yield* evalExpr(branch, context)
     }
     case 'assignment_expression': {
-      const left = node.childForFieldName('left')!
+      const left = ungroup(node.childForFieldName('left')!)
       const target = yield* resolveLValue(left, context)
       // Root the write target's container across the RHS (a binding target
       // roots itself; see lvalueRoots) so a yielding RHS can't sweep it first.
@@ -483,7 +516,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       const base = op.slice(0, -1)
       if (base !== '+' && base !== '-' && base !== '*' && base !== '/' && base !== '%')
         throw new JsUnsupportedError(`${op} operator`, node)
-      const left = node.childForFieldName('left')!
+      const left = ungroup(node.childForFieldName('left')!)
       const target = yield* resolveLValue(left, context)
       const current = readLValue(target, left, context)
       // Root the target's container AND the current value across the RHS: the
@@ -532,7 +565,9 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
             context.pendingRoots.pop()
             throw new JsUnsupportedError(friendly(keyNode), keyNode)
           }
-          const key = keyNode.type === 'string' ? parseStringLiteral(keyNode) : keyNode.text
+          const key = keyNode.type === 'string'
+            ? parseStringLiteral(keyNode)
+            : keyNode.type === 'number' ? String(parseNumberLiteral(keyNode)) : keyNode.text
           const value = yield* evalExpr(prop.childForFieldName('value')!, context)
           obj.props.set(key, value)
           applyHint(key)
@@ -845,7 +880,7 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
     }
 
     case 'expression_statement': {
-      const inner = node.namedChildren[0]
+      const inner = node.namedChildren.find(child => child.type !== 'comment')
       if (inner)
         yield* evalExpr(inner, context)
       setCurrentNode(context, node)
@@ -867,7 +902,7 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
     }
 
     case 'else_clause':
-      return yield* execStmt(node.namedChildren[0], context)
+      return yield* execStmt(node.namedChildren.find(child => child.type !== 'comment')!, context)
 
     case 'while_statement': {
       const condNode = node.childForFieldName('condition')!
