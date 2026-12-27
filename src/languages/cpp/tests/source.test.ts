@@ -117,6 +117,68 @@ int main() {
     expect(p.adapter.lastStep.value.writes).toEqual([{ kind: 'byte', address: i, length: 4 }])
   })
 
+  it('updates a parenthesized target once and distinguishes pointer reads from writes', ({ onTestFinished }) => {
+    const p = program('int main() { int n = 4; int *p = &n; cout << (*p)++; cout << ++(/* target */ *p); }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const n = p.address('n')
+    const pointer = p.address('p')
+    for (const output of ['4', '46']) {
+      expect(p.step()).toEqual({ reads: [pointer, n], writes: [n] })
+      expect(p.adapter.state.stdout).toBe(output)
+    }
+    expect(p.cpp.context.memory.readScalar(n, 'int')).toBe(6)
+  })
+
+  it('uses the computed pointer once when writing through a dereference', ({ onTestFinished }) => {
+    const p = program('int main() { int a[3]; int *p = a; a[1] = 5; *p++ = 4; *(p + 1) = 8; (*p) += 3; }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const pointer = p.address('p')
+    expect(p.step()).toEqual({ reads: [], writes: [a + 4] })
+    expect(p.step()).toEqual({ reads: [pointer], writes: [pointer, a] })
+    expect(p.step()).toEqual({ reads: [pointer], writes: [a + 8] })
+    expect(p.step()).toEqual({ reads: [pointer, a + 4], writes: [a + 4] })
+    expect([0, 4, 8].map(offset => p.cpp.context.memory.readScalar(a + offset, 'int'))).toEqual([4, 8, 8])
+  })
+
+  it('writes through the original pointer when member access increments it', ({ onTestFinished }) => {
+    const p = program('struct Cell { int x; }; int main() { Cell a[2]; Cell *p = a; (p++)->x = 5; p->x = 9; }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const pointer = p.address('p')
+    expect(p.step()).toEqual({ reads: [pointer], writes: [pointer, a] })
+    expect(p.step()).toEqual({ reads: [pointer], writes: [a + 4] })
+  })
+
+  it('keeps computed subscripts on the correct element and advances each operand once', ({ onTestFinished }) => {
+    const p = program('int main() { int a[3]; int *p = a; int i = 0; (p + 1)[i++] = 12; (p++)[0] = 5; }')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const i = p.address('i')
+    const pointer = p.address('p')
+    expect(p.step()).toEqual({ reads: [pointer, i], writes: [i, a + 4] })
+    expect(p.step()).toEqual({ reads: [pointer], writes: [pointer, a] })
+    expect(p.cpp.context.memory.readScalar(i, 'int')).toBe(1)
+    expect(p.cpp.context.memory.readScalar(pointer, { type: 'pointer', to: 'int' })).toBe(a + 4)
+  })
+
+  it('checks the indexed element when indexing back from one past an array', ({ onTestFinished }) => {
+    const p = program('int main() { int a[2]; a[1] = 7; { int neighbor = 9; } int *end = a + 2; end[-1] += 3; cout << end[-1]; }')
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 6; i++)
+      p.step()
+    expect(p.adapter.state.stdout).toBe('10')
+  })
+
   it('evaluates an assigned divisor once without tracing a read of the destination', ({ onTestFinished }) => {
     const p = program('int main() { int a[2], i = 0; double d = 2.5; cout << 7 / (a[i++] = d++); }')
     onTestFinished(p.dispose)
