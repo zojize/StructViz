@@ -52,6 +52,30 @@ describe('c++ output', () => {
     `)).toBe('1011 2')
   })
 
+  it('evaluates a guarded return after a comment and skips a null dereference', () => {
+    expect(run(`
+      int calls = 0;
+      bool read(int *p) { calls++; return *p; }
+      bool ok(int *p) { return /* nonzero */ p && read(p); }
+      int main() {
+        int x = 7;
+        cout << ok(nullptr) << ok(&x) << calls;
+      }
+    `)).toBe('011')
+  })
+
+  it('counts the subscript expression once even with comments on both sides', () => {
+    expect(run(`
+      int main() {
+        int x = 7;
+        int *items[1];
+        items[0] = &x;
+        int i = 0;
+        cout << *items[/* first */ i++ /* only */] << i;
+      }
+    `)).toBe('71')
+  })
+
   it('counts elements when subtracting from a one-past-the-end pointer', () => {
     expect(run(`
       int main() {

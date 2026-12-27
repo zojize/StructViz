@@ -293,7 +293,7 @@ function writeValue(mem: MemoryManager, addr: number, type: CppType, value: CppV
   }
 }
 
-function initializerArguments(list: SyntaxNode | null) {
+function nonCommentChildren(list: SyntaxNode | null) {
   return list?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
 }
 
@@ -315,7 +315,7 @@ function* initializeAggregate(
     if (arg.type === 'initializer_list') {
       if (!root || target.kind === 'scalar') {
         index++
-        yield* initializeAggregate(target, address, initializerArguments(arg), context, mem)
+        yield* initializeAggregate(target, address, nonCommentChildren(arg), context, mem)
         return
       }
     }
@@ -435,9 +435,10 @@ function* lvalue(
     case 'subscript_expression': {
       const array = node.childForFieldName('argument')!
       const index = node.childForFieldName('indices')!
-      asserts(index.namedChildCount === 1, 'Unsupported: multiple indices')
+      const indices = nonCommentChildren(index)
+      asserts(indices.length === 1, 'Unsupported: multiple indices')
       const base = yield* subscriptBase(array, context, mem)
-      const indexValue = yield* evaluate(index.namedChildren[0], context, mem)
+      const indexValue = yield* evaluate(indices[0], context, mem)
       asserts(typeof indexValue === 'number')
       if (typeof base === 'object' && base?.type === 'array') {
         const type = { type: 'array' as const, of: base.elementType, size: base.length }
@@ -581,7 +582,7 @@ export function* evaluate(
       return returnValue
     }
     case 'return_statement': {
-      const expr = node.firstNamedChild
+      const expr = nonCommentChildren(node)[0]
       if (!expr)
         return null
       const result = yield* evaluate(expr, context, mem)
@@ -779,7 +780,7 @@ export function* evaluate(
       const { params, body, returnType } = context.functions[func.text]
       reportType?.(returnType)
       const list = node.childForFieldName('arguments')!
-      const argumentsNode = list.namedChildren.filter(arg => arg.type !== 'comment')
+      const argumentsNode = nonCommentChildren(list)
       if (argumentsNode.length !== params.length)
         throw new InterpreterError(`${func.text} expects ${params.length} argument${params.length === 1 ? '' : 's'}, got ${argumentsNode.length}`, list)
       const args: (CppValue | StructSnapshot)[] = []
@@ -823,7 +824,7 @@ export function* evaluate(
     }
     case 'new_expression': {
       const type = allocatedType(node)
-      const argNodes = initializerArguments(node.childForFieldName('arguments'))
+      const argNodes = nonCommentChildren(node.childForFieldName('arguments'))
 
       if (typeof type === 'object' && type.type === 'struct') {
         asserts(type.name in context.structs, `Struct ${type.name} not found`)
@@ -877,7 +878,7 @@ export function* evaluate(
       return
     }
     case 'else_clause': {
-      return yield* evaluate(node.namedChildren[0], context, mem)
+      return yield* evaluate(nonCommentChildren(node)[0], context, mem)
     }
     case 'condition_clause': {
       const result = checksDefined(yield* evaluate(node.childForFieldName('value')!, context, mem))

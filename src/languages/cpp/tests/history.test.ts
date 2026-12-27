@@ -100,6 +100,36 @@ int main() {
     })
   })
 
+  it('replays only the guard and else helpers that ran past comments', async ({ onTestFinished }) => {
+    const p = program(`
+      int calls = 0;
+      int read(int *p) { calls++; return *p; }
+      int main() {
+        int x = 7;
+        int *p = nullptr;
+        if (!p) cout << calls;
+        else /* unreachable */ cout << read(p);
+        p = &x;
+        if (!p) cout << 0;
+        else // valid pointer
+          cout << read(p);
+        cout << calls;
+      }
+    `)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    while (!adapter.state.halted && history.position < 20)
+      adapter.step()
+    expect(adapter.state.stdout).toBe('071')
+    const completed = p.inspect()
+    const end = history.position
+    await history.seek(4)
+    expect(adapter.state.stdout).toBe('0')
+    for (let i = 4; i < end; i++)
+      adapter.step()
+    expect(p.inspect()).toEqual(completed)
+  })
+
   it('replays a guarded dereference and only the increments that ran', async ({ onTestFinished }) => {
     const p = program(`int main() {
       int n = 3;
