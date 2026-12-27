@@ -409,7 +409,8 @@ function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: 
     const length = jsToNumber(value)
     if (!Number.isInteger(length) || length < 0 || length > 0xFFFFFFFF)
       throw new JsInterpreterError('Invalid array length', node)
-    setArrayLength(obj, length)
+    // Only the stored length is unsigned. The assignment can still return -0.
+    setArrayLength(obj, length >>> 0)
   }
   else if (index !== null) {
     setElement(obj, index, value)
