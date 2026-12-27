@@ -661,6 +661,15 @@ function readMember(target: JsValue, property: string, node: SyntaxNode, heap: J
 
 // ── Calls ─────────────────────────────────────────────────────────
 
+// Keep the resolved receiver, callee and earlier arguments live while a
+// later argument may suspend evaluation inside a nested call.
+function* appendArguments(nodes: SyntaxNode[], context: JsContext, roots: JsValue[]) {
+  context.pendingRoots.push(roots)
+  for (const arg of nodes)
+    roots.push(yield* evalExpr(arg, context))
+  context.pendingRoots.pop()
+}
+
 function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
   const funcNode = accessTarget(node, 'function')
   const argNodes = node.childForFieldName('arguments')!.namedChildren.filter(arg => arg.type !== 'comment')
@@ -672,13 +681,8 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     if (objectNode.type === 'identifier' && objectNode.text === 'console' && !resolveName(context, objectNode)) {
       if (method !== 'log')
         throw new JsUnsupportedError(`console.${method}`, node)
-      // Root the accumulator: an already-evaluated fresh argument (`{ v: 1 }`)
-      // must not be swept while a LATER argument's call yields.
       const args: JsValue[] = []
-      context.pendingRoots.push(args)
-      for (const a of argNodes)
-        args.push(yield* evalExpr(a, context))
-      context.pendingRoots.pop()
+      yield* appendArguments(argNodes, context, args)
       const line = `${formatLogArgs(args, context.heap)}\n`
       context.stdout += line
       context.emit({ kind: 'stdout', text: line })
@@ -686,17 +690,18 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     }
     // Array methods: only .push / .pop are in the subset.
     const receiver = yield* evalExpr(objectNode, context)
-    if (typeof receiver !== 'object' || receiver === null || !('ref' in receiver))
+    const obj = isRef(receiver) ? context.heap.get(receiver.ref) : undefined
+    // Resolve before evaluating arguments. An own field, even undefined,
+    // shadows the built-in, but a failed property read stops the call here.
+    if (!obj || obj.props.has(method)) {
+      const callee = readMember(receiver, method, funcNode, context.heap)
+      readProperty(context, funcNode, receiver, method, callee)
+      yield* appendArguments(argNodes, context, [receiver, callee])
       throw new JsNotAFunctionError(`${objectNode.text}.${method}`, node)
-    const obj = context.heap.get(receiver.ref)!
+    }
     if (obj.kind === 'array' && (method === 'push' || method === 'pop')) {
-      // Evaluate every argument before mutating the receiver. The receiver and
-      // completed arguments remain live across yields in nested calls.
       const roots: JsValue[] = [receiver]
-      context.pendingRoots.push(roots)
-      for (const arg of argNodes)
-        roots.push(yield* evalExpr(arg, context))
-      context.pendingRoots.pop()
+      yield* appendArguments(argNodes, context, roots)
       const operand = funcNode.childForFieldName('property')!
       const loc = heapLoc(obj.id)
       if (method === 'push') {
@@ -736,8 +741,10 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   if (!resolved)
     throw new JsReferenceError(name, node)
   if (!('fn' in resolved)) {
-    if ('binding' in resolved ? !resolved.binding.initialized : !resolved.classDefinition)
+    if ('classDefinition' in resolved && !resolved.classDefinition)
       throw new JsTDZError(name, node)
+    const roots = 'binding' in resolved ? [readBinding(context, name, funcNode)] : []
+    yield* appendArguments(argNodes, context, roots)
     throw new JsNotAFunctionError(name, node)
   }
   const { fn } = resolved
@@ -745,15 +752,9 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   if (context.frames.length >= MAX_CALL_DEPTH)
     throw new JsInterpreterError('Maximum call stack size exceeded', node, 'runtime')
 
-  // Evaluate arguments in the CALLER's scope, then bind to params in a fresh
-  // frame. Extra args are dropped; missing params bind to undefined. Root the
-  // accumulator: an already-evaluated fresh argument (`use({ v: 1 }, g())`)
-  // must not be swept while a LATER argument's call yields — it is held only
-  // here until the params below root it.
+  // Evaluate arguments in the caller's scope before binding the parameters.
   const argVals: JsValue[] = []
-  context.pendingRoots.push(argVals)
-  for (const a of argNodes)
-    argVals.push(yield* evalExpr(a, context))
+  yield* appendArguments(argNodes, context, argVals)
 
   const paramScope: JsScope = new Map()
   paramScope.source = fn.body.parent ?? undefined
@@ -764,7 +765,6 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   })
 
   context.frames.push({ frameId: context.nextFrameId++, name, scopes: [paramScope], enclosingNames: fn.enclosingNames, pendingAccesses: [] })
-  context.pendingRoots.pop() // args are now rooted via the param bindings
   const completion = yield* execBlock(fn.body, context)
   context.frames.pop()
   return completion?.type === 'return' ? completion.value : UNDEFINED

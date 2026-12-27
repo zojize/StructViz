@@ -96,6 +96,17 @@ describe('execution history', () => {
       `,
       stdout: 'undefined 3 2 2\n',
     },
+    {
+      name: 'an array call whose argument shadows the method and replaces the binding',
+      code: `
+        let a = [7];
+        const original = a;
+        function replace() { a.push = 0; a = [9]; return original; }
+        a.push({ n: 1 }, replace());
+        console.log(original[1].n, original[2] === original, a.length, a[0]);
+      `,
+      stdout: '1 true 1 9\n',
+    },
   ])('replays $name with the same field accesses', async ({ code, stdout }, { onTestFinished }) => {
     const p = program(code)
     onTestFinished(p.dispose)
