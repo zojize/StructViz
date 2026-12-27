@@ -390,9 +390,14 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   function writeOutput(text: string, stderr: boolean) {
     if (disposed)
       return
-    const kernel = (timeline.current.pc ?? 0) >= 0x80000000
+    const { pc, registers } = timeline.current
+    const kernel = (pc ?? 0) >= 0x80000000
+    // Print string and print character ($v0 = 4 or 11) can intentionally
+    // emit an empty line. JsSpim also emits one to flush the terminal on exit.
+    const printing = pc !== null && (registers[2] === 4 || registers[2] === 11)
+      && /\bsyscall\b/.test(pcToDisasm.get(pc)?.split(';')[0] ?? '')
     // The flush callback contains the whole line, including our prefix.
-    if (!stderr && pendingBytes) {
+    if (!stderr && (pendingBytes || printing)) {
       text = text.slice(shownLength)
       clearPartialLine()
       if (!kernel) {
