@@ -54,11 +54,12 @@ async function harness(throwOnStep = false) {
     })
     return node
   })
-  vi.stubGlobal('FS', { getStream: () => undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
+  const tty = { input: [] as number[], output: [] as number[] }
+  vi.stubGlobal('FS', { getStream: (fd: number) => fd === 1 ? { tty } : undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
   const code = shallowRef('li $t0, 42\nsw $t0, 0($sp)\nsyscall')
   const adapter = useJsSpimAdapter(code)
   const source = adapter.source!
-  return { adapter, source, code, machine, load: () => script.promise.then(finish => finish()), output: () => sinks }
+  return { adapter, source, code, machine, tty, load: () => script.promise.then(finish => finish()), output: () => sinks }
 }
 
 async function preparedHarness() {
@@ -147,7 +148,7 @@ describe('assembler and runtime diagnostics', () => {
   })
 
   it('recognizes the halting kernel exception even if the user printed the same text', async ({ onTestFinished }) => {
-    const { adapter, machine, output } = await preparedHarness()
+    const { adapter, machine, output, tty } = await preparedHarness()
     onTestFinished(adapter.dispose)
     const message = 'Exception 6  [Bad instruction address]'
     vi.spyOn(machine, 'step').mockImplementationOnce(() => {
@@ -155,6 +156,10 @@ describe('assembler and runtime diagnostics', () => {
       machine.getSpecialRegVals()[0] = 0x800001F8
       return 1
     }).mockImplementationOnce(() => {
+      tty.output = [...new TextEncoder().encode('  Exception ')]
+      return 1
+    }).mockImplementationOnce(() => {
+      tty.output = []
       output().print(`  ${message} `)
       output().printErr('Execution finished')
       return 0
@@ -162,6 +167,8 @@ describe('assembler and runtime diagnostics', () => {
     adapter.init()
     expect(adapter.step().done).toBe(false)
     expect(adapter.state.error).toBeNull()
+    expect(adapter.step().done).toBe(false)
+    expect(adapter.state.stdout).toBe(`${message}\n`)
     expect(adapter.step().done).toBe(true)
     expect(adapter.state.error).toEqual({ kind: 'runtime', message, at: null })
     expect(adapter.recentEvents.value.at(-1)).toMatchObject({ kind: 'error', errorKind: 'runtime' })
@@ -326,6 +333,47 @@ describe('instruction history', () => {
     expect(adapter.state.currentLocation).toEqual({ line: 1 })
     adapter.step()
     expect(adapter.state.currentLocation).toEqual({ line: 2 })
+  })
+
+  it('shows complete UTF-8 characters on their print steps and appends only the rest on flush', async ({ onTestFinished }) => {
+    const { adapter, machine, output, tty } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const execute = vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        tty.output.push(65, 32, 0xE2)
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        tty.output.push(0x82, 0xAC)
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('A € 3')
+        tty.output = [66]
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('B')
+        tty.output = []
+        return 0
+      })
+    adapter.init()
+    const expected = ['', 'A ', 'A €', 'A € 3\nB', 'A € 3\nB\n']
+    for (const text of expected.slice(1)) {
+      adapter.step()
+      expect(adapter.state.stdout).toBe(text)
+    }
+    for (let i = expected.length - 2; i >= 0; i--) {
+      await adapter.history!.seek(i)
+      expect(adapter.state.stdout).toBe(expected[i])
+    }
+    for (const text of expected.slice(1)) {
+      adapter.step()
+      expect(adapter.state.stdout).toBe(text)
+    }
+    expect(execute).toHaveBeenCalledTimes(4)
+    const printed = adapter.recentEvents.value.filter(event => event.kind === 'stdout')
+    expect(printed.map(event => event.text).join('')).toBe(expected.at(-1))
   })
 
   it('restores register, output, memory, breakpoint and halt states without repeating syscalls', async ({ onTestFinished }) => {
