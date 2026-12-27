@@ -118,6 +118,7 @@ export interface InterpreterContext {
   /** The full MemoryManager — call .findAllocation(), .readScalar(), .space.version etc. */
   memory: MemoryManager
   stdout: string
+  stdoutDecoder?: TextDecoder
   /** Static storage for string literals, keyed by source offset within this run. */
   stringLiterals: Map<number, number>
   currentNode?: SyntaxNode
