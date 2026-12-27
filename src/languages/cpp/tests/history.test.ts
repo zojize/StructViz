@@ -51,6 +51,53 @@ function program(code: string) {
 }
 
 describe('c++ execution history', () => {
+  it('replays a pending UTF-8 character without duplicating its output event', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      const char *word = "café";
+      int bytes = printf("caf%c", word[3]);
+      bytes += printf("%c", word[4]);
+      cout << " " << bytes << endl;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const prefix = p.inspect()
+    expect(prefix.state.stdout).toBe('caf')
+    adapter.step()
+    adapter.step()
+    const complete = p.inspect()
+    expect(complete.state.stdout).toBe('café 5\n')
+    expect(complete.events.filter(e => e.kind === 'stdout').map(e => e.text))
+      .toEqual(['caf', 'é', ' 5\n'])
+    await history.seek(2)
+    expect(p.inspect()).toEqual(prefix)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(complete)
+  })
+
+  it('flushes an incomplete byte sequence before reporting a runtime error', async ({ onTestFinished }) => {
+    const p = program(String.raw`int main() {
+      int *ptr = nullptr;
+      cout << "ok\xf0\x9f";
+      cout << *ptr;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    expect(adapter.state.stdout).toBe('ok')
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.stdout).toBe('ok\uFFFD')
+    const failed = p.inspect()
+    expect(failed.events.slice(-2)).toMatchObject([{ kind: 'stdout', text: '\uFFFD' }, { kind: 'error' }])
+    await history.seek(2)
+    expect(adapter.state.stdout).toBe('ok')
+    adapter.step()
+    expect(p.inspect()).toEqual(failed)
+  })
+
   it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
     const p = program(String.raw`int main() {
       const char *label = "value";

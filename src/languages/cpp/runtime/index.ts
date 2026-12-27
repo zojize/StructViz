@@ -120,6 +120,12 @@ function createCppRun() {
     get isActive() { return gen !== undefined },
   }
 
+  function finish() {
+    gen = undefined
+    if (context.stdoutDecoder)
+      context.stdout += context.stdoutDecoder.decode()
+  }
+
   function init({ rootNode }: Tree) {
     try {
       checkSyntax(rootNode)
@@ -127,6 +133,7 @@ function createCppRun() {
       asserts('main' in context.functions, 'Expected a main() function')
     }
     catch (e) {
+      finish()
       context.currentNode = e instanceof InterpreterError ? e.node : undefined
       throw e
     }
@@ -251,13 +258,13 @@ function createCppRun() {
       const bp = !!context.hitBreakpoint
       context.hitBreakpoint = false
       if (done)
-        gen = undefined
+        finish()
       return { done, breakpoint: bp }
     }
     catch (e) {
       if (e instanceof InterpreterError && e.node)
         context.currentNode = e.node
-      gen = undefined
+      finish()
       throw e
     }
   }

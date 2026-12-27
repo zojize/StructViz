@@ -43,14 +43,23 @@ function formatPointer(value: Argument): string {
   return `0x${(addressOf(value) >>> 0).toString(16)}`
 }
 
-const decoder = new TextDecoder()
+// Format one code unit per byte. A UTF-8 character can span several
+// insertions, printf calls and even execution steps in the same run.
+export function writeStdout(context: InterpreterContext, bytes: string): number {
+  context.stdoutDecoder ??= new TextDecoder('utf-8', { ignoreBOM: true })
+  const data = new Uint8Array(bytes.length)
+  for (let i = 0; i < bytes.length; i++)
+    data[i] = bytes.charCodeAt(i)
+  context.stdout += context.stdoutDecoder.decode(data, { stream: true })
+  return data.length
+}
 
 function isCharBuffer(value: Extract<CppValue, object>) {
   return (value.type === 'pointer' && value.pointee === 'char')
     || (value.type === 'array' && value.elementType === 'char')
 }
 
-function readString(value: Argument, mem: MemoryManager): string {
+function readByteString(value: Argument, mem: MemoryManager): string {
   const start = addressOf(value)
   if (start === NULL_ADDRESS)
     throw new NullPointerError()
@@ -64,7 +73,7 @@ function readString(value: Argument, mem: MemoryManager): string {
   const bytes = mem.space.buffer.subarray(start, end)
   const nul = bytes.indexOf(0)
   asserts(nul !== -1, 'Unterminated C string')
-  return decoder.decode(bytes.subarray(0, nul))
+  return String.fromCharCode(...bytes.subarray(0, nul))
 }
 
 function formatFloat(value: number): string {
@@ -93,13 +102,13 @@ export function formatCout(value: Argument, type: CppType | undefined, mem: Memo
     return String(value)
   }
   if (value && isCharBuffer(value))
-    return readString(value, mem)
+    return readByteString(value, mem)
   return formatPointer(value)
 }
 
 export function formatPrintf(args: Argument[], mem: MemoryManager): string {
   asserts(args.length, 'printf requires a format string')
-  const format = readString(args[0], mem)
+  const format = readByteString(args[0], mem)
   let index = 1
   return format.replace(/%(?:\.(\d+))?(.|$)/g, (spec, precision: string | undefined, kind: string) => {
     if (spec === '%%')
@@ -109,7 +118,7 @@ export function formatPrintf(args: Argument[], mem: MemoryManager): string {
     asserts(index < args.length, `Missing printf argument for ${spec}`)
     const value = args[index++]
     if (kind === 's')
-      return readString(value, mem)
+      return readByteString(value, mem)
     if (kind === 'p')
       return formatPointer(value)
     asserts(typeof value === 'number' || typeof value === 'boolean', `Expected a number for ${spec}`)

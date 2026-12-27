@@ -231,6 +231,29 @@ describe('c++ output', () => {
     `)).toBe('café1 6 2')
   })
 
+  it('joins UTF-8 across printf and cout and counts bytes per printf call', () => {
+    expect(run(String.raw`
+      int main() {
+        const char *word = "café";
+        int bytes = 0;
+        for (int i = 0; i < 5; ++i)
+          bytes += printf("%c", word[i]);
+        cout << ' ' << bytes << ' ' << '\xe2';
+        int tail = printf("%s%c", "\x82", 0xac);
+        cout << ' ' << tail;
+      }
+    `)).toBe('café 5 € 2')
+  })
+
+  it('counts malformed UTF-8 bytes and flushes incomplete sequences on newline and exit', () => {
+    expect(run(String.raw`
+      int main() {
+        int n = printf("%s%c", "\x80", 0xe2);
+        cout << endl << n << "\xf0\x9f";
+      }
+    `)).toBe('\uFFFD\uFFFD\n2\uFFFD')
+  })
+
   it('keeps one read-only allocation per literal across loop iterations', () => {
     expect(run(`
       int main() {
