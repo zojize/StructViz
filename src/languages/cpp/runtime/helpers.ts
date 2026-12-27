@@ -57,28 +57,32 @@ export function decayArray(value: CppValue | null): CppValue | null {
   return value
 }
 
-export function castIfNull(type: CppType, value: CppValue | null): CppValue {
-  if (typeof type === 'object' && type.type === 'pointer')
-    value = decayArray(value)
-  if (value != null)
-    return value
-
+export function convertValue(type: CppType, value: CppValue | null): CppValue {
+  if (type === 'bool')
+    return isTruthy(value)
+  if (typeof type === 'object' && type.type === 'pointer') {
+    if (value === null || value === 0)
+      return { type: 'pointer', address: NULL_ADDRESS, pointee: type.to }
+    return decayArray(value)!
+  }
+  // Function results can go straight into another expression without a
+  // memory write. Apply the same widths as the scalar memory layout here.
   switch (type) {
     case 'int':
+      return Number(value) | 0
     case 'float':
+      return Math.fround(Number(value))
     case 'double':
+      return Number(value)
     case 'char':
-      return 0
-    case 'bool':
-      return false
+      return Number(value) << 24 >> 24
     case 'void':
-      throw new Error('Cannot assign null to void type')
+      if (value === null)
+        throw new Error('Cannot assign null to void type')
+      return value
     default:
-      switch (type.type) {
-        case 'pointer':
-          return { type: 'pointer', address: NULL_ADDRESS }
-        default:
-          throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
-      }
+      if (value === null)
+        throw new Error(`Cannot assign null to type: ${JSON.stringify(type)}`)
+      return value
   }
 }

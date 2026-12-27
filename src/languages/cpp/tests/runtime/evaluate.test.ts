@@ -472,12 +472,12 @@ describe('binary operators', () => {
     expect(readGlobal(context, mem, 'y')).toBe(0) // RHS not evaluated
   })
 
-  it('|| evaluates RHS when LHS is falsy', () => {
+  it('|| converts a nonzero RHS to true when LHS is falsy', () => {
     const { context, mem } = safeRunProgram(`
       int r = 0;
       void main() { r = (0 || 42); }
     `)
-    expect(readGlobal(context, mem, 'r')).toBe(42)
+    expect(readGlobal(context, mem, 'r')).toBe(1)
   })
 })
 
@@ -994,9 +994,9 @@ describe('isTruthy with pointer/struct/array', () => {
   })
 })
 
-// ── castIfNull edge cases ─────────────────────────────────────────
+// ── convertValue edge cases ─────────────────────────────────────────
 
-describe('castIfNull', () => {
+describe('convertValue', () => {
   it('null pointer is cast to typed null pointer', () => {
     const { context, mem } = safeRunProgram(`
       struct Node { int data; };
@@ -1036,10 +1036,10 @@ describe('isTruthy struct and array', () => {
   })
 })
 
-// ── helpers.ts coverage: castIfNull edge cases ────────────────────
+// ── helpers.ts coverage: convertValue edge cases ────────────────────
 
-describe('castIfNull edge cases', () => {
-  it('null bool defaults to false', () => {
+describe('convertValue edge cases', () => {
+  it('stores a null pointer as false in a bool', () => {
     const { context, mem } = safeRunProgram(`
       bool r = true;
       void main() {
@@ -1047,11 +1047,7 @@ describe('castIfNull edge cases', () => {
         r = p;
       }
     `)
-    // In the byte model, assigning a pointer object to a bool writes it as truthy (1).
-    // The value is defined by JS coercion of the pointer object; exact value is not
-    // semantically meaningful — just verify it doesn't throw.
-    const val = readGlobal(context, mem, 'r')
-    expect(val === true || val === false || typeof val === 'object').toBe(true)
+    expect(readGlobal(context, mem, 'r')).toBe(false)
   })
 })
 
@@ -1133,7 +1129,7 @@ describe('do-while edge cases', () => {
   })
 })
 
-// ── castIfNull: float, double, char null defaults ─────────────────
+// ── convertValue: float, double, char null defaults ─────────────────
 
 // ── isTruthy(null) path ───────────────────────────────────────────
 
@@ -1149,9 +1145,9 @@ describe('isTruthy null value', () => {
   })
 })
 
-// ── castIfNull numeric types ──────────────────────────────────────
+// ── convertValue numeric types ──────────────────────────────────────
 
-describe('castIfNull numeric types', () => {
+describe('convertValue numeric types', () => {
   it('float assignment from pointer does not throw', () => {
     // In the byte model assigning a pointer object to a float is JS-coerced (yields NaN).
     // Verify the program runs without throwing.
