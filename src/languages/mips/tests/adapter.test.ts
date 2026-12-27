@@ -237,6 +237,35 @@ describe('mips adapter lifecycle and effects', () => {
 })
 
 describe('instruction history', () => {
+  it('keeps expanded instructions on their source line without crossing address gaps', async ({ onTestFinished }) => {
+    const { adapter, machine, source, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    code.value = 'li $t0, 123456\nnop'
+    await nextTick()
+    machine.getUserText = () => [
+      '[0x00400000] 0x3c010001 lui $1, 1 ; 1: li $t0, 123456',
+      '[0x00400004] 0x3428e240 ori $8, $1, -7616',
+      '[0x00400008] 0x00000000 nop ; 2: nop',
+      '[0x00400010] 0x00000000 nop',
+    ].join('\n')
+    const pc = machine.getSpecialRegVals()
+    machine.step = () => {
+      pc[0] += pc[0] === 0x400008 ? 8 : 4
+      return 1
+    }
+    adapter.init()
+    adapter.step()
+    expect(source.current()).toMatchObject({ availability: 'user', range: { startLine: 1 } })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toBeNull()
+    await adapter.history!.seek(1)
+    expect(adapter.state.currentLocation).toEqual({ line: 1 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+  })
+
   it('restores register, output, memory, breakpoint and halt states without repeating syscalls', async ({ onTestFinished }) => {
     const { adapter, machine, load, output, source } = await harness()
     onTestFinished(adapter.dispose)
