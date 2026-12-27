@@ -237,6 +237,32 @@ describe('mips adapter lifecycle and effects', () => {
 })
 
 describe('instruction history', () => {
+  it('distinguishes startup annotations from code placed within the startup segment', async ({ onTestFinished }) => {
+    const { adapter, machine, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    code.value = `.text 0x00400004\nentry: li $t0, 123456\n${'# source comment\n'.repeat(200)}`
+    await nextTick()
+    machine.getUserText = () => [
+      '[0x00400000] 0x8fa40000 lw $4, 0($29) ; 183: lw $a0 0($sp) # argc',
+      '[0x00400004] 0x3c010001 lui $1, 1 ; 2: li $t0, 123456',
+      '[0x00400008] 0x3428e240 ori $8, $1, -7616',
+      '[0x0040000c] 0x00041080 sll $2, $4, 2 ; 186: sll $v0 $a0 2',
+    ].join('\n')
+    const pc = machine.getSpecialRegVals()
+    machine.step = () => {
+      pc[0] += 4
+      return 1
+    }
+    adapter.init()
+    expect(adapter.state.currentLocation).toBeNull()
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toBeNull()
+  })
+
   it('keeps expanded instructions on their source line without crossing address gaps', async ({ onTestFinished }) => {
     const { adapter, machine, source, code } = await preparedHarness()
     onTestFinished(adapter.dispose)
