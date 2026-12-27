@@ -78,6 +78,17 @@ describe('execution history', () => {
 
   it.for([
     {
+      name: 'a computed array length store that returns negative zero',
+      code: `
+        const values = [3, 7];
+        const field = [0];
+        function clear() { field[0] = "length"; return -0; }
+        const result = values[field] = clear();
+        console.log(1 / result, 1 / values.length, values[0]);
+      `,
+      stdout: '-Infinity Infinity undefined\n',
+    },
+    {
       name: 'array updates and a right operand that changes the left operand',
       code: `
         const digits = [2];
