@@ -422,6 +422,22 @@ describe('c++ output', () => {
       .toThrow(/use after free/i)
   })
 
+  it('calls a user-defined scanf and evaluates its address argument once, ignoring comments', () => {
+    expect(run(`
+      int scanf(/* destination */ int *ptr) { return ++*ptr; }
+      int main() {
+        int a[1];
+        a[0] = 3;
+        int i = 0;
+        cout << scanf(/* first slot */ &a[i++]) << ' ' << i << ' ' << a[0];
+      }
+    `)).toBe('4 1 4')
+  })
+
+  it('names an unsupported qualified operand', () => {
+    expect(() => run('int main() { int n = 0; std::cin >> n; }')).toThrow('Unsupported: std::cin')
+  })
+
   it('reports missing printf arguments and unsupported conversions', () => {
     expect(() => run('int main() { printf("%d"); }')).toThrow(/missing.*%d/i)
     expect(() => run('int main() { printf("%q", 2); }')).toThrow(/unsupported.*%q/i)
