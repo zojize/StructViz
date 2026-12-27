@@ -63,6 +63,16 @@ const isGrid = computed(() => isArray.value && props.node.layout?.kind === 'grid
  *  nested-row mode (each element is a row). */
 const gridCols = computed(() => props.node.layout?.cols)
 
+// A JavaScript array only exposes stored slots. CSS auto-placement would
+// slide every later cell into a hole and move it again when the gap fills.
+function gridPosition(cell: ValueNode) {
+  const cols = gridCols.value
+  const index = cell.path[0]
+  if (!cols || props.node.loc.address !== null || typeof index !== 'number')
+    return
+  return { gridColumnStart: index % cols + 1, gridRowStart: Math.floor(index / cols) + 1 }
+}
+
 interface GridRow {
   key: string
   /** Cells of a real (griddable) row; empty when this is a fallback row. */
@@ -136,11 +146,12 @@ function isRhs(n: ValueNode): boolean {
        its target root inline (grids-of-structs work via DSValue recursion). -->
   <div
     v-else-if="isGrid && gridCols != null"
-    :style="{ display: 'grid', gridTemplateColumns: `repeat(${gridCols}, minmax(2.5rem, auto))`, gap: '2px' }"
+    :style="{ display: 'grid', gridTemplateColumns: `repeat(${gridCols}, minmax(2.5rem, auto))`, gridAutoRows: 'minmax(1.375rem, auto)', gap: '2px' }"
   >
     <div
       v-for="cell in arrayElements"
       :key="cell.loc.key"
+      :style="gridPosition(cell)"
       class="flex items-baseline justify-center border border-gray-300/60 rounded-sm px-1 py-0.5 dark:border-gray-600/60"
       :class="[
         isHighlighted(cell) ? 'bg-blue-500/15' : '',

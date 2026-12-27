@@ -4,6 +4,23 @@ import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValueS
 import { arrayIndex, arrayIndices, arrayLength, getProp } from './runtime/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
 
+// A flat grid can only place indexed slots. Fall back to the labelled list
+// for named properties and sparse spans that would create a huge CSS grid.
+function arrayLayout(obj: JsHeapObject) {
+  const { layout } = obj
+  if (layout?.cols) {
+    const maxRows = Math.max(200, obj.props.size - 1)
+    for (const key of obj.props.keys()) {
+      if (key === 'length')
+        continue
+      const index = arrayIndex(key)
+      if (index === null || index >= maxRows * layout.cols)
+        return undefined
+    }
+  }
+  return layout
+}
+
 /**
  * jsValuesLens — the JavaScript translator for the values lens (design §3, §3.1).
  *
@@ -246,6 +263,7 @@ export function jsValuesLens(context: () => JsContext, version: Ref<number>): Va
 
     const isArray = obj.kind === 'array'
     const count = isArray ? arrayLength(obj) : obj.props.size
+    const layout = isArray && arrayLayout(obj)
     let cachedChildren: readonly ValueNode[] | undefined
 
     const node: ValueNode = {
@@ -260,7 +278,7 @@ export function jsValuesLens(context: () => JsContext, version: Ref<number>): Va
       live: true,
       // Grid layout hint rides only on array roots (stamped at declaration onto
       // the heap object; see evaluate.ts's lexical_declaration case).
-      ...(isArray && obj.layout ? { layout: obj.layout } : {}),
+      ...(layout ? { layout } : {}),
       display: '', // aggregates have no scalar text
       path: [],
       get root() { return node },
