@@ -137,6 +137,26 @@ describe('c++ output', () => {
     `)).toBe('a"b\\\n\t\rc\0\'\\ hello world!')
   })
 
+  it('reads octal integers without changing decimal fractions or exponents', () => {
+    expect(run(`
+      int main() {
+        printf("%d %i %c %x %u", 010, -010, 0101, 0101u, 0777U);
+        cout << ' ' << 010.5 << ' ' << 010e1 << ' ' << 0x1E;
+      }
+    `)).toBe('8 -8 A 41 511 10.5 100 30')
+  })
+
+  it('drops the sign of integer zero before conversion and keeps floating negative zero', () => {
+    expect(run(`
+      int main() {
+        int z = 0;
+        double a = -0, b = -z, c = z * -2;
+        printf("%.1f %.1f %.1f %.1f %.1f", a, b, c, z * -2.0, -0.0);
+        cout << ' ' << (-z * -2.0f) << ' ' << -0.f;
+      }
+    `)).toBe('0.0 0.0 0.0 -0.0 -0.0 -0 -0')
+  })
+
   it('distinguishes integer and floating-point precision for large and small numbers', () => {
     expect(run(`
       int main() {
