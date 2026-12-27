@@ -25,6 +25,7 @@ function program(code: string) {
   adapter.init()
   return {
     adapter,
+    source,
     memory,
     history: adapter.history!,
     retain,
@@ -222,6 +223,72 @@ int main() {
     adapter.reset()
     expect(p.release).toHaveBeenCalledOnce()
     expect(history.lastStep).toBe(0)
+  })
+
+  it('replays calls with empty void parameter lists and comments in printf', async ({ onTestFinished }) => {
+    const p = program(`int answer(/* none */ void) { return 7; }
+int main(void) { printf(/* format */ "%d", /* value */ answer()); }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const initial = p.inspect()
+    while (!adapter.state.halted && history.position < 10)
+      adapter.step()
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('7')
+    const done = p.inspect()
+    await history.seek(0)
+    expect(p.inspect()).toEqual(initial)
+    await history.seek(history.lastStep)
+    expect(p.inspect()).toEqual(done)
+  })
+
+  it.for([
+    { parameter: 'int', argument: '8' },
+    { parameter: 'int *', argument: 'nullptr' },
+  ])('locates an unsupported unnamed $parameter at setup', ({ parameter, argument }, { onTestFinished }) => {
+    const prefix = 'int first(int x, /* ignored */ '
+    const p = program(`${prefix}${parameter} /* unused */) { return x; }
+int main() { cout << first(7, ${argument}); }`)
+    onTestFinished(p.dispose)
+    const column = prefix.length + 1
+    const at = { line: 1, column, length: parameter.length }
+    expect(p.adapter.state.error).toMatchObject({ message: 'Unsupported: unnamed parameter', at })
+    expect(p.source.errorRange(at)).toEqual({ startLine: 1, startColumn: column, endLine: 1, endColumn: column + parameter.length })
+    expect(p.adapter.step().done).toBe(true)
+    expect(p.history.position).toBe(0)
+  })
+
+  it.for([
+    { call: 'scanf("%d", &a[i++])', target: 'scanf', message: 'Function scanf not found' },
+    { call: 'std::scanf("%d", &a[i++])', target: 'std::scanf', message: 'Unsupported: call to std::scanf' },
+    { call: 'take(misspelled(i++))', target: 'misspelled', message: 'Function misspelled not found' },
+    { call: 'take(i++, 1)', target: '(i++, 1)', message: 'take expects 1 argument, got 2' },
+    { call: 'take(*&missing)', target: 'missing', message: 'Variable missing not found' },
+  ])('replays the error at $target without executing a failed call', async ({ call, target, message }, { onTestFinished }) => {
+    const line = `  cout << i << ${call};`
+    const p = program(`int take(int n) { return n; }
+int main() {
+  int a[1];
+  int i = 0;
+${line}
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const before = p.inspect()
+    const column = line.indexOf(target) + 1
+    const at = { line: 5, column, length: target.length }
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.error).toMatchObject({ message, at })
+    expect(adapter.state.stdout).toBe('0')
+    expect(adapter.lastStep.value.writes).toEqual([])
+    expect(p.source.errorRange(at)).toEqual({ startLine: 5, startColumn: column, endLine: 5, endColumn: column + target.length })
+    const failed = p.inspect()
+    await history.seek(2)
+    expect(p.inspect()).toEqual(before)
+    adapter.step()
+    expect(p.inspect()).toEqual(failed)
   })
 
   it('rewinds a null dereference, restores symbols and can repeat the failure', async ({ onTestFinished }) => {

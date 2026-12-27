@@ -683,6 +683,8 @@ export function* evaluate(
       setCurrentNode(node)
       return yield
     }
+    case 'qualified_identifier':
+      throw new UnsupportedError(node.text, node)
     case 'call_expression': {
       if (context.callStack.length >= MAX_CALL_DEPTH)
         throw new StackOverflowError(`Stack overflow: call depth exceeded ${MAX_CALL_DEPTH}`, node)
@@ -696,7 +698,8 @@ export function* evaluate(
         setCurrentNode(node)
         return writeStdout(context, formatPrintf(args, context))
       }
-      asserts(func.type === 'identifier')
+      if (func.type !== 'identifier')
+        throw new UnsupportedError(`call to ${func.text}`, func)
 
       // Built-in: breakpoint() pauses execution and stops play mode
       if (func.text === 'breakpoint') {
@@ -706,11 +709,14 @@ export function* evaluate(
         return null
       }
 
-      asserts(func.text in context.functions)
+      if (!Object.hasOwn(context.functions, func.text))
+        throw new InterpreterError(`Function ${func.text} not found`, func)
       const { params, body, returnType } = context.functions[func.text]
       reportType?.(returnType)
-      const argumentsNode = node.childForFieldName('arguments')!.namedChildren
-      asserts(argumentsNode.length === params.length)
+      const list = node.childForFieldName('arguments')!
+      const argumentsNode = list.namedChildren.filter(arg => arg.type !== 'comment')
+      if (argumentsNode.length !== params.length)
+        throw new InterpreterError(`${func.text} expects ${params.length} argument${params.length === 1 ? '' : 's'}, got ${argumentsNode.length}`, list)
       const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {
