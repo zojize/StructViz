@@ -765,8 +765,10 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
 
   const paramScope: JsScope = new Map()
   paramScope.source = fn.body.parent ?? undefined
-  // A nested declaration may recurse without escaping into the module.
-  paramScope.functions = new Map([[name, fn]])
+  // Only nested functions need a local name for recursion. Rebinding a
+  // global here would make calls from its helpers look like captures.
+  if (context.globals.functions?.get(name) !== fn)
+    paramScope.functions = new Map([[name, fn]])
   fn.params.forEach((param, i) => {
     paramScope.set(param.text, { kind: 'let', value: i < argVals.length ? argVals[i] : UNDEFINED, initialized: true, loc: bindingLoc(context.nextFrameId, param.text), declaration: param })
   })
