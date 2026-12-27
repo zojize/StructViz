@@ -493,36 +493,31 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     return line && line <= sourceLineCount ? line : fallback
   }
 
-  /**
-   * Parse a single SPIM disassembly line. Format observed:
-   *    `[0x00400020] 0x24080001  addiu $8, $0, 1  ; 5: li $t0, 1`
-   *  The `; N:` annotation is the source line in input.s. Returns null if
-   *  the line doesn't match (e.g. blank, or trap handler line missing
-   *  source mapping).
-   */
-  function parseDisasmLine(text: string): { pc: number, line: number } | null {
-    const m = text.match(/^\[0x([0-9a-f]+)\][^;]*;\s*(\d+):/i)
-    if (!m)
-      return null
-    return { pc: Number.parseInt(m[1], 16) >>> 0, line: Number.parseInt(m[2], 10) }
-  }
-
-  function buildPcToLine(m: JsSpimModule): Map<number, number> {
+  function buildPcToLine(text: string, input: string[]): Map<number, number> {
     const map = new Map<number, number>()
-    const text = m.getUserText()
     for (const ln of text.split('\n')) {
-      const parsed = parseDisasmLine(ln)
-      if (parsed)
-        map.set(parsed.pc, parsed.line)
+      const pc = parseDisasmAddress(ln)
+      if (pc === null)
+        continue
+      // SPIM annotates only the first instruction emitted for each source
+      // line. Continue that mapping within an expansion, never across a gap.
+      const annotation = ln.match(/^[^;]*;\s*(\d+):\s*(.*)/)
+      const line = annotation ? Number(annotation[1]) : map.get(pc - 4)
+      if (line === undefined)
+        continue
+      // The bundled exceptions.s shares the user segment up to __eoth.
+      // An explicit .text address can replace part of that stub. SPIM's
+      // source annotation starts at the opcode, omitting leading labels.
+      if (pc < 0x00400024 && annotation) {
+        const opcode = input[line - 1]?.trim().replace(/^(?:[\w.$]+:\s*)+/, '')
+        if (opcode !== annotation[2].trimEnd())
+          continue
+      }
+      map.set(pc, line)
     }
     return map
   }
 
-  /**
-   * Pull a `[0xADDR]` prefix out of any disassembly line — kernel lines
-   *  don't always have a `; LINE:` annotation, so we use a looser regex
-   *  than parseDisasmLine. Returns the address as a uint32.
-   */
   function parseDisasmAddress(text: string): number | null {
     const m = text.match(/^\[0x([0-9a-f]+)\]/i)
     if (!m)
@@ -530,13 +525,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     return Number.parseInt(m[1], 16) >>> 0
   }
 
-  function buildDisasmIndex(m: JsSpimModule): {
+  function buildDisasmIndex(userText: string, kernelText: string): {
     map: Map<number, string>
     list: Array<{ pc: number, text: string }>
   } {
     const map = new Map<number, string>()
     const list: Array<{ pc: number, text: string }> = []
-    for (const source of [m.getUserText(), m.getKernelText()]) {
+    for (const source of [userText, kernelText]) {
       for (const ln of source.split('\n')) {
         const trimmed = ln.replace(/\s+$/, '')
         if (!trimmed)
@@ -566,7 +561,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     pcToDisasm.clear()
     pcToLine.clear()
     disasmList = []
-    sourceLineCount = source.value.split('\n').length
+    sourceLineCount = 0
   }
 
   function report({ kind, message, at }: AdapterError) {
@@ -604,8 +599,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         failToStart(diagnostic)
         return
       }
-      pcToLine = buildPcToLine(m)
-      const idx = buildDisasmIndex(m)
+      const input = source.value.split('\n')
+      sourceLineCount = input.length
+      const userText = m.getUserText()
+      pcToLine = buildPcToLine(userText, input)
+      const idx = buildDisasmIndex(userText, m.getKernelText())
       pcToDisasm = idx.map
       disasmList = idx.list
       const registers = m.getGeneralRegVals().slice()

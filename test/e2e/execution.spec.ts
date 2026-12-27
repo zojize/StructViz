@@ -253,6 +253,60 @@ int main() {
   await expect(graph).toHaveCount(2)
 })
 
+test('MIPS treats startup and return as foreign code even in a long source file', async ({ page }) => {
+  const code = [
+    '.text',
+    '.globl main',
+    'helper: nop',
+    'main: li $t0, 123456',
+    'jr $ra',
+    'nop',
+    ...Array.from({ length: 200 }).fill('# a comment'),
+  ].join('\n')
+  const step = await openProgram(page, 'mips', code)
+  const handler = page.locator('.foreign-code-zone-header')
+  const current = page.getByTestId('disassembly-view').locator('[data-current="true"]')
+  await step.click()
+  await expect(handler).toContainText('startup trap handler')
+  for (let i = 0; i < 5; i++) await step.click()
+  await expect(current).toContainText('li $t0, 123456')
+  await expect(handler).toHaveCount(0)
+  await expect(page.getByText(/^PC=0x[0-9a-f]+ · L4$/)).toBeVisible()
+  for (let i = 0; i < 3; i++) await step.click()
+  await expect(handler).toContainText('startup trap handler')
+  await page.getByTestId('btn-step-back').click()
+  await expect(current).toContainText('jr $ra')
+  await expect(handler).toHaveCount(0)
+})
+
+test('MIPS Step Back keeps expanded instructions in the editor', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
+  const step = await openProgram(page, 'mips', `.text
+.globl main
+main:
+  li $t0, 123456
+  li $v0, 10
+  syscall`)
+  const current = page.getByTestId('disassembly-view').locator('[data-current="true"]')
+  const back = page.getByTestId('btn-step-back')
+  const handler = page.locator('.foreign-code-zone-header')
+  const run = page.getByTestId('btn-run')
+  await run.click()
+  await expect(run).toBeVisible()
+  for (let i = 0; i < 3; i++) await back.click()
+  await expect(current).toContainText('ori $8, $1')
+  await expect(handler).toHaveCount(0)
+  await expect(page.getByText(/^PC=0x[0-9a-f]+ · L4$/)).toBeVisible()
+  await back.click()
+  await expect(current).toContainText('li $t0, 123456')
+  await step.click()
+  await expect(current).toContainText('ori $8, $1')
+  await expect(handler).toHaveCount(0)
+  await expect(page.getByText(/^PC=0x[0-9a-f]+ · L4$/)).toBeVisible()
+  await step.click()
+  await expect(page.getByTestId('register-row-$t0')).toContainText('123456')
+})
+
 test('MIPS Step Back restores memory, registers, disassembly, stack visibility and output through exit', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
   const step = await openProgram(page, 'mips', `.data
