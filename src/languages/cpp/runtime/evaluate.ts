@@ -320,6 +320,8 @@ function* lvalue(
   mem: MemoryManager,
 ): Generator<void, [type: CppType, address: number, readOnly?: boolean]> {
   switch (node.type) {
+    case 'parenthesized_expression':
+      return yield* lvalue(node.namedChildren.find(child => child.type !== 'comment')!, context, mem)
     case 'string_literal':
     case 'concatenated_string': {
       const base = stringLiteralAddress(node, context)
@@ -625,7 +627,7 @@ export function* evaluate(
         recordAccess(context, 'write', operand, addr, type)
         return isPostfix ? old : newVal
       }
-      const newVal = binaryOps[op[0]](old, 1)
+      const newVal = convertValue(type, binaryOps[op[0]](old, 1))
       writeValue(mem, addr, type, newVal)
       recordAccess(context, 'write', operand, addr, type)
       return isPostfix ? old : newVal

@@ -377,6 +377,23 @@ describe('c++ output', () => {
     `)).toBe('0 1')
   })
 
+  it('returns the stored value of a prefix update and the old value of a postfix update', () => {
+    expect(run(`
+      int main() {
+        char c = 127;
+        int low = ++c;
+        int high = --c;
+        cout << low << ' ' << high << ' ' << (c++ + 0) << ' ' << (c + 0) << endl;
+        float f = 16777216.0f;
+        double n = ++f;
+        cout << (n - f) << ' ';
+        float g = -0.3f;
+        double m = --g;
+        cout << (m - g);
+      }
+    `)).toBe('-128 127 127 -128\n0 0')
+  })
+
   it('uses single precision for float operands and promotes to double when required', () => {
     expect(run(String.raw`
       int main() {
