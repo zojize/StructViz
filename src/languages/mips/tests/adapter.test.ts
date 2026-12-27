@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef, watch } from 'vue'
 
+// Match JsSpim's binding, which exposes a word per byte of real data.
+function userDataView(words: Int32Array) {
+  const data = new Uint32Array(words.byteLength)
+  data.set(words)
+  return data
+}
+
 function simulator(throwOnStep = false) {
   const registers = new Int32Array(32)
   const specials = new Int32Array([0x400000])
-  const data = new Int32Array(2)
+  const data = userDataView(new Int32Array(2))
   return {
     init: vi.fn(),
     step: (): -1 | 0 | 1 => {
@@ -212,6 +219,35 @@ describe('unsigned MIPS addresses', () => {
 })
 
 describe('mips adapter lifecycle and effects', () => {
+  it('does not mirror a stack store in the oversized JsSpim data view', async ({ onTestFinished }) => {
+    const { adapter, machine } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    // JsSpim reports a byte count as the number of words in this view.
+    const data = new Uint32Array(new ArrayBuffer(36), 4, 8)
+    const stack = new Int32Array(data.buffer, data.byteOffset + 8, 1)
+    data[1] = 0xFF000000
+    machine.getUserData = () => data
+    machine.getStack = () => stack
+    machine.step = () => {
+      stack[0] = 42
+      return 1
+    }
+    adapter.init()
+    const memory = adapter.memory!
+    expect(memory.readByte(0x10000007)).toBe(0xFF)
+    expect(memory.readByte(0x10000008)).toBeNull()
+    const checkStore = () => {
+      adapter.step()
+      expect(memory.readByte(0x7FFFFFFC)).toBe(42)
+      expect(memory.isByteWritten(0x10000008)).toBe(false)
+      expect(adapter.lastStep.value.changes).toEqual([{ kind: 'byte', address: 0x7FFFFFFC, length: 1 }])
+    }
+    checkStore()
+    await adapter.history!.seek(0)
+    expect(memory.readByte(0x7FFFFFFC)).toBe(0)
+    checkStore()
+  })
+
   it('preserves partial register and memory differences on failure', async () => {
     const { adapter, load } = await harness(true)
     const ready = adapter.prepare()
@@ -306,7 +342,7 @@ describe('instruction history', () => {
     let words = new Int32Array([0xDE00, 0, 0, 0])
     registers[29] = top - 4
     machine.getStack = () => stack
-    machine.getUserData = () => words
+    machine.getUserData = () => userDataView(words)
     machine.getUserText = () => [
       '[0x00400000] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
       '[0x00400004] 0xafa80000 sw $8, 0($29) ; 2: sw $t0, 0($sp)',
@@ -362,6 +398,7 @@ describe('instruction history', () => {
     expect(second.hitBreakpoint).toBe(true)
     expect(afterStore.bytes[0]).toEqual([0, true])
     expect(afterStore.bytes[4]).toEqual([42, true])
+    expect(afterStore.regions.find(region => region.auto)).toMatchObject({ base: data, size: 20 })
     expect(afterStore.state.stdout).toBe('once\n')
     const updates = vi.fn()
     onTestFinished(watch(adapter.version, () => updates(history!.position), { flush: 'sync' }))

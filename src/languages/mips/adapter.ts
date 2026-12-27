@@ -30,7 +30,7 @@ interface JsSpimModule {
   getGeneralRegVals: () => Int32Array
   getFloatRegVals: () => Float32Array
   getDoubleRegVals: () => Float64Array
-  getUserData: () => Int32Array
+  getUserData: () => Uint32Array
   getKernelData: () => Int32Array
   getStack: () => Int32Array
   getUserText: () => string
@@ -38,6 +38,13 @@ interface JsSpimModule {
   // JsSpim's wasm.js exposes FS globally (not on Module). The demo's
   // index.js writes the source like:
   //   const stream = FS.open('input.s', 'w+'); FS.write(...); FS.close(...);
+}
+
+// JsSpim's spim.cpp passes the segment's byte count as the element count
+// of a 32-bit view. Only that many bytes belong to the simulated data segment.
+function userDataWords(module: JsSpimModule): Int32Array {
+  const data = module.getUserData()
+  return new Int32Array(data.buffer, data.byteOffset, data.length / Int32Array.BYTES_PER_ELEMENT)
 }
 
 interface EmscriptenFS {
@@ -88,11 +95,7 @@ const CHUNK_SIZE = 16
 const AUTO_PAD_BEFORE = 1024
 /**
  * Two non-empty stretches separated by less than this many empty bytes
- *  collapse into a single region; bigger gaps split. Keeps argv strings
- *  + adjacent env in one region rather than fragmenting. Tuned generous
- *  so SPIM startup scatter (which spans a few KB of mostly-zero between
- *  related allocations) collapses to a small handful of regions, not
- *  dozens.
+ *  collapse into a single region; bigger gaps split.
  */
 const AUTO_GAP_MERGE = 8192
 
@@ -385,8 +388,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
 
     // Pre-declared .data column anchored at SPIM's user-data start
     // (0x10010000). User-declared `.data` lands here; bytes below this
-    // (the static-data extension) and far above (argv strings, env,
-    // etc.) are auto-detected separately.
+    // (the static-data extension) and above this window are detected separately.
     const preDeclStart = USER_DATA_START - DATA_SEG_START
     const preDeclEnd = preDeclStart + PRE_DECLARED_DATA_SIZE
     regions.push({
@@ -425,7 +427,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       })
       runFirstContent = runEnd = -1
     }
-    for (let off = 0; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+    for (let off = 0; off < data.byteLength; off += CHUNK_SIZE) {
       // Skip the range covered by the pre-declared .data column.
       if (off >= preDeclStart && off < preDeclEnd) {
         if (runFirstContent >= 0)
@@ -434,7 +436,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       }
       const wOff = off / 4
       let nz = false
-      for (let i = 0; i < wPerChunk; i++) {
+      for (let i = 0; i < wPerChunk && wOff + i < data.length; i++) {
         if (data[wOff + i] !== 0) {
           nz = true
           break
@@ -443,7 +445,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       if (nz) {
         if (runFirstContent < 0)
           runFirstContent = off
-        runEnd = off + CHUNK_SIZE
+        runEnd = Math.min(off + CHUNK_SIZE, data.byteLength)
       }
       else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
         commit()
@@ -619,7 +621,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         anchorLine: userLine(pc),
         outputLength: output.length,
         events: batch,
-      }, m.getUserData().slice(), m.getStack().slice())
+      }, userDataWords(m).slice(), m.getStack().slice())
       loading = false
       version.value++
     }
@@ -690,7 +692,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     // Preserve observed changes even when the simulator throws mid-instruction.
     for (const name of diffRegisterWrites(previous.registers, registers, GENERAL_REG_NAMES))
       batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } })
-    const change = timeline.diffMemory(module.getUserData(), module.getStack(), (address, length) => {
+    const change = timeline.diffMemory(userDataWords(module), module.getStack(), (address, length) => {
       batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address, length } })
     })
     if (error) {
