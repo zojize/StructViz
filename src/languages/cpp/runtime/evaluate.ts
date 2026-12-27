@@ -1,8 +1,8 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
-import type { MemoryManager } from './memory'
+import type { MemoryManager, StructSnapshot } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
-import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, checksDefined, convertValue, decayArray, getGeneratorReturn, isTruthy } from './helpers'
+import { initializeValue, processDeclaration, recordVarLayout, setEvaluate } from './declarations'
+import { asserts, checksDefined, convertValue, decayArray, isTruthy } from './helpers'
 import { sizeOf } from './layout'
 import { charLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin } from './output'
@@ -251,9 +251,11 @@ function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   }
   if (type.type === 'struct') {
     const alloc = mem.findAllocation(addr)
-    asserts(alloc, `readValue: no allocation at ${addr}`)
-    asserts(alloc.layout.kind === 'struct', `readValue: expected struct allocation at ${addr}`)
-    return { type: 'struct', name: alloc.layout.structName, base: alloc.base }
+    // Check at the read. A returned value can outlive its source frame.
+    if (!alloc || alloc.dead)
+      throw new UseAfterFreeError(addr)
+    // A member or array element can start inside a larger allocation.
+    return { type: 'struct', name: type.name, base: addr }
   }
   asserts(false, `readValue: unsupported type ${JSON.stringify(type)}`)
 }
@@ -499,9 +501,7 @@ export function* evaluate(
 
       const isFunctionBody = node.parent!.type === 'function_definition'
       if (isFunctionBody) {
-        // Mark function parameter cells as dead (they were allocated on the stack
-        // for this call). Skip struct/array pass-by-reference params that share
-        // the original heap address.
+        // End the lifetime of this call's stack parameters.
         for (const env of context.envStack) {
           for (const { address } of Object.values(env)) {
             const alloc = mem.findAllocation(address)
@@ -713,18 +713,36 @@ export function* evaluate(
       const argumentsNode = list.namedChildren.filter(arg => arg.type !== 'comment')
       if (argumentsNode.length !== params.length)
         throw new InterpreterError(`${func.text} expects ${params.length} argument${params.length === 1 ? '' : 's'}, got ${argumentsNode.length}`, list)
-      const args: CppValue[] = []
+      const args: (CppValue | StructSnapshot)[] = []
 
       for (let i = 0; i < params.length; i++) {
-        args.push(convertValue(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
+        const type = params[i].type
+        const value = convertValue(type, checksDefined(yield* evaluate(argumentsNode[i], context, mem)))
+        if (typeof type === 'object' && type.type === 'struct') {
+          if (typeof value !== 'object' || value.type !== 'struct' || value.name !== type.name)
+            throw new UnsupportedError(argumentsNode[i].text, argumentsNode[i])
+          // Capture inline fields now, but allocate only once all arguments succeed.
+          const source = mem.findAllocation(value.base)
+          const end = value.base + context.structLayouts[type.name].size
+          if (!source || end > source.base + source.size)
+            throw new InterpreterError(`Out of bounds read at ${value.base}`, argumentsNode[i])
+          args.push({ name: type.name, bytes: mem.space.buffer.slice(value.base, end), endianness: mem.getEndianness() })
+        }
+        else {
+          args.push(value)
+        }
       }
 
       const newEnv: Record<string, EnvEntry> = {}
       for (const [i, value] of args.entries()) {
         const { name, type, identifier } = params[i]
-        const address = typeof value === 'object' && (value.type === 'struct' || value.type === 'array')
-          ? value.base
-          : mem.alloc(type, 'stack', value)
+        let address: number
+        if (typeof value === 'object' && 'bytes' in value)
+          address = mem.allocStruct(value.name, 'stack', value)
+        else if (typeof value === 'object' && (value.type === 'struct' || value.type === 'array'))
+          address = value.base
+        else
+          address = mem.alloc(type, 'stack', value)
         newEnv[name] = { type, address, declaration: identifier.startIndex }
       }
 
@@ -742,15 +760,13 @@ export function* evaluate(
     }
     case 'new_expression': {
       const type = allocatedType(node)
+      const argNodes = node.childForFieldName('arguments')?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
 
       if (typeof type === 'object' && type.type === 'struct') {
         asserts(type.name in context.structs, `Struct ${type.name} not found`)
         const base = mem.allocStruct(type.name, 'heap')
 
-        // Support constructor arguments: write arg values to field addresses
-        const argsNode = node.childForFieldName('arguments')
-        if (argsNode) {
-          const argNodes = argsNode.namedChildren
+        if (argNodes.length) {
           const fieldNames = Object.keys(context.structs[type.name])
           for (let i = 0; i < argNodes.length && i < fieldNames.length; i++) {
             const argValue = checksDefined(yield* evaluate(argNodes[i], context, mem))
@@ -766,8 +782,9 @@ export function* evaluate(
         }
       }
       else {
-        // Primitive type on the heap
-        const val = getGeneratorReturn(initializeValueForNew(type, context, mem))
+        if (type === 'void' || argNodes.length > 1 || node.childForFieldName('declarator'))
+          throw new UnsupportedError(node.text, node)
+        const val = yield* initializeValue(type, context, mem, argNodes[0])
         const addr = mem.alloc(type, 'heap', val)
         return {
           type: 'pointer',
@@ -924,25 +941,6 @@ export function* evaluate(
       return
     default:
       throw new UnsupportedError(node.type, node)
-  }
-}
-
-// Helper for new_expression with primitive types
-function* initializeValueForNew(
-  type: CppType,
-  _context: InterpreterContext,
-  _mem: MemoryManager,
-): Generator<void, CppValue> {
-  switch (type) {
-    case 'int':
-    case 'float':
-    case 'double':
-    case 'char':
-      return 0
-    case 'bool':
-      return false
-    default:
-      throw new UnsupportedError(`new with type ${JSON.stringify(type)}`)
   }
 }
 

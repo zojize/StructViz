@@ -77,6 +77,62 @@ describe('c++ execution history', () => {
     expect(p.inspect()).toEqual(advanced)
   })
 
+  it('keeps a by-value struct separate while its pointer still reaches the caller', async ({ onTestFinished }) => {
+    const p = program(`struct Item { int count; int *out; };
+int increment() { breakpoint(); return 1; }
+int change(Item item, int by) {
+  item.count += by;
+  *item.out = item.count;
+  return item.count;
+}
+int main() {
+  int written = 0;
+  Item original;
+  original.count = 7;
+  original.out = &written;
+  int result = change(original, increment());
+  cout << result << ' ' << original.count << ' ' << written;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const before = p.inspect()
+    while (!adapter.state.halted && history.position < 20) {
+      if (adapter.step().hitBreakpoint)
+        p.memory.setEndianness!('be')
+    }
+    expect(p.memory.currentEndianness).toBe('be')
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('8 7 8')
+    const done = p.inspect()
+    expect(before.allocations.some(a => a[2] === 'stack')).toBe(false)
+    expect(done.allocations.some(a => a[2] === 'stack' && !a[3])).toBe(false)
+    const end = history.position
+    await history.seek(4)
+    for (let i = 4; i < end; i++)
+      adapter.step()
+    expect(p.inspect()).toEqual(done)
+  })
+
+  it('does not allocate a struct parameter if another argument fails', async ({ onTestFinished }) => {
+    const p = program(`struct Item { int count; };
+int sum(Item item, int n) { return item.count + n; }
+int main() {
+  Item a;
+  a.count = 7;
+  cout << sum(a, missing());
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const before = p.inspect()
+    adapter.step()
+    expect(adapter.state.error?.message).toBe('Function missing not found')
+    expect(p.inspect().allocations).toEqual(before.allocations)
+    await history.seek(2)
+    expect(p.inspect()).toEqual(before)
+  })
+
   it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
     const p = program(String.raw`int main() {
       const char *label = "value";
@@ -155,6 +211,39 @@ int main() {
     expect(history.lastStep).toBe(0)
   })
 
+  it('replays calls inside scalar and aggregate new initializers', async ({ onTestFinished }) => {
+    const p = program(`struct Pair { int left; int right; };
+int take(int *n) {
+  *n = *n + 1;
+  cout << *n << ' ';
+  return *n;
+}
+int main() {
+  int n = 5;
+  int *a = new int(/* first */ take(&n));
+  Pair *b = new Pair{*a, /* second */ take(&n)};
+  cout << b->left << ' ' << b->right << ' ' << n;
+  delete b;
+  delete a;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [p.inspect()]
+    while (!adapter.state.halted && states.length < 24) {
+      adapter.step()
+      states.push(p.inspect())
+    }
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe('6 7 6 7 7')
+    expect(states.some(s => s.state.stdout === '6 ' && s.roots.some(root => root[1] === 'caller'))).toBe(true)
+    for (let i = states.length - 2; i >= 0; i--) {
+      await history.seek(i)
+      expect(p.inspect()).toEqual(states[i])
+      adapter.step()
+      expect(p.inspect()).toEqual(states[i + 1])
+    }
+  })
+
   it('replays calls with empty void parameter lists and comments in printf', async ({ onTestFinished }) => {
     const p = program(`int answer(/* none */ void) { return 7; }
 int main(void) { printf(/* format */ "%d", /* value */ answer()); }`)
@@ -192,6 +281,7 @@ int main() { cout << first(7, ${argument}); }`)
     { call: 'scanf("%d", &a[i++])', target: 'scanf', message: 'Function scanf not found' },
     { call: 'std::scanf("%d", &a[i++])', target: 'std::scanf', message: 'Unsupported: call to std::scanf' },
     { call: 'take(misspelled(i++))', target: 'misspelled', message: 'Function misspelled not found' },
+    { call: 'new int{misspelled(i++)}', target: 'misspelled', message: 'Function misspelled not found' },
     { call: 'take(i++, 1)', target: '(i++, 1)', message: 'take expects 1 argument, got 2' },
     { call: 'take(*&missing)', target: 'missing', message: 'Variable missing not found' },
   ])('replays the error at $target without executing a failed call', async ({ call, target, message }, { onTestFinished }) => {

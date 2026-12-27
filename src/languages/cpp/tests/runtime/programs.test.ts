@@ -191,11 +191,26 @@ describe('interpreter integration tests', () => {
     expect(mem.readScalar(yAddr, 'int')).toBe(0)
   })
 
+  it('initializes scalar heap cells with the declared types and empty defaults', () => {
+    const { context } = runProgram(`
+      int main() {
+        int *n = new int(3.75);
+        bool *b = new bool(2);
+        char *c = new char{/* letter */ 'A'};
+        float *f = new float{1.5f};
+        double *d = new double(2.5);
+        int *zero = new int{};
+        cout << *n << *b << *c << *f << ' ' << *d << ' ' << *zero;
+      }
+    `)
+    expect(context.stdout).toBe('31A1.5 2.5 0')
+  })
+
   it('new Node(val) initializes fields', () => {
     const { mem } = runProgram(`
       struct Node { int data; Node *next; };
       void main() {
-        Node *p = new Node(99);
+        Node *p = new Node(/* data */ 99);
       }
     `)
 
@@ -310,6 +325,47 @@ describe('interpreter integration tests', () => {
 })
 
 describe('scope cleanup', () => {
+  it('copies each struct argument from its own address, including members and array elements', () => {
+    const { context } = runProgram(`
+      struct Pair { int a; int b; };
+      struct Row { int id; Pair part; };
+      int change(Pair first, Pair second) {
+        first.a++;
+        return first.a + second.a;
+      }
+      int main() {
+        Row row;
+        row.id = 20;
+        row.part.a = 4;
+        row.part.b = 5;
+        Pair pairs[2];
+        pairs[1].a = 6;
+        pairs[1].b = 7;
+        Pair *heap = new Pair(8, 1);
+        cout << change(row.part, pairs[1]) << ' ' << row.part.a << ' ' << pairs[1].a << ' ';
+        cout << change(*heap, *heap) << ' ' << heap->a;
+        delete heap;
+      }
+    `)
+    expect(context.stdout).toBe('11 4 6 17 8')
+  })
+
+  it('accepts a returned struct value but rejects a pointer to an expired struct', () => {
+    const helpers = `
+      struct Item { int count; };
+      Item make() { Item x; x.count = 10; return x; }
+      int read(Item x) { return x.count; }
+    `
+    expect(runProgram(`${helpers} int main() { cout << read(make()); }`).context.stdout).toBe('10')
+    expect(() => runProgram(`${helpers}
+      int main() {
+        Item *p;
+        { Item local; local.count = 7; p = &local; }
+        cout << read(*p);
+      }
+    `)).toThrow('Use after free')
+  })
+
   it('marks function parameters dead on return', () => {
     const { context } = runProgram(`
       void foo(int x, int y) {}

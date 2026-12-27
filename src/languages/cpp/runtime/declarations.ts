@@ -82,7 +82,8 @@ export function* processDeclaration(
           type: baseType,
           identifier: declarator,
           name: declarator.text,
-          value: (yield* initializeValue(baseType, context, mem))!,
+          // A function signature describes its parameters without allocating cells.
+          value: type.parent?.type === 'parameter_declaration' ? undefined : yield* initializeValue(baseType, context, mem),
         }
       case 'function_declarator': {
         const parameters = declarator

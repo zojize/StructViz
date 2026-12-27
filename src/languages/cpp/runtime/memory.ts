@@ -3,11 +3,17 @@ import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, Mem
 import { alignOf, alignUp, fieldNodeToType, sizeOf } from './layout'
 import { MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
 
+export interface StructSnapshot {
+  name: string
+  bytes: Uint8Array
+  endianness: 'le' | 'be'
+}
+
 export interface MemoryManager {
   space: AddressSpace
   registerStructLayout: (name: string, layout: LayoutNode) => void
   alloc: (type: CppType, region: MemoryRegion, init?: CppValue) => number
-  allocStruct: (name: string, region: MemoryRegion) => number
+  allocStruct: (name: string, region: MemoryRegion, snapshot?: StructSnapshot) => number
   allocArray: (elementType: CppType, length: number, region: MemoryRegion) => number
   free: (address: number) => void
   readScalar: (address: number, type: CppPrimitiveType | PointerType) => number | boolean
@@ -206,10 +212,16 @@ export function createAddressSpace(): MemoryManager {
     return base
   }
 
-  function allocStruct(name: string, region: MemoryRegion): number {
+  function allocStruct(name: string, region: MemoryRegion, snapshot?: StructSnapshot): number {
     const layout = resolveStruct(name)
     const base = reserve(layout.size, alignOfLayout(layout), region)
     allocations.set(base, { base, size: layout.size, region, dead: false, layout })
+    if (snapshot) {
+      buffer.set(snapshot.bytes, base)
+      // A nested call can pause while the user switches byte order.
+      if (snapshot.endianness !== getEndianness())
+        byteSwapByLayout(base, layout)
+    }
     bumpVersion()
     return base
   }
