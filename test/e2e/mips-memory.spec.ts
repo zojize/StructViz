@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
 
@@ -28,4 +29,67 @@ main:
   await expect(page.locator('[data-loc="10020000"]')).toHaveText('2a')
   await expect(page.locator('[data-loc="10020003"]')).toHaveText('00')
   await expect(page.locator('[data-loc="10020004"]')).toHaveCount(0)
+
+  // The last word is bottom-clamped. Narrowing back to one word per row
+  // should still reveal the allocation, even after a wider layout.
+  const previousRow = page.getByText('0x1001fffc', { exact: true })
+  const word = page.locator('[data-loc="10020000"]').getByText('2a', { exact: true })
+  await expect(previousRow).toBeInViewport()
+  await page.setViewportSize({ width: 3600, height: 900 })
+  await expect(previousRow).toHaveCount(0)
+  await expect(word).toBeInViewport({ ratio: 1 })
+  await page.setViewportSize({ width: 1860, height: 900 })
+  await expect(previousRow).toBeInViewport()
+  await expect(word).toBeInViewport({ ratio: 1 })
+})
+
+async function openDataRegion(page: Page, baseURL: string) {
+  const code = `.data
+  .space 8192
+first: .word 42
+  .space 1020
+last: .word 99
+.text
+.globl main
+main:
+  addiu $sp, $sp, -8
+  la $s0, first
+  la $s1, last
+  li $v0, 10
+  syscall`
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
+  await page.goto(sharedProgramUrl(baseURL, code, 'mips'))
+  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true')
+  await page.getByTestId('btn-run').click()
+  await expect(page.getByTestId('register-row-$s1')).toContainText('0x10012400')
+  await expect(page.getByTestId('close-stack')).toBeVisible()
+  await page.getByTestId('region-jump').selectOption('data-auto-0')
+}
+
+test('MIPS keeps the first data word in view as the new pane settles', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 1860, height: 900 })
+  await openDataRegion(page, baseURL!)
+  // The settled column fits one word per row. Check the following row as well
+  // so a transient wider layout cannot pass while the pane is opening.
+  await expect(page.getByText('0x10012004', { exact: true })).toBeInViewport()
+  const first = page.locator('[data-loc="10012000"]')
+  await expect(first).toHaveText('2a')
+  await expect(first).toBeInViewport({ ratio: 1 })
+})
+
+test('MIPS follows register addresses in a data pane inserted beside the stack', async ({ page, baseURL }) => {
+  await openDataRegion(page, baseURL!)
+  const first = page.locator('[data-loc="10012000"]')
+  const last = page.locator('[data-loc="10012400"]')
+  await expect(first).toBeInViewport()
+  await page.getByTestId('register-row-$s1').getByRole('button').click()
+  await expect(last).toHaveText('63')
+  await expect(last).toBeInViewport({ ratio: 1 })
+  await page.getByTestId('register-row-$s0').getByRole('button').click()
+  await expect(first).toBeInViewport({ ratio: 1 })
+  await page.getByTestId('close-data-auto-0').click()
+  await page.getByTestId('register-row-$s1').getByRole('button').click()
+  await expect(last).toBeInViewport({ ratio: 1 })
+  await page.getByTestId('register-row-$s0').hover()
+  await expect(first).toBeInViewport({ ratio: 1 })
 })

@@ -89,32 +89,39 @@ const {
   wrapperProps,
 } = useVirtualList(rows, { itemHeight: ROW_HEIGHT })
 
-defineExpose({ scrollToAddress })
+defineExpose({ regionId: props.region.id, scrollToAddress })
 
-/** Public method: bring `address` into view. Retries via rAF if the column
- *  hasn't been measured yet (caller may invoke this immediately after the
- *  column was promoted/mounted, before the ResizeObserver has fired).
- *
- *  Sets scrollTop directly on the scroll container — useVirtualList's
- *  `scrollTo` was unreliable here because the container element isn't yet
- *  bound when we want to scroll on initial mount. */
-function scrollToAddress(address: number, retries = 60) {
-  const bpr = bytesPerRow.value
-  const containerEl = (containerProps.ref as { value: HTMLElement | null })?.value
-  // Retry conditions:
-  //   - bpr <= 0: column width not yet measured
-  //   - containerEl null: ref not yet bound
-  //   - scrollHeight too small: useVirtualList's wrapper height hasn't
-  //     grown yet (its layout settles a frame after width is measured) —
-  //     setting scrollTop before then gets clamped to 0 by the browser
-  const targetTop = bpr > 0 ? Math.floor((address - props.region.base) / bpr) * ROW_HEIGHT : 0
-  if (bpr <= 0 || !containerEl || containerEl.scrollHeight < targetTop + ROW_HEIGHT) {
-    if (retries > 0)
-      requestAnimationFrame(() => scrollToAddress(address, retries - 1))
+// A newly opened pane can briefly fit more bytes per row than its final
+// width allows. Keep the requested address aligned until the user scrolls.
+let jumpAddress: number | undefined
+let jumpTop = 0
+function alignJump() {
+  const container = containerProps.ref.value
+  if (!container || !committedWidth.value || jumpAddress == null)
+    return
+  const offset = jumpAddress - props.region.base
+  if (offset < 0 || offset >= props.region.size)
+    return
+  jumpTop = Math.floor(offset / bytesPerRow.value) * ROW_HEIGHT
+  container.scrollTop = jumpTop
+}
+
+function scrollToAddress(address: number) {
+  jumpAddress = address
+  alignJump()
+}
+
+watch([bytesPerRow, () => committedWidth.value > 0], () => {
+  if (jumpAddress == null)
+    return
+  const container = containerProps.ref.value
+  // A jump near the end is clamped to the bottom once the rows settle.
+  if (container && container.scrollTop !== Math.min(jumpTop, container.scrollHeight - container.clientHeight)) {
+    jumpAddress = undefined
     return
   }
-  containerEl.scrollTop = targetTop
-}
+  nextTick(alignJump)
+})
 
 // ---- Heap-style auto-scroll-to-bottom ----
 // Heap's interesting bytes sit at the high end (allocations grow downward).
@@ -141,8 +148,6 @@ watch(
     if (initialScrolled || addr == null)
       return
     initialScrolled = true
-    // scrollToAddress retries via rAF until bpr is measured AND the
-    // wrapper has grown enough to absorb the target scrollTop.
     scrollToAddress(addr)
   },
   { immediate: true },

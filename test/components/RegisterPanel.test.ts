@@ -56,7 +56,10 @@ describe('register panel', () => {
     expect(hover.pointerArrow.value).toEqual(arrow)
     jump.blur()
     expect(hover.pointerArrow.value).toBeNull()
+    // Layout changes can move another row under a stationary pointer.
     await sp.trigger('pointerenter')
+    expect(hover.pointerArrow.value).toBeNull()
+    await sp.trigger('pointermove')
     expect(hover.pointerArrow.value).toEqual(arrow)
     await sp.trigger('pointerleave')
     expect(hover.pointerArrow.value).toBeNull()
