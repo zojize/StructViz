@@ -309,6 +309,10 @@ export function createAddressSpace(): MemoryManager {
       throw new Error(`free: no allocation at ${address}`)
     if (a.readOnly)
       throw new Error('Cannot delete a read-only string literal')
+    if (a.region !== 'heap')
+      throw new Error('Can only delete a heap allocation')
+    if (a.dead)
+      throw new Error('Object already deleted')
     a.dead = true
     bumpVersion()
   }

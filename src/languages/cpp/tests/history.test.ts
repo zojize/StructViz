@@ -52,6 +52,54 @@ function program(code: string) {
 }
 
 describe('c++ execution history', () => {
+  it('replays a null delete and releases the selected allocation only once', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int *items[2];
+      items[0] = nullptr;
+      items[1] = new int(7);
+      int index = 0;
+      delete items[index++];
+      cout << index << *items[1];
+      delete items[index++];
+      cout << index;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 6; i++)
+      adapter.step()
+    const live = p.inspect()
+    expect(live.state.stdout).toBe('17')
+    expect(live.allocations.filter(a => a[2] === 'heap').map(a => a[3])).toEqual([false])
+    adapter.step()
+    adapter.step()
+    const deleted = p.inspect()
+    expect(deleted.state.stdout).toBe('172')
+    expect(deleted.allocations.filter(a => a[2] === 'heap').map(a => a[3])).toEqual([true])
+    await history.seek(4)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(live)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(deleted)
+  })
+
+  it('points to the delete operand when a call returns a pointer to local storage', ({ onTestFinished }) => {
+    const p = program(`int *identity(int *p) { return p; }
+int main() {
+  int value = 7;
+  delete identity(&value);
+}`)
+    onTestFinished(p.dispose)
+    const { adapter } = p
+    for (let i = 0; i < 8 && !adapter.state.halted; i++)
+      adapter.step()
+    expect(adapter.state.error).toMatchObject({
+      message: expect.stringMatching(/heap/i),
+      at: { line: 4, column: 10, length: 16 },
+    })
+  })
+
   it('replays a guarded dereference and only the increments that ran', async ({ onTestFinished }) => {
     const p = program(`int main() {
       int n = 3;
