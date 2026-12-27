@@ -78,6 +78,18 @@ describe('execution history', () => {
 
   it.for([
     {
+      name: 'array updates and a right operand that changes the left operand',
+      code: `
+        const digits = [2];
+        function change() { digits[0] = 4; return 3; }
+        let x = digits;
+        x += change();
+        let y = [7];
+        console.log(x, y++, y, digits[0]);
+      `,
+      stdout: '43 7 8 4\n',
+    },
+    {
       name: 'a commented branch and grouped update',
       code: 'let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);',
       stdout: '🌱 1002 1\n',
