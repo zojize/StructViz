@@ -14,7 +14,7 @@ test('playback and language controls fit phone widths and remain operable', asyn
   await ready(page)
   for (const width of [390, 320, 600]) {
     await page.setViewportSize({ width, height: 844 })
-    const clipped = await page.locator('.app-controls button, .app-controls select').evaluateAll(elements => elements.filter((element) => {
+    const clipped = await page.locator('.app-controls :is(button, select, input)').evaluateAll(elements => elements.filter((element) => {
       const rect = element.getBoundingClientRect()
       return rect.width > 0 && (rect.left < 0 || rect.right > innerWidth + 1)
     }).map(element => element.getAttribute('aria-label') ?? element.textContent))
@@ -130,13 +130,17 @@ test.describe('touch controls', () => {
     await page.addInitScript(() => localStorage.setItem('selected-language', 'javascript'))
     await page.goto('/')
     await ready(page)
-    const controls = page.locator('.app-controls button, .app-controls select')
+    const controls = page.locator('.app-controls :is(button, select, input)')
     const invalid = await controls.evaluateAll(elements => elements.filter((element) => {
       const rect = element.getBoundingClientRect()
       return rect.width > 0 && (rect.left < 0 || rect.right > innerWidth + 1 || rect.width < 44 || rect.height < 44)
     }).map(element => element.getAttribute('aria-label') ?? element.textContent))
     expect(invalid).toEqual([])
-    await page.getByTestId('btn-step').tap()
+    const step = page.getByTestId('btn-step')
+    await step.tap()
+    await step.tap()
+    await page.getByRole('slider', { name: 'Execution timeline' }).tap()
+    await expect(step).toHaveAttribute('data-step', '1')
     const back = page.getByRole('button', { name: 'Step Back', exact: true })
     await back.tap()
     await expect(back).toBeDisabled()

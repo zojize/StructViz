@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import type { LanguageDefinition } from './definition'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { canSeek } from './history'
 
 export function useLanguageSession(definition: Readonly<Ref<LanguageDefinition>>, code: Ref<string>, isRunning: () => boolean) {
   function activate() {
@@ -10,10 +11,10 @@ export function useLanguageSession(definition: Readonly<Ref<LanguageDefinition>>
   const session = shallowRef(activate())
   const adapter = shallowRef(session.value.adapter)
   let generation = 0
-  const pendingSeek = shallowRef<AbortController>()
+  const pendingSeek = shallowRef<{ step: number, controller: AbortController }>()
   function cancelPending() {
     generation++
-    pendingSeek.value?.abort()
+    pendingSeek.value?.controller.abort()
     pendingSeek.value = undefined
   }
   watch(definition, () => {
@@ -34,6 +35,35 @@ export function useLanguageSession(definition: Readonly<Ref<LanguageDefinition>>
       return null
     return !pendingSeek.value && session.value.status.value === 'ready' && history.position > history.firstStep
   })
+
+  async function seek(step: number) {
+    const history = adapter.value.history
+    if (!history || session.value.disposed || session.value.status.value !== 'ready' || pendingSeek.value?.step === step)
+      return
+    // A drag can return to the displayed position while another step is rebuilding.
+    if (step === history.position && pendingSeek.value)
+      cancelPending()
+    if (!canSeek(history, step))
+      return
+    cancelPending()
+    const controller = new AbortController()
+    const task = history.seek(step, controller.signal)
+    if (!task)
+      return
+    pendingSeek.value = { step, controller }
+    try {
+      await task
+    }
+    catch (error) {
+      if (!controller.signal.aborted)
+        throw error
+    }
+    finally {
+      if (pendingSeek.value?.controller === controller)
+        pendingSeek.value = undefined
+    }
+  }
+
   return {
     adapter,
     status: computed(() => session.value.status.value),
@@ -41,27 +71,12 @@ export function useLanguageSession(definition: Readonly<Ref<LanguageDefinition>>
     cancelPending,
     canStepBack,
     seeking: computed(() => !!pendingSeek.value),
+    pendingStep: computed(() => pendingSeek.value?.step),
+    seek,
     async stepBack() {
       const history = adapter.value.history
-      if (!history || !canStepBack.value || session.value.disposed)
-        return
-      cancelPending()
-      const operation = new AbortController()
-      const task = history.seek(history.position - 1, operation.signal)
-      if (!task)
-        return
-      pendingSeek.value = operation
-      try {
-        await task
-      }
-      catch (error) {
-        if (!operation.signal.aborted)
-          throw error
-      }
-      finally {
-        if (pendingSeek.value === operation)
-          pendingSeek.value = undefined
-      }
+      if (history && canStepBack.value)
+        await seek(history.position - 1)
     },
     async whenReady(action: () => void) {
       if (pendingSeek.value)

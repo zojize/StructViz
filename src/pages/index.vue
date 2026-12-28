@@ -8,6 +8,7 @@ import DesktopLayout from '~/components/DesktopLayout.vue'
 import DetailPanel from '~/components/DetailPanel.vue'
 import DisassemblyView from '~/components/DisassemblyView.vue'
 import ErrorToast from '~/components/ErrorToast.vue'
+import ExecutionTimeline from '~/components/ExecutionTimeline.vue'
 import InfoModal from '~/components/InfoModal.vue'
 import LanguageSwitcher from '~/components/LanguageSwitcher.vue'
 import MemoryMap from '~/components/MemoryMap/MemoryMap.vue'
@@ -62,7 +63,7 @@ watch(running, r => editorRef.value?.setReadOnly(r))
 
 // Sessions own parsing, runtime construction, readiness, and cleanup.
 const languageSession = useLanguageSession(definition, code, () => running.value)
-const { adapter: activeAdapter, status: sessionStatus, canStepBack, seeking } = languageSession
+const { adapter: activeAdapter, status: sessionStatus, canStepBack, seeking, pendingStep } = languageSession
 provideAdapterRegistry(activeAdapter)
 const hasScopes = computed(() => !!activeAdapter.value.values?.scopes)
 const hasScopeLayers = computed(() => !!activeAdapter.value.values?.scopeStack)
@@ -227,9 +228,12 @@ function escapeHtml(s: string): string {
   }[c]!))
 }
 
-watch(() => activeAdapter.value.state.error, (err) => {
-  if (!err)
+watch(() => activeAdapter.value.state.error, (err, previous) => {
+  if (!err) {
+    if (previous)
+      executionError.value = null
     return
+  }
   executionError.value = { message: err.message, line: err.at?.line }
   const range = activeAdapter.value.source?.errorRange(err.at)
   editorRef.value?.clearHighlight()
@@ -361,13 +365,10 @@ function handlePause() {
   pause()
 }
 
-function handleStepBack() {
-  if (!canStepBack.value)
-    return
+function handleSeek(step?: number) {
   pause()
-  executionError.value = null
   clearSelection()
-  return languageSession.stepBack()
+  return step === undefined ? languageSession.stepBack() : languageSession.seek(step)
 }
 
 function handleStep() {
@@ -442,10 +443,19 @@ const editorTarget = computed<HTMLElement | null>(() => {
           :position="activeAdapter.history?.position ?? activeAdapter.version.value"
           :status="sessionStatus"
           @reset="handleReset"
-          @step-back="handleStepBack"
+          @step-back="handleSeek()"
           @run="handleRun"
           @pause="handlePause"
           @step="handleStep"
+        />
+
+        <ExecutionTimeline
+          v-if="activeAdapter.history"
+          :history="activeAdapter.history"
+          :ready="sessionStatus === 'ready'"
+          :pending-step="pendingStep"
+          @pause="handlePause"
+          @seek="handleSeek"
         />
 
         <button
@@ -577,12 +587,39 @@ const editorTarget = computed<HTMLElement | null>(() => {
 }
 .control-selection,
 .control-playback {
-  flex-wrap: wrap;
   min-width: 0;
   max-width: 100%;
 }
 .control-playback {
+  flex: 1 1 30rem;
+  justify-content: flex-end;
   margin-left: auto;
+}
+.execution-timeline {
+  flex: 1 1 11rem;
+  min-width: 0;
+  max-width: 22rem;
+}
+@media (width < 512px) {
+  .control-playback {
+    display: contents;
+  }
+  .control-playback :deep(.toolbar-group) {
+    margin-left: auto;
+  }
+  .execution-timeline {
+    flex-basis: calc(100% - 52px);
+    max-width: none;
+  }
+}
+@media (width < 364px) and (pointer: coarse) {
+  .app-controls > .toolbar-group {
+    flex: 1 1 0;
+  }
+  .app-controls > .toolbar-group button {
+    flex: 1;
+    padding-inline: 2px;
+  }
 }
 .app-controls :deep(button),
 .app-controls :deep(select) {
@@ -590,6 +627,9 @@ const editorTarget = computed<HTMLElement | null>(() => {
   min-width: 24px;
 }
 @media (pointer: coarse) {
+  .control-playback {
+    flex-basis: 34rem;
+  }
   .app-controls :deep(button),
   .app-controls :deep(select) {
     min-height: 44px;

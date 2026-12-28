@@ -109,18 +109,55 @@ html.dark .execution-error {
   z-index: 1;
 }
 
-/* Speed slider custom styling */
+/* Playback sliders share a large hit area around the thin track. */
 input[type='range'] {
+  --rail: #e2e4e8;
+  --thumb: #4d9375;
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  border-radius: 2px;
-  background: #252830;
-  outline: none;
+  height: 32px;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--thumb) var(--progress, 0%), var(--rail) var(--progress, 0%)) center / 100%
+    4px no-repeat;
+  cursor: pointer;
+  touch-action: pan-y;
 }
 
-html:not(.dark) input[type='range'] {
-  background: #e2e4e8;
+.dark input[type='range'] {
+  --rail: #363b45;
+}
+
+.execution-timeline input[type='range'] {
+  --rail: #c3ccd3;
+  --thumb: #358361;
+}
+
+.dark .execution-timeline input[type='range'] {
+  --rail: #535d6b;
+  --thumb: #70bb99;
+}
+
+input[type='range']:focus-visible {
+  outline: 2px solid var(--thumb);
+  outline-offset: 2px;
+}
+
+input[type='range']:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+@media (pointer: coarse) {
+  input[type='range'] {
+    height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  input[type='range'] {
+    appearance: auto;
+    background: none;
+  }
 }
 
 input[type='range']::-webkit-slider-thumb {
@@ -129,12 +166,12 @@ input[type='range']::-webkit-slider-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #4d9375;
-  cursor: pointer;
+  background: var(--thumb);
+  cursor: inherit;
   transition: transform 0.15s ease;
 }
 
-input[type='range']::-webkit-slider-thumb:hover {
+input[type='range']:enabled::-webkit-slider-thumb:hover {
   transform: scale(1.2);
 }
 
@@ -142,8 +179,8 @@ input[type='range']::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #4d9375;
-  cursor: pointer;
+  background: var(--thumb);
+  cursor: inherit;
   border: none;
 }
 

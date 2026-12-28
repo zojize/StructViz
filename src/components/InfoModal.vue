@@ -137,6 +137,10 @@ function onPointerUp(event: PointerEvent) {
               </span>
               advances to the next step.
             </li>
+            <li v-if="hasHistory">
+              Drag the timeline to revisit a step. Use the arrow keys to move one step,
+              or Home and End to jump to the earliest and latest available steps.
+            </li>
             <li>
               In C++, add <code>breakpoint()</code> where you want <i>Run</i> to pause.
             </li>

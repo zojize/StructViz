@@ -47,6 +47,66 @@ function delayedDefinition(id: string, history?: ExecutionHistory) {
 }
 
 describe('language sessions', () => {
+  it('jumps in both directions within the retained range and ignores invalid destinations', async () => {
+    const position = shallowRef(57)
+    const seek = vi.fn((step: number) => {
+      position.value = step
+    })
+    const trace = delayedDefinition('trace', {
+      firstStep: 50,
+      lastStep: 60,
+      get position() { return position.value },
+      seek,
+    })
+    const scope = effectScope()
+    const host = scope.run(() => useLanguageSession(shallowRef(trace.definition), shallowRef(''), () => false))!
+    await host.seek(51)
+    expect(seek).not.toHaveBeenCalled()
+    trace.resolve()
+    await host.whenReady(() => {})
+    const queued = host.whenReady(trace.adapter.step)
+    await host.seek(50)
+    await queued
+    expect(trace.adapter.step).not.toHaveBeenCalled()
+    expect(host.canStepBack.value).toBe(false)
+    await host.seek(60)
+    expect(position.value).toBe(60)
+    for (const target of [49, 50.5, Number.NaN, 60, 61]) await host.seek(target)
+    expect(seek.mock.calls.map(([step]) => step)).toEqual([50, 60])
+    expect(host.seeking.value).toBe(false)
+    expect(host.pendingStep.value).toBeUndefined()
+    scope.stop()
+    await host.seek(51)
+    expect(seek).toHaveBeenCalledTimes(2)
+  })
+
+  it('replaces an in-flight seek and lets the user return to the currently displayed step', async () => {
+    const seek = vi.fn((_step: number, signal?: AbortSignal) => new Promise<void>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const trace = delayedDefinition('trace', { firstStep: 0, position: 42, lastStep: 100, seek })
+    const scope = effectScope()
+    const host = scope.run(() => useLanguageSession(shallowRef(trace.definition), shallowRef(''), () => false))!
+    trace.resolve()
+    await host.whenReady(() => {})
+    const first = host.seek(7)
+    expect(host.pendingStep.value).toBe(7)
+    const second = host.seek(85)
+    await first
+    expect(seek.mock.calls[0][1]?.aborted).toBe(true)
+    expect(host.pendingStep.value).toBe(85)
+    await host.seek(85)
+    await host.seek(110)
+    expect(seek).toHaveBeenCalledTimes(2)
+    expect(host.seeking.value).toBe(true)
+    await host.seek(42)
+    await second
+    expect(seek.mock.calls[1][1]?.aborted).toBe(true)
+    expect(host.pendingStep.value).toBeUndefined()
+    expect(host.canStepBack.value).toBe(true)
+    scope.stop()
+  })
+
   it('cancels a slow seek on language switch and keeps the new session independent', async () => {
     const seek = vi.fn((_step: number, signal?: AbortSignal) => new Promise<void>((_, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -112,6 +172,8 @@ describe('language sessions', () => {
     await host.whenReady(() => {})
     expect(host.canStepBack.value).toBeNull()
     host.stepBack()
+    await host.seek(51)
+    expect(host.pendingStep.value).toBeUndefined()
     expect(seek).toHaveBeenCalledTimes(2)
     scope.stop()
   })

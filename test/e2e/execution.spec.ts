@@ -11,6 +11,50 @@ async function openProgram(page: Page, language: string, code: string) {
   return page.getByTestId('btn-step')
 }
 
+function timeline(page: Page) {
+  return page.getByRole('slider', { name: 'Execution timeline' })
+}
+
+test('dragging pauses execution, previews without seeking and commits once on release', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '1500'))
+  const step = await openProgram(page, 'javascript', `let x = 0;\n${'x++;\n'.repeat(12)}`)
+  const range = timeline(page)
+  const run = page.getByTestId('btn-run')
+  const x = page.locator('[data-token-key="f0/f0:x"]')
+  await expect(range).toBeDisabled()
+  for (let i = 0; i < 7; i++) await step.click()
+  await run.click()
+  await expect(step).toHaveAttribute('data-step', '8')
+  const box = (await range.boundingBox())!
+  const move = (fraction: number) => page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2)
+  await move(0.75)
+  await page.mouse.down()
+  await expect(run).toBeVisible()
+  await move(0.25)
+  await move(0.5)
+  await expect(range).toHaveAttribute('aria-valuetext', 'Step 4 of 8')
+  await expect(step).toHaveAttribute('data-step', '8')
+  await expect(x).toContainText('7')
+  await page.mouse.up()
+  await expect(step).toHaveAttribute('data-step', '4')
+  await expect(x).toContainText('3')
+  await move(0.8)
+  await page.mouse.down()
+  await page.keyboard.press('Escape')
+  await move(0.25)
+  await page.mouse.up()
+  await expect(range).toHaveValue('4')
+  await expect(step).toHaveAttribute('data-step', '4')
+  await range.press('ArrowRight')
+  await expect(x).toContainText('4')
+  await step.click()
+  await expect(range).toHaveAttribute('aria-valuetext', 'Step 6 of 8')
+  await range.press('End')
+  await expect(x).toContainText('7')
+  await step.click()
+  await expect(range).toHaveAttribute('aria-valuetext', 'Step 9 of 9')
+})
+
 test('Step Back restores the last statement, a returned call, aliases and their highlights', async ({ page }) => {
   const step = await openProgram(page, 'javascript', `const shared = { count: 1 };
 function add(item) {
@@ -66,6 +110,12 @@ test('stepping back from a failed operation removes its partial writes and error
   for (let i = 0; i < 3; i++) await step.click()
   await expect(error).toBeVisible()
   await expect(n).toContainText('2')
+  await timeline(page).press('Home')
+  await expect(error).toHaveCount(0)
+  await expect(page.getByTestId('terminal-panel')).toHaveCount(0)
+  await timeline(page).press('End')
+  await expect(error).toBeVisible()
+  await expect(n).toContainText('2')
   await back.click()
   await expect(n).toContainText('1')
   await expect(error).toHaveCount(0)
@@ -96,22 +146,26 @@ test('Step Back pauses a run and follows the current program across edits and la
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText('const m = 12;')
   await expect(back).toBeDisabled()
+  await expect(timeline(page)).toBeDisabled()
   await step.click()
   await expect(back).toBeEnabled()
   await page.getByTestId('template-picker').click()
   await page.getByRole('button', { name: 'scope-layers', exact: true }).click()
   await expect(back).toBeDisabled()
+  await expect(timeline(page)).toHaveAttribute('max', '0')
   await step.click()
   await expect(back).toBeEnabled()
   for (const language of ['cpp', 'mips', 'javascript']) {
     await page.getByRole('combobox', { name: 'Programming language' }).selectOption(language)
     await expect(step).toHaveAttribute('data-ready', 'true')
     await expect(back).toBeDisabled()
+    await expect(timeline(page)).toBeDisabled()
     await step.click()
     await expect(back).toBeEnabled()
     await back.click()
     await expect(back).toBeDisabled()
     await expect(step).toHaveAttribute('data-step', '0')
+    await expect(timeline(page)).toHaveAttribute('aria-valuetext', 'Step 0 of 1')
   }
 })
 
@@ -238,6 +292,13 @@ int main() {
   await expect(run).toBeVisible()
   await expect(node).toHaveCount(0)
   await expect(graph).toHaveCount(2)
+  const range = timeline(page)
+  await range.click()
+  await expect(step).toHaveAttribute('data-step', '3')
+  await expect(node).toContainText('41')
+  await range.press('End')
+  await expect(step).toHaveAttribute('data-step', '6')
+  await expect(node).toHaveCount(0)
   await back.click()
   await back.click()
   await expect(node).toContainText('42')
@@ -289,6 +350,14 @@ main:
   await expect(step).toHaveAttribute('data-step', finalPosition!)
   await expect(output).toContainText('42')
   await expect(output).not.toContainText(/42\s*42/)
+  await timeline(page).press('Home')
+  await expect(output).toHaveCount(0)
+  await expect(data).toHaveText('00')
+  await expect(page.locator('.foreign-code-zone-header')).toContainText('startup trap handler')
+  await timeline(page).press('End')
+  await expect(output).toContainText('42')
+  await expect(output).not.toContainText(/42\s*42/)
+  await expect(data).toHaveText('2a')
   for (let i = 0; i < 7; i++) await back.click()
   await expect(data).toHaveText('00')
   await expect(stack).toBeVisible()
@@ -313,6 +382,48 @@ main:
   await expect(run).toBeVisible()
   await page.getByTestId('btn-reset').click()
   await expect(back).toBeDisabled()
+  await expect(timeline(page)).toBeDisabled()
+  await expect(timeline(page)).toHaveAttribute('max', '0')
   await expect(output).toHaveCount(0)
   await expect(data).toHaveText('00')
+})
+
+test('MIPS keeps absolute step numbers as the timeline drops old instructions', async ({ page }) => {
+  const step = await openProgram(page, 'mips', `.data
+value: .word 0
+.text
+.globl main
+main:
+  la $s0, value
+  li $t0, 0
+loop:
+  addiu $t0, $t0, 1
+  sw $t0, 0($s0)
+  j loop`)
+  const range = timeline(page)
+  const register = page.getByTestId('register-row-$t0')
+  const data = page.locator('[data-loc="10010000"]')
+  const snapshot = () => Promise.all([register.textContent(), data.textContent()])
+  // Batch clicks to exercise the full retention window without waiting for a frame per step.
+  const advance = (count: number) => step.evaluate((button, n) => {
+    for (let i = 0; i < n; i++) (button as HTMLButtonElement).click()
+  }, count)
+  await advance(104)
+  await expect(step).toHaveAttribute('data-step', '104')
+  const first = await snapshot()
+  await advance(4096)
+  await expect(range).toHaveAttribute('min', '104')
+  await expect(range).toHaveAttribute('max', '4200')
+  const last = await snapshot()
+  expect(last).not.toEqual(first)
+  await range.press('Home')
+  await expect(step).toHaveAttribute('data-step', '104')
+  await expect(page.getByTestId('btn-step-back')).toBeDisabled()
+  expect(await snapshot()).toEqual(first)
+  await range.press('End')
+  await expect(step).toHaveAttribute('data-step', '4200')
+  expect(await snapshot()).toEqual(last)
+  await step.click()
+  await expect(range).toHaveAttribute('min', '105')
+  await expect(range).toHaveValue('4201')
 })

@@ -24,11 +24,17 @@ A link opens as **Shared program** in the picker. Edits to this copy survive a
 refresh in the same tab. Use **Copy share link** to keep a snapshot before
 closing the tab.
 
-## Step back
+## Navigate execution
 
-Use **Step Back** to pause and revisit the previous step, even after the
-program finishes or hits an error. **Step** and **Run** continue from there.
-Editing the code, changing programs or resetting clears the history.
+Use **Step Back** to revisit the previous step or drag the timeline to jump
+between steps. The numbers show the selected step and the furthest step
+reached. Dragging pauses playback. Release to jump or press Escape to cancel.
+With the timeline focused, use the arrow keys to move one step and Home or End
+to reach the earliest or latest available step.
+
+You can revisit a step after the program finishes or hits an error. **Step**
+and **Run** continue from the restored state. Editing the code, changing
+programs or resetting clears the history.
 
 C++ and JavaScript can return to the start of the run. MIPS keeps the last
 4,096 instructions. Moving forward through recorded instructions restores
