@@ -159,6 +159,103 @@ describe('runtime errors carry the source line', () => {
   })
 })
 
+describe('call evaluation', () => {
+  it.each([
+    ['const a = {};', 'a.push'],
+    ['const a = [];', 'a.missing'],
+    ['const a = []; a.push = 0;', '(/* callee */ (a.push))'],
+    ['const a = { push: 0 };', '(a["push"])'],
+    ['const console = {};', '(console.log)'],
+    ['const a = 0;', '(a)'],
+    ['function get() { return null; }', '(get())'],
+    ['', '(null)'],
+    ['', '(undefined)'],
+  ])('evaluates arguments before rejecting %s %s', (setup, callee) => {
+    const result = run(parser, `let i = 0; ${setup} ${callee}(i++, i++);`)
+    expect(result.error?.kind).toBe('type')
+    expect(result.error?.message).toContain('is not a function')
+    expect(getVar(result.context, 'i')).toBe(2)
+  })
+
+  it('keeps the first argument error and the output before it on a missing method', () => {
+    const result = run(parser, 'const a = {}; a.push(console.log(1), missing, console.log(2));')
+    expect(result.stdout).toBe('1\n')
+    expect(result.error?.message).toBe('missing is not defined')
+  })
+
+  it('keeps the receiver of a grouped call while nested arguments replace the binding', () => {
+    const result = run(parser, `
+      let a = [1];
+      const original = a;
+      function replace() { a = []; return 2; }
+      ((a.push))((replace)());
+      ((console).log)((original.pop)(), original.length, a.length);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('2 1 0\n')
+  })
+
+  it('evaluates a computed method once and before the arguments', () => {
+    const result = run(parser, `
+      const a = [];
+      function key() { console.log(1); return "push"; }
+      function arg() { console.log(2); return 3; }
+      (a[key()])(arg());
+      console.log(a[0]);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('1\n2\n3\n')
+  })
+
+  it.each([
+    ['(missing)(console.log(1));', 'not defined'],
+    ['(a)(console.log(1)); let a = 0;', 'before initialization'],
+    ['const a = null; (a.push)(console.log(1));', 'Cannot read properties'],
+    ['const a = []; (a?.push)(console.log(1));', 'optional chaining'],
+  ])('stops before arguments when resolving %s', (code, message) => {
+    const result = run(parser, code)
+    expect(result.stdout).toBe('')
+    expect(result.error?.message).toContain(message)
+  })
+
+  it('still identifies unsupported array methods', () => {
+    const result = run(parser, 'const a = []; (a.map)(console.log(1));')
+    expect(result.error?.message).toContain('Unsupported: array method .map')
+    expect(result.stdout).toBe('1\n')
+  })
+
+  it.each([['push', '0'], ['pop', 'undefined']])('honors an own %s property after evaluating nested arguments', (method, value) => {
+    const result = run(parser, `
+      const a = [7];
+      const alias = a;
+      alias["${method}"] = ${value};
+      function tick(n) { console.log(n); return n; }
+      a.${method}(tick(1), tick(2));
+    `)
+    expect(result.stdout).toBe('1\n2\n')
+    expect(result.error).toMatchObject({ kind: 'type', line: 6, message: `a.${method} is not a function` })
+    expect(toPlain(result.context, getVar(result.context, 'a'))).toEqual([7])
+  })
+
+  it.each(['x', 'x.push'])('evaluates arguments before rejecting a non-callable %s', (callee) => {
+    const result = run(parser, `const x = { push: null }; let i = 0; ${callee}(i++);`)
+    expect(result.error).toMatchObject({ kind: 'type', message: `${callee} is not a function` })
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('stops at the first failing argument even if the callee is not callable', () => {
+    const result = run(parser, 'const x = { push: 0 }; let i = 0; x.push(i++, missing(), i++);')
+    expect(result.error?.message).toBe('missing is not defined')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('stops before arguments if reading the callee fails', () => {
+    const result = run(parser, 'let i = 0; const x = null; x.push(i++);')
+    expect(result.error?.message).toContain('Cannot read properties of null')
+    expect(getVar(result.context, 'i')).toBe(0)
+  })
+})
+
 describe('array mutation semantics', () => {
   it('evaluates all push and pop arguments before changing the array', () => {
     const result = run(parser, 'const a = [1]; a.push(2, a.length); console.log(a); let i = 0; a.pop(i++); console.log(i);')

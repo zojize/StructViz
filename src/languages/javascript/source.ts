@@ -7,11 +7,13 @@ import type { SourceLens, SourceRange } from '~/language-support/contract/source
 import type { ValuesLens } from '~/language-support/contract/values'
 import { computed, toValue } from 'vue'
 import { bracketRanges, nodeRange } from '~/language-support/sourceIdentifiers'
+import { followingReturnExpression, identifierName } from './runtime/syntax'
 
 interface LexicalScope { parent?: LexicalScope, declarations: Map<string, number> }
 /** Static lexical resolution, keyed by declaration identity rather than identifier text. */
 function bindingOccurrences(tree: Tree): Map<number, SourceRange[]> {
   const scopes = new Map<number, LexicalScope>()
+  const followingScopes = new Map<number, LexicalScope>()
   const occurrences = new Map<number, SourceRange[]>()
   function walk(node: SyntaxNode, outer?: LexicalScope) {
     const functionScope = node.type === 'function_declaration' || node.type === 'method_definition'
@@ -22,25 +24,39 @@ function bindingOccurrences(tree: Tree): Map<number, SourceRange[]> {
     if (node.type === 'function_declaration' || node.type === 'class_declaration') {
       const name = node.childForFieldName('name')
       if (name)
-        outer?.declarations.set(name.text, name.startIndex)
+        outer?.declarations.set(identifierName(name), name.startIndex)
     }
     if (functionScope) {
-      for (const param of node.childForFieldName('parameters')?.namedChildren ?? []) scope.declarations.set(param.text, param.startIndex)
+      for (const param of node.childForFieldName('parameters')?.namedChildren ?? []) {
+        if (param.type === 'identifier' || param.type === 'undefined')
+          scope.declarations.set(identifierName(param), param.startIndex)
+      }
       if (node.type === 'method_definition')
         scope.declarations.set('this', node.startIndex)
     }
     if (node.type === 'variable_declarator') {
       const name = node.childForFieldName('name')!
-      scope.declarations.set(name.text, name.startIndex)
+      if (name.type === 'identifier' || name.type === 'undefined')
+        scope.declarations.set(identifierName(name), name.startIndex)
     }
-    for (const child of node.namedChildren) walk(child, scope)
+    for (const child of node.namedChildren) {
+      if (node.type === 'statement_block') {
+        // An expression after a bare return belongs to this block even
+        // when the parser nests it inside one or more unbraced loops.
+        const following = followingReturnExpression(child)
+        if (following)
+          followingScopes.set(following.id, scope)
+      }
+      walk(child, followingScopes.get(child.id) ?? scope)
+    }
   }
   walk(tree.rootNode)
   function collect(node: SyntaxNode) {
-    if (['identifier', 'shorthand_property_identifier', 'this'].includes(node.type)) {
+    if (['identifier', 'undefined', 'shorthand_property_identifier', 'this'].includes(node.type)) {
+      const name = identifierName(node)
       let scope: LexicalScope | undefined = scopes.get(node.id)
-      while (scope && !scope.declarations.has(node.text)) scope = scope.parent
-      const declaration = scope?.declarations.get(node.text)
+      while (scope && !scope.declarations.has(name)) scope = scope.parent
+      const declaration = scope?.declarations.get(name)
       if (declaration !== undefined) {
         const ranges = occurrences.get(declaration) ?? []
         ranges.push(nodeRange(node))
@@ -90,16 +106,14 @@ export function createJsSource(state: AdapterState, values: ValuesLens, tree: Ma
     occurrences(loc) {
       const context = getContext()
       const currentTree = toValue(tree)
-      if (!currentTree)
+      const at = values.at(loc)
+      if (!currentTree || !at)
         return []
       if (currentTree !== cachedTree) {
         cachedTree = currentTree
         ranges = bindingOccurrences(currentTree)
       }
-      const at = values.at(loc)
-      if (!at)
-        return []
-      if (context.currentNode?.type === 'return_statement' && values.scopes?.().some(scope => scope.returnValue === at)) {
+      if ((context.currentNode?.type === 'return_statement' || context.currentNode?.type === 'return') && values.scopes?.().some(scope => scope.returnValue === at)) {
         return [nodeRange(context.currentNode.namedChildren.find(child => child.type !== 'comment') ?? context.currentNode)]
       }
       for (const frame of context.frames) {

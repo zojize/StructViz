@@ -38,6 +38,13 @@ describe('source diagnostics', () => {
   it.for([
     { code: 'let x = ;', line: 1, column: 7, length: 1 },
     { code: 'let = 1;', line: 1, column: 1, length: 3 },
+    { code: 'console.log(1);\nif (false) 0_1;', line: 2, column: 12, length: 3 },
+    { code: 'let o = { 01_2: 3 };', line: 1, column: 11, length: 4 },
+    { code: 'console.log(01e-1_0);', line: 1, column: 13, length: 7 },
+    { code: 'console.log(08.0_5);', line: 1, column: 13, length: 6 },
+    { code: 'let o = { \\u0031: 3 };', line: 1, column: 11, length: 6 },
+    { code: 'let \\u0069f = 3;', line: 1, column: 5, length: 7 },
+    { code: 'console.log(1);\no.\\u{110000};', line: 2, column: 3, length: 10 },
     { code: 'console.log(1);\n  let y = ;\n  let z = ;', line: 2, column: 9, length: 1 },
     { code: 'function f() {\n  let x = (1 + 2;\n}', line: 2, column: 17, length: 0 },
   ])('stops before execution at the first syntax error in $code', ({ code, line, column, length }, { onTestFinished }) => {
@@ -67,6 +74,20 @@ describe('source diagnostics', () => {
 })
 
 describe('javaScript source lens', () => {
+  it('keeps the original range of an escaped name while tracing its decoded target', ({ onTestFinished }) => {
+    const p = program('let \\u0061 = 1;\nconst o = { a };\no.\\u{61} = a;')
+    onTestFinished(p.dispose)
+    expect(p.step().writes).toEqual([['f0:a']])
+    p.step()
+    expect(p.step().writes).toEqual([['#1', 'a']])
+    expect(p.adapter.source!.current().accesses?.writes).toEqual([{ startLine: 3, startColumn: 3, endLine: 3, endColumn: 9 }])
+    expect(p.adapter.source!.occurrences({ key: 'f0:a', address: null })).toEqual([
+      { startLine: 1, startColumn: 5, endLine: 1, endColumn: 11 },
+      { startLine: 2, startColumn: 13, endLine: 2, endColumn: 14 },
+      { startLine: 3, startColumn: 12, endLine: 3, endColumn: 13 },
+    ])
+  })
+
   it('marks the failing identifier independently of earlier statements on its line', ({ onTestFinished }) => {
     const code = 'let n = 0; console.log(n++, unknown);'
     const p = program(code)
@@ -93,6 +114,61 @@ describe('javaScript source lens', () => {
     p.step()
     expect(values.at(result.loc)).toBeNull()
     expect(values.at({ key: 'f0:item', address: null })?.pointer?.target.key).toBe(result.pointer?.target.key)
+  })
+
+  it('marks only the return keyword when the next line starts a separate expression', ({ onTestFinished }) => {
+    const p = program('function f() {\n  return\n  (1);\n}\nf();')
+    onTestFinished(p.dispose)
+    expect(p.step()).toEqual({ reads: [], writes: [] })
+    const result = p.adapter.values!.scopes!()[0].returnValue!
+    expect(result.display).toBe('undefined')
+    const range = { startLine: 2, startColumn: 3, endLine: 2, endColumn: 9 }
+    expect(p.adapter.source!.current().range).toEqual(range)
+    expect(p.adapter.source!.occurrences(result.loc)).toEqual([range])
+  })
+
+  it('links the expression after a loop’s bare return to the outer binding across replay', async ({ onTestFinished }) => {
+    const p = program('let i = 5;\nfunction f() {\n  for (let i = 0; i < 0; i++) return\n  (i++);\n}\nf(); console.log(i);')
+    onTestFinished(p.dispose)
+    const { values, source, history, state } = p.adapter
+    p.step()
+    p.step()
+    const loopStep = history!.position
+    const checkUpdate = () => {
+      const global = values!.roots().find(root => root.loc.key === 'f0:i')!
+      const loop = values!.roots().find(root => root.varName === 'i' && root !== global)!
+      expect(source!.occurrences(global.loc).map(range => range.startLine)).toEqual([1, 4, 6])
+      expect(source!.occurrences(loop.loc).map(range => range.startLine)).toEqual([3, 3, 3])
+      p.step()
+      expect(p.step()).toEqual({ reads: [['f0:i']], writes: [['f0:i']] })
+      expect(source!.current().range?.startLine).toBe(4)
+      expect(values!.at(global.loc)?.display).toBe('6')
+    }
+    checkUpdate()
+    await history!.seek(loopStep)
+    checkUpdate()
+    p.step()
+    p.step()
+    expect(state.stdout).toBe('6\n')
+  })
+
+  it.for([
+    { body: 'return (i);', local: [3, 3, 3, 3], outer: [1] },
+    { body: '{ return\n (i); }', local: [3, 3, 3, 4], outer: [1] },
+    { body: 'if (true) return 1; else return\n (i);', local: [3, 3, 3], outer: [1, 4] },
+    { body: 'if (true) return /*\n*/ (i);', local: [3, 3, 3], outer: [1, 4] },
+  ])('preserves lexical ownership for a loop ending in $body', ({ body, local, outer }, { onTestFinished }) => {
+    const p = program(`let i = 5;\nfunction f() {\n  for (let i = 0; i < 1; i++) ${body}\n}\nf();`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const { values, source } = p.adapter
+    const lines = (value: string) => {
+      const binding = values!.roots().find(root => root.varName === 'i' && root.display === value)!
+      return source!.occurrences(binding.loc).map(range => range.startLine)
+    }
+    expect(lines('0')).toEqual(local)
+    expect(lines('5')).toEqual(outer)
   })
 
   it('keeps yielding on an empty, infinite loop', ({ onTestFinished }) => {
@@ -177,6 +253,17 @@ describe('javaScript source lens', () => {
     expect(p.adapter.state.error?.kind).toBe('runtime')
     expect(p.adapter.lastStep.value.reads).toHaveLength(1)
     expect(p.adapter.lastStep.value.writes).toHaveLength(1)
+  })
+
+  it('links reads of a shadowed undefined only to its local declaration', ({ onTestFinished }) => {
+    const p = program('console.log(undefined);\n{ let undefined = 5;\nconsole.log(undefined); }\nconsole.log(undefined);')
+    onTestFinished(p.dispose)
+    expect(p.step().reads).toEqual([])
+    const { writes } = p.step()
+    expect(p.step().reads).toEqual(writes)
+    const local = p.adapter.values!.roots().find(root => root.varName === 'undefined')!
+    expect(p.adapter.source!.occurrences(local.loc).map(range => range.startLine)).toEqual([2, 3])
+    expect(p.step().reads).toEqual([])
   })
 
   it('finds addressless variable occurrences while excluding strings and property names', () => {

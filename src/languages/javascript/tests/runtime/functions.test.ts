@@ -55,6 +55,18 @@ describe('return semantics', () => {
     expect(getVar(res.context, 'b')).toBe('neg')
   })
 
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029', ' /* note */\n', ' /*\n*/'])('ends a return before a line break %j', (gap) => {
+    const result = run(parser, `const xs = [1, 2]; function f() { return${gap}[xs.pop()]; } console.log(f(), xs.length);`)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('undefined 2\n')
+  })
+
+  it('keeps an expression that starts on the return line and continues below it', () => {
+    const result = run(parser, 'function f() { return /* same */ (\n  42\n); } console.log(f());')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('42\n')
+  })
+
   it('binds missing arguments to undefined', () => {
     const res = run(parser, 'function greet(name, greeting) { return greeting; } let g = greet("Bob");')
     expect(toPlain(res.context, getVar(res.context, 'g'))).toBe('undefined')
@@ -126,6 +138,35 @@ describe('flat scope model (NO closures)', () => {
       console.log(outer(2));`)
     expect(result.error).toBeNull()
     expect(result.stdout).toBe('5\n')
+  })
+
+  it('lets a local constructor call its global factory recursively', () => {
+    const result = run(parser, `
+      function make(n) {
+        class Link {
+          constructor(value) {
+            this.value = value;
+            this.next = value > 0 ? make(value - 1) : null;
+          }
+        }
+        return new Link(n);
+      }
+      console.log(make(2).next.value);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('1\n')
+  })
+
+  it('still rejects a capture when a parameter shadows the enclosing global function', () => {
+    const result = run(parser, `
+      function count(count) {
+        function read() { return count; }
+        return read();
+      }
+      count(3);
+    `)
+    expect(result.error?.kind).toBe('unsupported')
+    expect(result.error?.message).toContain('closure over \'count\'')
   })
 
   it('resolves parameters, block declarations and uninitialized bindings before global functions', () => {

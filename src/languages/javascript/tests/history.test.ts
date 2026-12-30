@@ -76,6 +76,117 @@ describe('execution history', () => {
     expect(p.release).not.toHaveBeenCalled()
   })
 
+  it.for([
+    {
+      name: 'a commented branch and grouped update',
+      code: 'let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);',
+      stdout: '🌱 1002 1\n',
+    },
+    {
+      name: 'a call below a conditional return on both branches',
+      code: `
+        const xs = [10, 20, 30];
+        function take() { return xs.pop(); }
+        function choose(stop) {
+          if (stop) return
+            (take());
+          return xs.length;
+        }
+        console.log(choose(true), xs.length, choose(false), xs.length);
+      `,
+      stdout: 'undefined 3 2 2\n',
+    },
+    {
+      name: 'a nested helper calling the global list counter',
+      code: `
+        function count(node) {
+          function countRest(next) {
+            if (next === null) return 0;
+            return count(next);
+          }
+          return 1 + countRest(node.next);
+        }
+        const tail = { next: null };
+        console.log(count({ next: tail }), count(tail));
+      `,
+      stdout: '2 1\n',
+    },
+    {
+      name: 'parameters shadowing undefined across repeated calls',
+      code: `
+        class Box { constructor(undefined) { this.value = undefined; } }
+        function next(undefined) { return new Box(++undefined); }
+        console.log(next(3).value, next(6).value, undefined, { undefined }.undefined);
+      `,
+      stdout: '4 7 undefined undefined\n',
+    },
+    {
+      name: 'an array call whose argument shadows the method and replaces the binding',
+      code: `
+        let a = [7];
+        const original = a;
+        function replace() { a.push = 0; a = [9]; return original; }
+        a.push({ n: 1 }, replace());
+        console.log(original[1].n, original[2] === original, a.length, a[0]);
+      `,
+      stdout: '1 true 1 9\n',
+    },
+  ])('replays $name with the same field accesses', async ({ code, stdout }, { onTestFinished }) => {
+    const p = program(code)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [inspect(adapter)]
+    while (!adapter.state.halted && history.position < 20) {
+      adapter.step()
+      states.push(inspect(adapter))
+    }
+    expect(adapter.state.error).toBeNull()
+    expect(adapter.state.stdout).toBe(stdout)
+    for (let step = states.length - 2; step >= 0; step--) {
+      await history.seek(step)
+      expect(inspect(adapter)).toEqual(states[step])
+      adapter.step()
+      expect(inspect(adapter)).toEqual(states[step + 1])
+    }
+  })
+
+  it.for([
+    ['const Node = stack[0]; new Node(take());', 'Node is not a constructor'],
+    ['const Node = stack[0]; new (Node)(take());', 'Node is not a constructor'],
+    ['function Node() {} new Node(take(), missing);', 'missing is not defined'],
+    ['const obj = {}; (obj.push)(take());', 'obj.push is not a function'],
+    ['stack.push = 0; (stack["push"])(take(), missing);', 'missing is not defined'],
+  ])('replays a popped object and its output across %s', async ([call, error], { onTestFinished }) => {
+    const p = program(`
+      class Node {}
+      const stack = [{ value: 5 }, { value: 8 }];
+      function take() {
+        const item = stack.pop();
+        console.log("removed", item.value);
+        return item;
+      }
+      { ${call} }
+    `)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    const states = [inspect(adapter)]
+    while (!adapter.state.halted && history.position < 12) {
+      adapter.step()
+      states.push(inspect(adapter))
+    }
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.state.error?.message).toContain(error)
+    expect(adapter.state.stdout).toBe('removed 8\n')
+    expect(adapter.values!.at({ key: '#1[0]', address: null })?.display).toBe('#2')
+    expect(adapter.values!.at({ key: '#1[1]', address: null })).toBeNull()
+    for (let step = states.length - 2; step >= 0; step--) {
+      await history.seek(step)
+      expect(inspect(adapter)).toEqual(states[step])
+      adapter.step()
+      expect(inspect(adapter)).toEqual(states[step + 1])
+    }
+  })
+
   it('undoes partial effects on failure and can revisit the failing step', async ({ onTestFinished }) => {
     const p = program('let n = 1; console.log(n); console.log(n++, missing);')
     onTestFinished(p.dispose)

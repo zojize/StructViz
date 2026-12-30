@@ -117,6 +117,55 @@ describe('literals', () => {
     expect(evalExpr('undefined')).toBe('undefined') // toPlain marks the sentinel
   })
 
+  it('reads number separators in values and numeric property names', () => {
+    expect(evalExpr('1_024 + 0b1_010 + 0o1_1 + 0xF_F')).toBe(1298)
+    expect(evalExpr('5_0.3_5e+1_0')).toBe(50.35e10)
+    expect(evalExpr('0.0_1 + 0e1_0 + 0x0_1')).toBe(1.01)
+    expect(evalExpr('({ 0x10: 1, 16: 2, 1_000: 3, 4e2: 4 })')).toEqual({ 16: 2, 1000: 3, 400: 4 })
+  })
+
+  it('uses the same key for bare, escaped and quoted property names', () => {
+    expect(evalExpr('({ \\u0069f: 2 }).if')).toBe(2)
+    const result = run(parser, 'const o = { \\u0061: 2, b\\u{31}: 7 }; o.\\u{61} += 3; o.a++; console.log(o["a"], o.\\u0061, o.b1);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('6 6 7\n')
+  })
+
+  it('resolves escaped shorthand, parameter and method names by their decoded spelling', () => {
+    const result = run(parser, 'function f(\\u{10400}) { return { \\u{10400} }; } const a = []; a.\\u0070ush(f(8)); console.log(a.pop().𐐀);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('8\n')
+  })
+
+  it('decodes escaped declarations and class members without changing string keys', () => {
+    const result = run(parser, 'class \\u0041 { constr\\u0075ctor(\\u0078) { this.\\u0061 = x; } } const a = new A(3); console.log(a.a, a["\\\\u0061"]);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('3 undefined\n')
+  })
+
+  it('decodes escapes in strings and property names without interpreting escaped backslashes twice', () => {
+    expect(evalExpr('"\\x41\\u0042\\u{1F331}"')).toBe('AB🌱')
+    expect(evalExpr('"\\uD83C\\uDF31\\v\\0"')).toBe('🌱\v\0')
+    expect(evalExpr('"\\\\u0041"')).toBe('\\u0041')
+    expect(evalExpr('({ "\\u0061": 42 }).a')).toBe(42)
+    for (const newline of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
+      expect(evalExpr(`"before\\${newline}after"`)).toBe('beforeafter')
+  })
+
+  it.each(['1_024n', '0b11n', '075', '"\\077"', '"\\09"'])('diagnoses unsupported literal %s at its source line', (literal) => {
+    const result = run(parser, `let first = 1;\nconsole.log(${literal});`)
+    expect(result.error).toBeInstanceOf(JsUnsupportedError)
+    expect(result.error?.line).toBe(2)
+    expect(result.stdout).toBe('')
+  })
+
+  it('reports an out-of-range Unicode escape at the literal instead of printing it', () => {
+    const result = run(parser, 'let first = 1;\nconsole.log("\\u{110000}");')
+    expect(result.error?.kind).toBe('parse')
+    expect(result.error?.line).toBe(2)
+    expect(result.stdout).toBe('')
+  })
+
   it('reads an empty string literal', () => {
     expect(evalExpr('""')).toBe('')
   })
@@ -352,6 +401,70 @@ describe('member and index reads', () => {
 })
 
 describe('member and index writes', () => {
+  it.each(['null', 'undefined'])('evaluates the key and value before a failed store on %s', (receiver) => {
+    const result = run(parser, `
+      let a = ${receiver};
+      function key() { console.log("key"); return "x"; }
+      function value() { console.log("value"); a = {}; return 7; }
+      a[key()] = value();
+    `)
+    expect(result.stdout).toBe('key\nvalue\n')
+    expect(result.error).toMatchObject({ kind: 'type', line: 5, message: `Cannot set properties of ${receiver} (setting 'x')` })
+    expect(toPlain(result.context, getVar(result.context, 'a'))).toEqual({})
+  })
+
+  it('keeps earlier writes in order when a simple assignment fails', () => {
+    const result = run(parser, 'let a = null; let i = 0; let j = 0; a[i++] = ++j;')
+    expect(result.error?.kind).toBe('type')
+    const writes = result.context.events.filter(event => event.kind === 'write')
+    expect(writes.map(event => event.target.loc.key)).toEqual(['f0:i', 'f0:j'])
+  })
+
+  it.each(['a[i++] += i++', 'a[i++]++'])('reads the current value before updating %s', (expression) => {
+    const result = run(parser, `let a = null; let i = 0; ${expression};`)
+    expect(result.error?.message).toContain('Cannot read properties of null')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it.each([
+    ['a.x = missing()', 0],
+    ['a[i++] = missing()', 1],
+    ['a[missing()] = i++', 0],
+    ['missing[i++] = i++', 0],
+    ['missing = i++', 1],
+    ['missing += i++', 0],
+  ] as const)('reports the first failure in %s', (expression, count) => {
+    const result = run(parser, `let a = null; let i = 0; ${expression};`)
+    expect(result.error).toMatchObject({ kind: 'reference', message: 'missing is not defined' })
+    expect(getVar(result.context, 'i')).toBe(count)
+  })
+
+  it.each(['=', '+='])('evaluates the RHS before a primitive property store with %s', (operator) => {
+    const result = run(parser, `let i = 0; const n = 3; n.x ${operator} i++;`)
+    expect(result.error?.kind).toBe('type')
+    expect(getVar(result.context, 'i')).toBe(1)
+  })
+
+  it('captures the receiver and computed key once, then uses the current key value at each access', () => {
+    const result = run(parser, `
+      let a = [3, 7];
+      const original = a;
+      const index = [0];
+      function key() { console.log("key"); return index; }
+      function value() { a = [9]; index[0] = 1; return 2; }
+      a[key()] += value();
+      console.log(original[0], original[1], a[0]);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('key\n3 5 9\n')
+  })
+
+  it('keeps a temporary key alive during a nested call', () => {
+    const result = run(parser, 'const a = {}; function value() { return 8; } a[["x"]] = value(); console.log(a.x);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('8\n')
+  })
+
   it('writes through dot and bracket notation', () => {
     const res = run(parser, 'let o = { a: 1 }; o.a = 5; o["b"] = 6;')
     expect(toPlain(res.context, getVar(res.context, 'o'))).toEqual({ a: 5, b: 6 })

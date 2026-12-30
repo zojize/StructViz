@@ -131,6 +131,33 @@ describe('temporal dead zone (TDZ)', () => {
 })
 
 describe('block scoping + shadowing', () => {
+  it('resolves undefined in a loop and restores the built-in value on exit', () => {
+    const result = run(parser, `
+      let sum = 0;
+      for (let undefined = 1; undefined < 4; undefined++) sum += undefined;
+      { let undefined; undefined = 9; console.log(undefined); }
+      console.log(sum, undefined);
+    `)
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('9\n6 undefined\n')
+  })
+
+  it('checks initialization and capture before falling back to undefined', () => {
+    const early = run(parser, '{ console.log(undefined); const undefined = 3; }')
+    expect(early.error?.message).toContain('before initialization')
+    expect(early.stdout).toBe('')
+    const captured = run(parser, '{ const undefined = 3; function read() { return undefined; } read(); }')
+    expect(captured.error?.message).toContain('closure over \'undefined\'')
+  })
+
+  it('keeps an unbound undefined read-only and respects local constants', () => {
+    const global = run(parser, 'undefined = 5;')
+    expect(global.error?.kind).toBe('unsupported')
+    expect(global.context.globals.has('undefined')).toBe(false)
+    const local = run(parser, '{ const undefined = 1; undefined++; }')
+    expect(local.error?.message).toContain('Assignment to constant variable')
+  })
+
   it('an inner block shadows an outer binding without leaking', () => {
     const res = run(parser, `
       let x = 1;
@@ -297,5 +324,25 @@ describe('increment / augmented assignment as statements', () => {
     expect(getVar(res.context, 'a')).toBe(6)
     expect(getVar(res.context, 'pre')).toBe(6)
     expect(getVar(res.context, 'b')).toBe(6)
+  })
+})
+
+describe('comments in control flow', () => {
+  it('reads the condition after a comment in nested parentheses', () => {
+    const { error, stdout } = run(parser, 'let n = 0; while (/* count */ (// bound\nn < 2)) n++; console.log(n);')
+    expect(error).toBeNull()
+    expect(stdout).toBe('2\n')
+  })
+
+  it('executes the alternative once even when a comment follows else', () => {
+    const { error, stdout } = run(parser, 'if (false) console.log(0); else /* fallback */ if (true) console.log(1);')
+    expect(error).toBeNull()
+    expect(stdout).toBe('1\n')
+  })
+
+  it('resolves a grouped assignment target and its index exactly once', () => {
+    const { error, stdout } = run(parser, 'let xs = [5, 10]; let i = 0; (/* first */ xs[i++]) += 2; (xs[i])++; console.log(i, xs[0], xs[1]);')
+    expect(error).toBeNull()
+    expect(stdout).toBe('1 7 11\n')
   })
 })
