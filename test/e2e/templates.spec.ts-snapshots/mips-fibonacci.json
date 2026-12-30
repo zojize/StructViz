@@ -2,7 +2,7 @@
   "halted": true,
   "pc": "0x0040004c",
   "pausedAtLine": 20,
-  "stdout": "fib(7) = 13\n",
+  "stdout": "fib(7) = 13",
   "registers": {
     "$zero": "0x00000000",
     "$at": "0x00000000",

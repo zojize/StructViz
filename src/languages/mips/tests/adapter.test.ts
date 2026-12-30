@@ -70,6 +70,16 @@ async function preparedHarness() {
   return context
 }
 
+async function atSyscall(syscall: number) {
+  const context = await preparedHarness()
+  const { machine } = context
+  const pc = machine.getSpecialRegVals()[0]
+  machine.getUserText = () => `[0x${pc.toString(16)}] 0x0000000c syscall ; 3: syscall`
+  const registers = machine.getGeneralRegVals()
+  registers[2] = syscall
+  return { ...context, registers }
+}
+
 describe('assembler and runtime diagnostics', () => {
   it('stops assembly before reading broken memory and clears the diagnostic on reassembly', async ({ onTestFinished }) => {
     const { adapter, machine, output } = await preparedHarness()
@@ -406,13 +416,11 @@ describe('instruction history', () => {
     expect(adapter.state.currentLocation).toEqual({ line: 2 })
   })
 
-  it('preserves blank and whitespace-only lines from print syscalls without adding an exit line', async ({ onTestFinished }) => {
-    const { adapter, machine, output } = await preparedHarness()
+  it.for([4, 15])('preserves blank and space-only lines from syscall %i without adding an exit line', async (syscall, { onTestFinished }) => {
+    const { adapter, machine, output, registers } = await atSyscall(syscall)
     onTestFinished(adapter.dispose)
-    const pc = machine.getSpecialRegVals()[0]
-    machine.getUserText = () => `[0x${pc.toString(16)}] 0x0000000c syscall ; 3: syscall`
-    const registers = machine.getGeneralRegVals()
-    registers[2] = 4
+    if (syscall === 15)
+      registers[4] = 1
     const execute = vi.spyOn(machine, 'step')
       .mockImplementationOnce(() => {
         for (const line of ['Header', '', '   ', 'Footer'])
@@ -445,8 +453,8 @@ describe('instruction history', () => {
     expect(adapter.recentEvents.value.filter(e => e.kind === 'stdout').map(e => e.text).join('')).toBe(expected.at(-1))
   })
 
-  it('shows complete UTF-8 characters on their print steps and appends only the rest on flush', async ({ onTestFinished }) => {
-    const { adapter, machine, output, tty } = await preparedHarness()
+  it('shows complete UTF-8 characters on their print steps without an extra event on exit', async ({ onTestFinished }) => {
+    const { adapter, machine, output, tty, registers } = await atSyscall(4)
     onTestFinished(adapter.dispose)
     const execute = vi.spyOn(machine, 'step')
       .mockImplementationOnce(() => {
@@ -458,8 +466,10 @@ describe('instruction history', () => {
         return 1
       })
       .mockImplementationOnce(() => {
+        tty.output.push(32, 51)
         output().print('A € 3')
         tty.output = [66]
+        registers[2] = 10
         return 1
       })
       .mockImplementationOnce(() => {
@@ -468,7 +478,7 @@ describe('instruction history', () => {
         return 0
       })
     adapter.init()
-    const expected = ['', 'A ', 'A €', 'A € 3\nB', 'A € 3\nB\n']
+    const expected = ['', 'A ', 'A €', 'A € 3\nB', 'A € 3\nB']
     for (const text of expected.slice(1)) {
       adapter.step()
       expect(adapter.state.stdout).toBe(text)
@@ -483,7 +493,35 @@ describe('instruction history', () => {
     }
     expect(execute).toHaveBeenCalledTimes(4)
     const printed = adapter.recentEvents.value.filter(event => event.kind === 'stdout')
-    expect(printed.map(event => event.text).join('')).toBe(expected.at(-1))
+    expect(printed.map(event => event.text)).toEqual(['A ', '€', ' 3\n', 'B'])
+  })
+
+  it.for([10, 11])('finishes an incomplete UTF-8 sequence exactly once when syscall %i flushes the line', async (syscall, { onTestFinished }) => {
+    const { adapter, machine, output, tty, registers } = await atSyscall(11)
+    onTestFinished(adapter.dispose)
+    vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        tty.output.push(0xE2)
+        registers[2] = syscall
+        registers[4] = 10
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        // JsSpim decodes the lone byte as U+2000 before clearing the tty.
+        output().print('\u2000')
+        tty.output = []
+        return syscall === 10 ? 0 : 1
+      })
+    adapter.init()
+    adapter.step()
+    expect(adapter.state.stdout).toBe('')
+    adapter.step()
+    const expected = syscall === 10 ? '\uFFFD' : '\uFFFD\n'
+    expect(adapter.state.stdout).toBe(expected)
+    await adapter.history!.seek(1)
+    expect(adapter.state.stdout).toBe('')
+    adapter.step()
+    expect(adapter.state.stdout).toBe(expected)
   })
 
   it('restores register, output, memory, breakpoint and halt states without repeating syscalls', async ({ onTestFinished }) => {

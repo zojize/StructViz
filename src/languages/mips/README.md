@@ -26,6 +26,10 @@ memory. Navigation updates a private memory image while JsSpim stays at the
 furthest executed instruction. Step and Run reuse recorded results up to that
 point, then resume the simulator.
 
+Terminal output appears on the instruction that prints it, including prompts
+without a trailing newline. A UTF-8 character appears when its last byte arrives.
+Step Back and replay preserve blank lines and trailing spaces.
+
 The upstream compiled simulator stays in the `vendor/jsspim` git submodule.
 `assets/build.ts` serves/copies its wasm.js, wasm.wasm and wasm.data under the
 existing jsspim asset URL; root Vite configuration installs that plugin. The

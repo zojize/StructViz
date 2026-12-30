@@ -2,7 +2,7 @@
   "halted": true,
   "pc": "0x00400074",
   "pausedAtLine": 34,
-  "stdout": "ezilausiv\n",
+  "stdout": "ezilausiv",
   "registers": {
     "$zero": "0x00000000",
     "$at": "0x00000000",

@@ -361,30 +361,25 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   const stderrLines: string[] = []
   const kernelLines: string[] = []
   function appendOutput(text: string, stderr = false) {
+    if (!text)
+      return
     output += text
     if (!stderr)
       batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text })
   }
 
-  // Emscripten holds a partial line until newline or exit. Show newly printed
-  // bytes on their own instruction, even if the next syscall waits for input.
+  // Emscripten keeps the entire line in the tty until its print callback
+  // returns. Decode only new bytes, even when a character spans instructions.
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   let pendingBytes = 0
-  let shownLength = 0
-  function readPartialLine() {
-    const bytes = window.FS?.getStream(1)?.tty?.output
-    if (!bytes || bytes.length <= pendingBytes)
-      return
-    const text = decoder.decode(Uint8Array.from(bytes.slice(pendingBytes)), { stream: true })
-    pendingBytes = bytes.length
-    shownLength += text.length
-    if (text)
-      appendOutput(text)
-  }
-  function clearPartialLine() {
-    decoder.decode()
-    pendingBytes = 0
-    shownLength = 0
+  function decodeLine(mode: 'partial' | 'flush') {
+    const bytes = window.FS?.getStream(1)?.tty?.output ?? []
+    const stream = mode === 'partial'
+    if (stream && bytes.length <= pendingBytes)
+      return ''
+    const text = decoder.decode(Uint8Array.from(bytes.slice(pendingBytes)), { stream })
+    pendingBytes = stream ? bytes.length : 0
+    return text
   }
 
   function writeOutput(text: string, stderr: boolean) {
@@ -392,16 +387,17 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       return
     const { pc, registers } = timeline.current
     const kernel = (pc ?? 0) >= 0x80000000
-    // Print string and print character ($v0 = 4 or 11) can intentionally
-    // emit an empty line. JsSpim also emits one to flush the terminal on exit.
-    const printing = pc !== null && (registers[2] === 4 || registers[2] === 11)
-      && /\bsyscall\b/.test(pcToDisasm.get(pc)?.split(';')[0] ?? '')
-    // The flush callback contains the whole line, including our prefix.
+    // Print string, print character and write to stdout can emit a bare newline.
+    const syscall = registers[2]
+    const writesToTerminal = syscall === 4 || syscall === 11 || (syscall === 15 && registers[4] === 1)
+    const printing = writesToTerminal && pc !== null && /\bsyscall\b/.test(pcToDisasm.get(pc)?.split(';')[0] ?? '')
     if (!stderr && (pendingBytes || printing)) {
-      text = text.slice(shownLength)
-      clearPartialLine()
+      if (pendingBytes)
+        text = decodeLine('flush')
       if (!kernel) {
-        appendOutput(`${text}\n`)
+        // JsSpim adds a newline to flush stdout on exit. Only keep newlines
+        // that came from an instruction writing to the terminal.
+        appendOutput(printing ? `${text}\n` : text)
         return
       }
     }
@@ -617,7 +613,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     loading = false
     timeline = createInstructionHistory(firstInstruction())
     output = ''
-    clearPartialLine()
+    decoder.decode()
+    pendingBytes = 0
     seenNoise.clear()
     stderrLines.length = 0
     kernelLines.length = 0
@@ -748,7 +745,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
 
     // Kernel diagnostics must stay buffered for whole-line filtering.
     if ((previous.pc ?? 0) < 0x80000000)
-      readPartialLine()
+      appendOutput(decodeLine('partial'))
     const pc = module.getSpecialRegVals()[0] >>> 0
     const registers = module.getGeneralRegVals().slice()
     const disasm = previous.pc !== null ? pcToDisasm.get(previous.pc) : undefined
