@@ -16,7 +16,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    exclude: ['test/basic.test.ts', 'test/e2e/**', 'node_modules/**'],
+    exclude: ['test/e2e/**', 'node_modules/**'],
     coverage: {
       provider: 'v8',
       include: ['src/languages/*/runtime/**'],

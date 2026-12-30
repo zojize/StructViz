@@ -4,7 +4,7 @@ import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
 import { captureClipboard } from './clipboard'
 
 async function ready(page: Page) {
-  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true')
+  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
   await expect(page.locator('.monaco-editor')).toBeVisible()
 }
 

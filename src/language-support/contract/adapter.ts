@@ -41,16 +41,13 @@ export interface MemoryRegionView {
    */
   label: string
   /**
-   * True when the region was discovered via a write to an address outside
-   *  any pre-declared region (auto-allocated). UIs may surface these
-   *  separately — e.g. via a "jump to" menu rather than a sticky column.
+   * Regions discovered from allocations or writes outside the default
+   * columns can be opened from the memory menu.
    */
   auto?: boolean
   /**
-   * Address of the first non-zero byte. Auto-allocated regions pad some
-   *  context bytes before the first hit; the UI scrolls here so the user
-   *  lands on the meaningful content rather than the empty padding rows.
-   *  Pre-declared regions can leave this undefined.
+   * Initial scroll target after any leading context bytes. An allocation
+   * can start here even if its contents are all zero.
    */
   firstContentAddress?: number
 }

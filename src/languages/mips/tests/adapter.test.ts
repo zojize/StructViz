@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef, watch } from 'vue'
 
+// Match JsSpim's binding, which exposes a word per byte of real data.
+function userDataView(words: Int32Array) {
+  const data = new Uint32Array(words.byteLength)
+  data.set(words)
+  return data
+}
+
 function simulator(throwOnStep = false) {
   const registers = new Int32Array(32)
-  const specials = new Int32Array([0x400000])
-  const data = new Int32Array(2)
+  const specials = new Int32Array([0x400024])
+  const data = userDataView(new Int32Array(2))
   return {
     init: vi.fn(),
     step: (): -1 | 0 | 1 => {
@@ -19,7 +26,7 @@ function simulator(throwOnStep = false) {
     getSpecialRegVals: () => specials,
     getUserData: () => data,
     getStack: () => new Int32Array(0),
-    getUserText: () => '[0x00400000] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
+    getUserText: () => '[0x00400024] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
     getKernelText: () => '',
   }
 }
@@ -47,7 +54,7 @@ async function harness(throwOnStep = false) {
     })
     return node
   })
-  vi.stubGlobal('FS', { open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
+  vi.stubGlobal('FS', { getStream: () => undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
   const code = shallowRef('li $t0, 42\nsw $t0, 0($sp)\nsyscall')
   const adapter = useJsSpimAdapter(code)
   const source = adapter.source!
@@ -93,7 +100,7 @@ describe('assembler and runtime diagnostics', () => {
   })
 
   it.for([
-    { message: 'Instruction references undefined symbol at 0x00400000', result: 0 },
+    { message: 'Instruction references undefined symbol at 0x00400024', result: 0 },
     { message: 'Memory address out of bounds', result: 1 },
     { message: 'Exception 6  [Bad instruction address]', result: 0 },
   ] as const)('records and replays a fault at the executing instruction for $message', async ({ message, result }, { onTestFinished }) => {
@@ -127,7 +134,7 @@ describe('assembler and runtime diagnostics', () => {
   it('leaves faults at unmapped addresses unlocated', async ({ onTestFinished }) => {
     const { adapter, machine, output } = await preparedHarness()
     onTestFinished(adapter.dispose)
-    const message = 'Attempt to execute non-instruction at 0x00400004'
+    const message = 'Attempt to execute non-instruction at 0x00400028'
     machine.getSpecialRegVals()[0] += 4
     machine.step = () => {
       output().printErr(message)
@@ -164,7 +171,7 @@ describe('assembler and runtime diagnostics', () => {
     const { adapter, machine, output } = await preparedHarness()
     onTestFinished(adapter.dispose)
     vi.spyOn(machine, 'step').mockImplementationOnce(() => {
-      output().printErr('Exception occurred at PC=0x00400000\n  Bad address in data/stack read: 0x00000064')
+      output().printErr('Exception occurred at PC=0x00400024\n  Bad address in data/stack read: 0x00000064')
       output().print('  Exception 7  [Bad data address]  occurred and ignored')
       return 1
     }).mockImplementationOnce(() => {
@@ -212,6 +219,35 @@ describe('unsigned MIPS addresses', () => {
 })
 
 describe('mips adapter lifecycle and effects', () => {
+  it('does not mirror a stack store in the oversized JsSpim data view', async ({ onTestFinished }) => {
+    const { adapter, machine } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    // JsSpim reports a byte count as the number of words in this view.
+    const data = new Uint32Array(new ArrayBuffer(36), 4, 8)
+    const stack = new Int32Array(data.buffer, data.byteOffset + 8, 1)
+    data[1] = 0xFF000000
+    machine.getUserData = () => data
+    machine.getStack = () => stack
+    machine.step = () => {
+      stack[0] = 42
+      return 1
+    }
+    adapter.init()
+    const memory = adapter.memory!
+    expect(memory.readByte(0x10000007)).toBe(0xFF)
+    expect(memory.readByte(0x10000008)).toBeNull()
+    const checkStore = () => {
+      adapter.step()
+      expect(memory.readByte(0x7FFFFFFC)).toBe(42)
+      expect(memory.isByteWritten(0x10000008)).toBe(false)
+      expect(adapter.lastStep.value.changes).toEqual([{ kind: 'byte', address: 0x7FFFFFFC, length: 1 }])
+    }
+    checkStore()
+    await adapter.history!.seek(0)
+    expect(memory.readByte(0x7FFFFFFC)).toBe(0)
+    checkStore()
+  })
+
   it('preserves partial register and memory differences on failure', async () => {
     const { adapter, load } = await harness(true)
     const ready = adapter.prepare()
@@ -237,6 +273,132 @@ describe('mips adapter lifecycle and effects', () => {
 })
 
 describe('instruction history', () => {
+  it('tracks zero-filled allocations by extent without reporting byte writes', async ({ onTestFinished }) => {
+    const { adapter, machine } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    // Static data can end partway through a display block.
+    const initialBytes = 0x20004
+    const start = 0x10000000 + initialBytes
+    let words = new Int32Array(initialBytes / 4)
+    machine.getUserData = () => userDataView(words)
+    machine.step = () => {
+      words = new Int32Array(words.length + 1)
+      return 1
+    }
+    adapter.init()
+    const memory = adapter.memory!
+    function checkAllocation(bytes: number) {
+      const regions = memory.regions.filter(region => region.auto)
+      expect(regions).toHaveLength(bytes ? 1 : 0)
+      if (bytes) {
+        expect(regions[0].firstContentAddress).toBe(start)
+        expect(regions[0].base + regions[0].size).toBe(start + bytes)
+        expect(memory.readByte(start + bytes - 1)).toBe(0)
+        expect(memory.isByteWritten(start)).toBe(false)
+      }
+      expect(memory.readByte(start + bytes)).toBeNull()
+      expect(adapter.lastStep.value.changes).toEqual([])
+    }
+    checkAllocation(0)
+    adapter.step()
+    checkAllocation(4)
+    adapter.step()
+    checkAllocation(8)
+    await adapter.history!.seek(1)
+    checkAllocation(4)
+    await adapter.history!.seek(0)
+    checkAllocation(0)
+    await adapter.history!.seek(2)
+    checkAllocation(8)
+  })
+
+  it.for([
+    { directive: '# .text 0x00400018', address: 0x400024 },
+    { directive: '.text 0x00400004', address: 0x400004 },
+    { directive: '.text 0x00400018', address: 0x400018 },
+    { directive: '.text 4194332', address: 0x40001C },
+    { directive: 'ENTRY = 0x00400020\n.text ENTRY', address: 0x400020 },
+  ])('attributes a matching startup nop to the correct instruction with $directive', async ({ directive, address }, { onTestFinished }) => {
+    const { adapter, machine, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const lines = directive.split('\n')
+    lines[189 - 1] = 'nop'
+    code.value = lines.join('\n')
+    await nextTick()
+    const startup = 0x400018
+    const addresses = [...new Set([startup, address])].sort((a, b) => a - b)
+    machine.getUserText = () => addresses.map(addr => `[0x${addr.toString(16)}] 0x00000000 nop ; 189: nop`).join('\n')
+    const pc = machine.getSpecialRegVals()
+    pc[0] = startup
+    machine.step = () => {
+      pc[0] = address
+      return 1
+    }
+    adapter.init()
+    const atStartup = address === startup ? { line: 189 } : null
+    expect(adapter.state.currentLocation).toEqual(atStartup)
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 189 })
+    await adapter.history!.seek(0)
+    expect(adapter.state.currentLocation).toEqual(atStartup)
+  })
+
+  it('distinguishes startup annotations from code placed within the startup segment', async ({ onTestFinished }) => {
+    const { adapter, machine, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    code.value = `.text 0x00400004\nentry: li $t0, 123456\n${'# source comment\n'.repeat(200)}`
+    await nextTick()
+    machine.getUserText = () => [
+      '[0x00400000] 0x8fa40000 lw $4, 0($29) ; 183: lw $a0 0($sp) # argc',
+      '[0x00400004] 0x3c010001 lui $1, 1 ; 2: li $t0, 123456',
+      '[0x00400008] 0x3428e240 ori $8, $1, -7616',
+      '[0x0040000c] 0x00041080 sll $2, $4, 2 ; 186: sll $v0 $a0 2',
+    ].join('\n')
+    const pc = machine.getSpecialRegVals()
+    pc[0] = 0x400000
+    machine.step = () => {
+      pc[0] += 4
+      return 1
+    }
+    adapter.init()
+    expect(adapter.state.currentLocation).toBeNull()
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toBeNull()
+  })
+
+  it('keeps expanded instructions on their source line without crossing address gaps', async ({ onTestFinished }) => {
+    const { adapter, machine, source, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    code.value = 'li $t0, 123456\nnop'
+    await nextTick()
+    machine.getUserText = () => [
+      '[0x00400024] 0x3c010001 lui $1, 1 ; 1: li $t0, 123456',
+      '[0x00400028] 0x3428e240 ori $8, $1, -7616',
+      '[0x0040002c] 0x00000000 nop ; 2: nop',
+      '[0x00400034] 0x00000000 nop',
+    ].join('\n')
+    const pc = machine.getSpecialRegVals()
+    machine.step = () => {
+      pc[0] += pc[0] === 0x40002C ? 8 : 4
+      return 1
+    }
+    adapter.init()
+    adapter.step()
+    expect(source.current()).toMatchObject({ availability: 'user', range: { startLine: 1 } })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toBeNull()
+    await adapter.history!.seek(1)
+    expect(adapter.state.currentLocation).toEqual({ line: 1 })
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 2 })
+  })
+
   it('restores register, output, memory, breakpoint and halt states without repeating syscalls', async ({ onTestFinished }) => {
     const { adapter, machine, load, output, source } = await harness()
     onTestFinished(adapter.dispose)
@@ -251,11 +413,11 @@ describe('instruction history', () => {
     let words = new Int32Array([0xDE00, 0, 0, 0])
     registers[29] = top - 4
     machine.getStack = () => stack
-    machine.getUserData = () => words
+    machine.getUserData = () => userDataView(words)
     machine.getUserText = () => [
-      '[0x00400000] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
-      '[0x00400004] 0xafa80000 sw $8, 0($29) ; 2: sw $t0, 0($sp)',
-      '[0x00400008] 0x0000000c syscall ; 3: syscall',
+      '[0x00400024] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
+      '[0x00400028] 0xafa80000 sw $8, 0($29) ; 2: sw $t0, 0($sp)',
+      '[0x0040002c] 0x0000000c syscall ; 3: syscall',
     ].join('\n')
     const execute = vi.spyOn(machine, 'step')
       .mockImplementationOnce(() => {
@@ -307,6 +469,7 @@ describe('instruction history', () => {
     expect(second.hitBreakpoint).toBe(true)
     expect(afterStore.bytes[0]).toEqual([0, true])
     expect(afterStore.bytes[4]).toEqual([42, true])
+    expect(afterStore.regions.find(region => region.auto)).toMatchObject({ base: data, size: 20 })
     expect(afterStore.state.stdout).toBe('once\n')
     const updates = vi.fn()
     onTestFinished(watch(adapter.version, () => updates(history!.position), { flush: 'sync' }))
@@ -362,7 +525,7 @@ describe('instruction history', () => {
     expect(adapter.memory!.readByte(0x10000000)).toBeNull()
     expect(adapter.registers!.read('$t0')).toBe(0)
     expect(adapter.recentEvents.value).toEqual([])
-    expect(adapter.disassembly!.at(0x400000)).toBeNull()
+    expect(adapter.disassembly!.at(0x400024)).toBeNull()
   })
 
   it('bounds the history independently of the event log and rejects invalid seeks', async ({ onTestFinished }) => {

@@ -30,7 +30,7 @@ interface JsSpimModule {
   getGeneralRegVals: () => Int32Array
   getFloatRegVals: () => Float32Array
   getDoubleRegVals: () => Float64Array
-  getUserData: () => Int32Array
+  getUserData: () => Uint32Array
   getKernelData: () => Int32Array
   getStack: () => Int32Array
   getUserText: () => string
@@ -40,7 +40,15 @@ interface JsSpimModule {
   //   const stream = FS.open('input.s', 'w+'); FS.write(...); FS.close(...);
 }
 
+// JsSpim's spim.cpp passes the segment's byte count as the element count
+// of a 32-bit view. Only that many bytes belong to the simulated data segment.
+function userDataWords(module: JsSpimModule): Int32Array {
+  const data = module.getUserData()
+  return new Int32Array(data.buffer, data.byteOffset, data.length / Int32Array.BYTES_PER_ELEMENT)
+}
+
 interface EmscriptenFS {
+  getStream: (fd: number) => { tty?: { input: number[], output: number[] } } | undefined
   open: (path: string, flags: string) => unknown
   write: (stream: unknown, buf: Uint8Array, offset: number, length: number, position: number) => number
   close: (stream: unknown) => void
@@ -67,6 +75,31 @@ declare global {
  */
 const USER_DATA_START = 0x10010000
 
+// The bundled exceptions.s occupies user text up to its __eoth label.
+const USER_TEXT_START = 0x00400024
+
+function textOrigin(input: string[], line: number) {
+  // A bare .text resumes the previous address. An explicit address can be
+  // a literal or a previously defined assembler constant.
+  let symbol: string | undefined
+  for (let i = line - 2; i >= 0; i--) {
+    if (symbol) {
+      const assignment = input[i].match(/^\s*([\w.$]+)\s*=\s*(0x[\da-f]+|\d+)\b/i)
+      if (assignment?.[1] === symbol)
+        return Number(assignment[2])
+      continue
+    }
+    const directive = input[i].match(/^\s*(?:[\w.$]+:\s*)*\.text\s+([\w.$]+)/i)
+    if (!directive)
+      continue
+    const address = Number(directive[1])
+    if (Number.isFinite(address))
+      return address
+    symbol = directive[1]
+  }
+  return USER_TEXT_START
+}
+
 // ---- Auto-allocate-on-touch tuning ----
 /**
  * Pre-declared `.data` column size, anchored at USER_DATA_START. Most
@@ -80,18 +113,11 @@ const PRE_DECLARED_DATA_SIZE = 4096
  *  non-zero byte at this alignment become candidates.
  */
 const CHUNK_SIZE = 16
-/**
- * Bytes of context to render before each auto-allocated region's first
- *  non-empty chunk. Gives the user some headroom when scrolling within.
- */
+/** Bytes of context before the start of a discovered region. */
 const AUTO_PAD_BEFORE = 1024
 /**
  * Two non-empty stretches separated by less than this many empty bytes
- *  collapse into a single region; bigger gaps split. Keeps argv strings
- *  + adjacent env in one region rather than fragmenting. Tuned generous
- *  so SPIM startup scatter (which spans a few KB of mostly-zero between
- *  related allocations) collapses to a small handful of regions, not
- *  dozens.
+ *  collapse into a single region; bigger gaps split.
  */
 const AUTO_GAP_MERGE = 8192
 
@@ -384,8 +410,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
 
     // Pre-declared .data column anchored at SPIM's user-data start
     // (0x10010000). User-declared `.data` lands here; bytes below this
-    // (the static-data extension) and far above (argv strings, env,
-    // etc.) are auto-detected separately.
+    // (the static-data extension) and above this window are detected separately.
     const preDeclStart = USER_DATA_START - DATA_SEG_START
     const preDeclEnd = preDeclStart + PRE_DECLARED_DATA_SIZE
     regions.push({
@@ -395,15 +420,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       label: '.data',
     })
 
-    // Auto-detect non-zero clusters in the rest of the data segment.
-    // Scan in CHUNK_SIZE blocks; merge runs of non-empty chunks into a
-    // single region; pad each region's start by AUTO_PAD_BEFORE bytes
-    // for context. Skip the pre-declared range so it isn't reported
-    // twice.
+    // Only static data needs the non-zero scan. Runtime allocations have
+    // exact bounds, even when every byte is still zero.
     const data = timeline.data
+    const staticData = data.subarray(0, timeline.initialDataWords)
     const wPerChunk = CHUNK_SIZE / 4
-    // First non-zero offset of the current run — preserves the original
-    // origin label even after the run extends to absorb later clusters.
     let runFirstContent = -1
     let runEnd = -1
     let autoIdx = 0
@@ -424,7 +445,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       })
       runFirstContent = runEnd = -1
     }
-    for (let off = 0; off + CHUNK_SIZE <= data.length * 4; off += CHUNK_SIZE) {
+    for (let off = 0; off < staticData.byteLength; off += CHUNK_SIZE) {
       // Skip the range covered by the pre-declared .data column.
       if (off >= preDeclStart && off < preDeclEnd) {
         if (runFirstContent >= 0)
@@ -433,8 +454,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       }
       const wOff = off / 4
       let nz = false
-      for (let i = 0; i < wPerChunk; i++) {
-        if (data[wOff + i] !== 0) {
+      for (let i = 0; i < wPerChunk && wOff + i < staticData.length; i++) {
+        if (staticData[wOff + i] !== 0) {
           nz = true
           break
         }
@@ -442,11 +463,17 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       if (nz) {
         if (runFirstContent < 0)
           runFirstContent = off
-        runEnd = off + CHUNK_SIZE
+        runEnd = Math.min(off + CHUNK_SIZE, staticData.byteLength)
       }
       else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
         commit()
       }
+    }
+    // sbrk extends the data segment. Seeking changes the displayed extent.
+    if (data.byteLength > staticData.byteLength) {
+      if (runFirstContent < 0)
+        runFirstContent = staticData.byteLength
+      runEnd = data.byteLength
     }
     commit()
 
@@ -492,36 +519,32 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     return line && line <= sourceLineCount ? line : fallback
   }
 
-  /**
-   * Parse a single SPIM disassembly line. Format observed:
-   *    `[0x00400020] 0x24080001  addiu $8, $0, 1  ; 5: li $t0, 1`
-   *  The `; N:` annotation is the source line in input.s. Returns null if
-   *  the line doesn't match (e.g. blank, or trap handler line missing
-   *  source mapping).
-   */
-  function parseDisasmLine(text: string): { pc: number, line: number } | null {
-    const m = text.match(/^\[0x([0-9a-f]+)\][^;]*;\s*(\d+):/i)
-    if (!m)
-      return null
-    return { pc: Number.parseInt(m[1], 16) >>> 0, line: Number.parseInt(m[2], 10) }
-  }
-
-  function buildPcToLine(m: JsSpimModule): Map<number, number> {
+  function buildPcToLine(text: string, input: string[]): Map<number, number> {
     const map = new Map<number, number>()
-    const text = m.getUserText()
+    const placedLines = new Set<number>()
     for (const ln of text.split('\n')) {
-      const parsed = parseDisasmLine(ln)
-      if (parsed)
-        map.set(parsed.pc, parsed.line)
+      const pc = parseDisasmAddress(ln)
+      if (pc === null)
+        continue
+      // SPIM annotates only the first instruction emitted for each source
+      // line. Continue that mapping within an expansion, never across a gap.
+      const annotation = ln.match(/^[^;]*;\s*(\d+):\s*(.*)/)
+      const line = annotation ? Number(annotation[1]) : map.get(pc - 4)
+      if (line === undefined)
+        continue
+      // Startup and user code can have identical line numbers and text.
+      // SPIM emits one annotation per source line in address order.
+      if (pc < USER_TEXT_START && annotation) {
+        const opcode = input[line - 1]?.trim().replace(/^(?:[\w.$]+:\s*)+/, '')
+        if (opcode !== annotation[2].trimEnd() || placedLines.has(line) || pc < textOrigin(input, line))
+          continue
+        placedLines.add(line)
+      }
+      map.set(pc, line)
     }
     return map
   }
 
-  /**
-   * Pull a `[0xADDR]` prefix out of any disassembly line — kernel lines
-   *  don't always have a `; LINE:` annotation, so we use a looser regex
-   *  than parseDisasmLine. Returns the address as a uint32.
-   */
   function parseDisasmAddress(text: string): number | null {
     const m = text.match(/^\[0x([0-9a-f]+)\]/i)
     if (!m)
@@ -529,13 +552,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     return Number.parseInt(m[1], 16) >>> 0
   }
 
-  function buildDisasmIndex(m: JsSpimModule): {
+  function buildDisasmIndex(userText: string, kernelText: string): {
     map: Map<number, string>
     list: Array<{ pc: number, text: string }>
   } {
     const map = new Map<number, string>()
     const list: Array<{ pc: number, text: string }> = []
-    for (const source of [m.getUserText(), m.getKernelText()]) {
+    for (const source of [userText, kernelText]) {
       for (const ln of source.split('\n')) {
         const trimmed = ln.replace(/\s+$/, '')
         if (!trimmed)
@@ -565,7 +588,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     pcToDisasm.clear()
     pcToLine.clear()
     disasmList = []
-    sourceLineCount = source.value.split('\n').length
+    sourceLineCount = 0
   }
 
   function report({ kind, message, at }: AdapterError) {
@@ -584,6 +607,15 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       const fs = window.FS
       if (!fs)
         throw new Error('JsSpim FS global not available — module may not be fully loaded')
+      // JsSpim resets the CPU but reuses Emscripten's terminal. Unread
+      // characters and unterminated output belong to the previous run.
+      for (const fd of [0, 1, 2]) {
+        const tty = fs.getStream(fd)?.tty
+        if (tty) {
+          tty.input.length = 0
+          tty.output.length = 0
+        }
+      }
       const bytes = new TextEncoder().encode(source.value)
       const stream = fs.open('input.s', 'w+')
       fs.write(stream, bytes, 0, bytes.byteLength, 0)
@@ -594,8 +626,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         failToStart(diagnostic)
         return
       }
-      pcToLine = buildPcToLine(m)
-      const idx = buildDisasmIndex(m)
+      const input = source.value.split('\n')
+      sourceLineCount = input.length
+      const userText = m.getUserText()
+      pcToLine = buildPcToLine(userText, input)
+      const idx = buildDisasmIndex(userText, m.getKernelText())
       pcToDisasm = idx.map
       disasmList = idx.list
       const registers = m.getGeneralRegVals().slice()
@@ -611,7 +646,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         anchorLine: userLine(pc),
         outputLength: output.length,
         events: batch,
-      }, m.getUserData().slice(), m.getStack().slice())
+      }, userDataWords(m).slice(), m.getStack().slice())
       loading = false
       version.value++
     }
@@ -682,7 +717,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     // Preserve observed changes even when the simulator throws mid-instruction.
     for (const name of diffRegisterWrites(previous.registers, registers, GENERAL_REG_NAMES))
       batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'register', name } })
-    const change = timeline.diffMemory(module.getUserData(), module.getStack(), (address, length) => {
+    const change = timeline.diffMemory(userDataWords(module), module.getStack(), (address, length) => {
       batch.push({ seq: nextSeq++, at: null, kind: 'write', target: { kind: 'byte', address, length } })
     })
     if (error) {
@@ -759,8 +794,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         void version.value
         return timeline.written.has(addr >>> 0)
       },
-      // SPIM has no allocation/free concept — nothing is ever "dead", only
-      // written or not.
+      // SPIM's sbrk grows the segment without freeing individual blocks.
       isByteDead: () => false,
       // SPIM memory is fixed little-endian; no byte-swap toggle.
       endianness: 'le',

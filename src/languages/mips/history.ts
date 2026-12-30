@@ -151,6 +151,7 @@ export function createInstructionHistory(initial: Instruction, data: Int32Array 
   }
 
   return {
+    initialDataWords: data.length,
     get firstStep() { return firstStep },
     get position() { return firstStep + index },
     get lastStep() { return firstStep + frames.length - 1 },
