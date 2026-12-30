@@ -66,9 +66,11 @@ function checkSyntax(root: SyntaxNode): void {
         throw new JsInterpreterError('Expected a variable name after \'let\'', target, 'parse')
     }
     else if (node.type === 'number') {
-      // Tree-sitter allows separators in a leading-zero decimal integer.
-      if (/^0\d*_/.test(node.text))
-        throw new JsInterpreterError('Invalid numeric separator after a leading zero', node, 'parse')
+      // A separator anywhere in a legacy leading-zero literal is invalid.
+      // A single zero can still precede a fraction, exponent or radix prefix.
+      const raw = node.text
+      if (/^0[\d_]/.test(raw) && raw.includes('_'))
+        throw new JsInterpreterError('Invalid numeric separator in a leading-zero number', node, 'parse')
     }
     else {
       identifierName(node)

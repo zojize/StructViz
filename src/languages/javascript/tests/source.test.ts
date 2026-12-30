@@ -40,6 +40,8 @@ describe('source diagnostics', () => {
     { code: 'let = 1;', line: 1, column: 1, length: 3 },
     { code: 'console.log(1);\nif (false) 0_1;', line: 2, column: 12, length: 3 },
     { code: 'let o = { 01_2: 3 };', line: 1, column: 11, length: 4 },
+    { code: 'console.log(01e-1_0);', line: 1, column: 13, length: 7 },
+    { code: 'console.log(08.0_5);', line: 1, column: 13, length: 6 },
     { code: 'let o = { \\u0031: 3 };', line: 1, column: 11, length: 6 },
     { code: 'let \\u0069f = 3;', line: 1, column: 5, length: 7 },
     { code: 'console.log(1);\no.\\u{110000};', line: 2, column: 3, length: 10 },
