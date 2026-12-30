@@ -1,24 +1,25 @@
 import type { Ref } from 'vue'
 import type { JsBinding, JsContext, JsHeapObject, JsValue } from './runtime'
 import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValueScope, ValueScopeStack, ValuesLens } from '~/language-support/contract/values'
+import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { arrayIndex, arrayIndices, arrayLength, getProp } from './runtime/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
 
-// A flat grid can only place indexed slots. Fall back to the labelled list
-// for named properties and sparse spans that would create a huge CSS grid.
 function arrayLayout(obj: JsHeapObject) {
   const { layout } = obj
-  if (layout?.cols) {
-    const maxRows = Math.max(200, obj.props.size - 1)
-    for (const key of obj.props.keys()) {
-      if (key === 'length')
-        continue
-      const index = arrayIndex(key)
-      if (index === null || index >= maxRows * layout.cols)
-        return undefined
-    }
+  if (layout?.cols === undefined)
+    return layout
+
+  let span = 0
+  for (const key of obj.props.keys()) {
+    if (key === 'length')
+      continue
+    const index = arrayIndex(key)
+    if (index === null)
+      return undefined // Named properties need the list's labels.
+    span = Math.max(span, index + 1)
   }
-  return layout
+  return boundedGridLayout(layout, span)
 }
 
 /**

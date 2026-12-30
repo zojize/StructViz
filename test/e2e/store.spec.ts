@@ -197,3 +197,50 @@ console.log(board[2], i);`)
   await page.getByTestId('btn-step').click()
   await checkBoard(true)
 })
+
+test('oversized grids show stored indices and recover their layout on Step Back', async ({ page }) => {
+  await openStore(page, `/** @viz-layout grid 3 */
+const board = [10, , 12];
+board[599] = 7;
+/** @viz-layout grid 1000 */
+const wide = [1, , 3];
+console.log(board.length);`)
+  const board = page.getByTestId('ds-item-#1')
+  const binding = page.getByTestId('ds-item-f0:board')
+  const third = board.locator('[data-field-addr="#1[2]"]')
+  await stepUntil(page, () => third.isVisible())
+  await expect(third).toHaveText('12')
+
+  async function cardsAreSeparate() {
+    const [a, b] = await Promise.all([board.boundingBox(), binding.boundingBox()])
+    return a && b && (a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y)
+  }
+  async function checkList() {
+    await expect(board).toContainText('Array[600]')
+    await expect(board.locator('[data-field-addr]')).toHaveCount(3)
+    await expect(third).toContainText('[2]')
+    await expect(board.locator('[data-field-addr="#1[599]"]')).toContainText('[599]')
+    await expect.poll(cardsAreSeparate).toBe(true)
+  }
+  await page.getByTestId('btn-step').click()
+  await checkList()
+  await page.getByTestId('btn-step-back').click()
+  await expect(board).toContainText('Array[3]')
+  await expect(third).toHaveText('12')
+  await expect.poll(cardsAreSeparate).toBe(true)
+
+  await binding.hover()
+  const box = (await binding.boundingBox())!
+  const transform = () => binding.evaluate(el => el.style.transform)
+  const original = await transform()
+  await page.mouse.down()
+  await page.mouse.move(box.x + 150, box.y + 40, { steps: 10 })
+  await page.mouse.up()
+  const dropped = await transform()
+  expect(dropped).not.toBe(original)
+  await page.getByTestId('btn-step').click()
+  await checkList()
+  expect(await transform()).toBe(dropped)
+  await page.getByTestId('btn-step').click()
+  await expect(page.getByTestId('ds-item-#2')).toContainText('[2]')
+})

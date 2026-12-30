@@ -54,21 +54,15 @@ const structFields = computed(() =>
   isStruct.value ? props.node.children().filter(c => c.kind !== 'padding') : [],
 )
 
-// ---- Grid layout (Task 8) — an array root the producer marked `layout.grid`
-//      renders as a 2D CSS grid rather than the flex column. ----
-
-/** This node is a grid-laid-out array. */
 const isGrid = computed(() => isArray.value && props.node.layout?.kind === 'grid')
-/** Flat grid: explicit column count, elements flow row-major. `undefined` ⇒
- *  nested-row mode (each element is a row). */
+/** Without an explicit column count each element supplies a row. */
 const gridCols = computed(() => props.node.layout?.cols)
 
-// A JavaScript array only exposes stored slots. CSS auto-placement would
-// slide every later cell into a hole and move it again when the gap fills.
-function gridPosition(cell: ValueNode) {
+// A missing slot has no child node. Place later cells by their array index.
+function gridPosition(path: ValueNode['path']) {
   const cols = gridCols.value
-  const index = cell.path[0]
-  if (!cols || props.node.loc.address !== null || typeof index !== 'number')
+  const index = path.at(-1)
+  if (!cols || typeof index !== 'number')
     return
   return { gridColumnStart: index % cols + 1, gridRowStart: Math.floor(index / cols) + 1 }
 }
@@ -151,7 +145,7 @@ function isRhs(n: ValueNode): boolean {
     <div
       v-for="cell in arrayElements"
       :key="cell.loc.key"
-      :style="gridPosition(cell)"
+      :style="gridPosition(cell.path)"
       class="flex items-baseline justify-center border border-gray-300/60 rounded-sm px-1 py-0.5 dark:border-gray-600/60"
       :class="[
         isHighlighted(cell) ? 'bg-blue-500/15' : '',

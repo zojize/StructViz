@@ -27,6 +27,8 @@ interface PlacementItem {
 interface RelayoutOptions<T extends PlacementItem> {
   contentEl: HTMLElement | null
   items: T[]
+  /** Cards the user has positioned by hand. */
+  fixedKeys: Set<string>
   /** Resolve a pointer item's target placement key, or undefined when null/dead. */
   pointerTargetKey: (item: T) => string | undefined
   /**
@@ -316,12 +318,25 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
       return null
     const els = o.contentEl.querySelectorAll<HTMLElement>('[data-place-key]')
     const measured = new Map<string, { w: number, h: number }>()
+    const grown: string[] = []
     for (const el of els) {
       const key = el.dataset.placeKey!
       const w = el.offsetWidth
       const h = el.offsetHeight
+      const previous = placement.getSize(key)
+      if (previous && (w > previous.w || h > previous.h))
+        grown.push(key)
       placement.setSize(key, w, h)
       measured.set(key, { w, h })
+    }
+
+    // A grid switching to a list can grow into its binding. Preserve dragged
+    // cards first, then make space for the cards that grew in place.
+    if (grown.length && o.fixedKeys.size)
+      placement.evictOverlapping(o.fixedKeys)
+    for (const key of grown) {
+      if (!o.fixedKeys.has(key))
+        placement.evictOverlapping(new Set([key]))
     }
 
     const graph = pointerGraph.value
@@ -384,7 +399,7 @@ export function useTreePlacement(opts: UseTreePlacementOptions) {
       if (placement.getPosition(item.key)) {
         // Already placed — relocate closer to target only if the improvement
         // exceeds the hysteresis threshold (prevents thrashing).
-        if (targetKey) {
+        if (targetKey && !o.fixedKeys.has(item.key)) {
           placement.tryRelocateNearer(item.key, size.w, size.h, {
             targetKey,
             extraSlots: gutterSlot(targetKey, size),

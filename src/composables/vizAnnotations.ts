@@ -105,3 +105,18 @@ export function parseLayoutAnnotation(comment: string): GridLayoutHint | null {
   }
   return { kind: 'grid' }
 }
+
+// With 42 × 24 px cell spacing, these limits keep a flat grid of small
+// values near 336 × 384 px at the canvas's minimum zoom (25%).
+const MAX_GRID_COLUMNS = 32
+const MAX_GRID_ROWS = 64
+
+/** Span ends at the last stored slot. Trailing holes create no grid rows. */
+export function boundedGridLayout(layout: GridLayoutHint | undefined, span: number): GridLayoutHint | undefined {
+  const cols = layout?.cols
+  if (cols === undefined)
+    return layout
+  if (!Number.isInteger(cols) || cols < 1 || cols > MAX_GRID_COLUMNS || span > cols * MAX_GRID_ROWS)
+    return undefined
+  return layout
+}
