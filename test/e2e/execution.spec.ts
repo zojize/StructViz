@@ -131,6 +131,33 @@ test('stepping back from a failed operation removes its partial writes and error
   await expect(back).toBeDisabled()
 })
 
+test('Step Back restores an argument write and removes its output before a failed constructor call', async ({ page }) => {
+  const step = await openProgram(page, 'javascript', `class Node {}
+let count = 0;
+const item = { \\u0076alue: 1_000 };
+{
+  function Node() {}
+  new (Node)(console.log(item.value, ++count), missing);
+}`)
+  const error = page.getByRole('alert').filter({ hasText: 'missing is not defined' })
+  const count = page.locator('[data-token-key="f0/f0:count"]')
+  const terminal = page.getByTestId('terminal-panel')
+  const checkFailure = async () => {
+    await expect(error).toBeVisible()
+    await expect(page.locator('.monaco-editor .view-lines .execution-error')).toHaveText('missing')
+    await expect(terminal).toContainText('1000 1')
+    await expect(count).toContainText('1')
+  }
+  await page.getByTestId('btn-run').click()
+  await checkFailure()
+  await page.getByTestId('btn-step-back').click()
+  await expect(error).toHaveCount(0)
+  await expect(terminal).toHaveCount(0)
+  await expect(count).toContainText('0')
+  await step.click()
+  await checkFailure()
+})
+
 test('Step Back pauses a run and follows the current program across edits and language switches', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('sim-speed', '1500'))
   const step = await openProgram(page, 'javascript', 'let n = 1; n++; n++;')

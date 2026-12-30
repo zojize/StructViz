@@ -134,7 +134,7 @@ function resolveName(context: JsContext, node: SyntaxNode, name = identifierName
 }
 
 // Tree-sitter gives undefined its own token, even as a parameter. At a
-// write or call site only a shadowing declaration can supply a target.
+// write site only a shadowing declaration can supply a target.
 function isBindingName(node: SyntaxNode, context?: JsContext): boolean {
   return node.type === 'identifier' || (node.type === 'undefined' && (!context || !!resolveName(context, node)))
 }
@@ -157,8 +157,7 @@ function resolveBinding(context: JsContext, name: string, node: SyntaxNode): Res
  * to the referenced object (`#id`). Shared by the plain identifier read and
  * object-literal shorthand (`{ x }` desugars to `{ x: x }`).
  */
-function readBinding(context: JsContext, name: string, node: SyntaxNode): JsValue {
-  const r = resolveBinding(context, name, node)
+function readBinding(context: JsContext, name: string, node: SyntaxNode, r = resolveBinding(context, name, node)): JsValue {
   if (!r && name === 'undefined')
     return UNDEFINED
   if (!r)
@@ -325,7 +324,7 @@ function propKeyOf(index: JsValue, heap: JsContext['heap']): string {
 }
 
 function accessTarget(node: SyntaxNode, field: 'object' | 'function'): SyntaxNode {
-  const target = node.childForFieldName(field)!
+  const target = ungroup(node.childForFieldName(field)!)
   // Calls inspect the callee directly, so check both obj?.m() and obj.m?.().
   const chain = node.childForFieldName('optional_chain')
     ?? (field === 'function' && target.childForFieldName('optional_chain'))
@@ -341,6 +340,18 @@ function ungroup(node: SyntaxNode): SyntaxNode {
   return inner
 }
 
+function* memberKey(node: SyntaxNode, receiver: JsValue, context: JsContext): Generator<void, JsValue> {
+  const property = node.childForFieldName('property')
+  if (property)
+    return identifierName(property)
+  // A computed key may call a function and suspend with no other reference
+  // to the receiver. Keep it alive for reads, writes and method calls alike.
+  context.pendingRoots.push([receiver])
+  const key = yield* evalExpr(node.childForFieldName('index')!, context)
+  context.pendingRoots.pop()
+  return key
+}
+
 // Capture the reference once. A plain assignment can fail at the store,
 // while an update must read the current value before evaluating its RHS.
 function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
@@ -351,26 +362,12 @@ function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, L
       return { kind: 'missing', name }
     return { kind: 'binding', name, binding: r.binding, frameId: r.frameId }
   }
-  switch (node.type) {
-    case 'member_expression': {
-      const objectNode = accessTarget(node, 'object')
-      const property = identifierName(node.childForFieldName('property')!)
-      const target = yield* evalExpr(objectNode, context)
-      return { kind: 'prop', receiver: target, key: property }
-    }
-    case 'subscript_expression': {
-      const objectNode = accessTarget(node, 'object')
-      const target = yield* evalExpr(objectNode, context)
-      // `target` is airborne while the index expression evaluates (it may
-      // yield): root a fresh receiver (`makeArr()[g()] = 1`) until the index lands.
-      context.pendingRoots.push([target])
-      const indexValue = yield* evalExpr(node.childForFieldName('index')!, context)
-      context.pendingRoots.pop()
-      return { kind: 'prop', receiver: target, key: indexValue }
-    }
-    default:
-      throw new JsUnsupportedError(`assignment target ${friendly(node)}`, node)
+  if (node.type === 'member_expression' || node.type === 'subscript_expression') {
+    const receiver = yield* evalExpr(accessTarget(node, 'object'), context)
+    const key = yield* memberKey(node, receiver, context)
+    return { kind: 'prop', receiver, key }
   }
+  throw new JsUnsupportedError(`assignment target ${friendly(node)}`, node)
 }
 
 /**
@@ -625,22 +622,10 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       context.pendingRoots.pop()
       return self
     }
-    case 'member_expression': {
-      const objectNode = accessTarget(node, 'object')
-      const property = identifierName(node.childForFieldName('property')!)
-      const target = yield* evalExpr(objectNode, context)
-      const value = readMember(target, property, node, heap)
-      readProperty(context, node, target, property, value)
-      return value
-    }
+    case 'member_expression':
     case 'subscript_expression': {
       const target = yield* evalExpr(accessTarget(node, 'object'), context)
-      // `target` is airborne while the index evaluates (it may yield); root a
-      // fresh receiver (`makeArr()[g()]`) so the read below sees a live object.
-      context.pendingRoots.push([target])
-      const index = yield* evalExpr(node.childForFieldName('index')!, context)
-      context.pendingRoots.pop()
-      const key = propKeyOf(index, heap)
+      const key = propKeyOf(yield* memberKey(node, target, context), heap)
       const value = readMember(target, key, node, heap)
       readProperty(context, node, target, key, value)
       return value
@@ -674,11 +659,36 @@ function readMember(target: JsValue, property: string, node: SyntaxNode, heap: J
 
 // Keep the resolved receiver, callee and earlier arguments live while a
 // later argument may suspend evaluation inside a nested call.
-function* appendArguments(nodes: SyntaxNode[], context: JsContext, roots: JsValue[]) {
+function* evalArguments(node: SyntaxNode, context: JsContext, ...roots: JsValue[]): Generator<void, JsValue[]> {
+  const start = roots.length
   context.pendingRoots.push(roots)
-  for (const arg of nodes)
-    roots.push(yield* evalExpr(arg, context))
+  for (const arg of node.childForFieldName('arguments')?.namedChildren ?? []) {
+    if (arg.type !== 'comment')
+      roots.push(yield* evalExpr(arg, context))
+  }
   context.pendingRoots.pop()
+  return start ? roots.slice(start) : roots
+}
+
+// Calls and construction both resolve the target before evaluating arguments.
+// Only after all arguments succeed do we check what can be invoked.
+function* prepareCall(node: SyntaxNode, target: SyntaxNode, context: JsContext) {
+  if (!isBindingName(target)) {
+    const value = yield* evalExpr(target, context)
+    const args = yield* evalArguments(node, context, value)
+    return { name: target.text, args }
+  }
+  const name = identifierName(target)
+  const resolved = resolveName(context, target, name)
+  if (!resolved && name !== 'undefined')
+    throw new JsReferenceError(name, node)
+  const definition = resolved && 'classDefinition' in resolved ? resolved.classDefinition : undefined
+  if (definition === null)
+    throw new JsTDZError(name, node)
+  const fn = resolved && 'fn' in resolved ? resolved.fn : undefined
+  const roots = resolved && 'binding' in resolved ? [readBinding(context, name, target, resolved)] : []
+  const args = yield* evalArguments(node, context, ...roots)
+  return { name, definition, fn, args }
 }
 
 function bindParameters(scope: JsScope, frameId: number, params: SyntaxNode[], args: JsValue[]): void {
@@ -689,91 +699,71 @@ function bindParameters(scope: JsScope, frameId: number, params: SyntaxNode[], a
   })
 }
 
+function* evalMethod(node: SyntaxNode, member: SyntaxNode, context: JsContext): Generator<void, JsValue> {
+  const objectNode = accessTarget(member, 'object')
+  const isConsole = objectNode.type === 'identifier' && identifierName(objectNode) === 'console' && !resolveName(context, objectNode)
+  const receiver = isConsole ? UNDEFINED : yield* evalExpr(objectNode, context)
+  const method = propKeyOf(yield* memberKey(member, receiver, context), context.heap)
+  if (isConsole) {
+    const args = yield* evalArguments(node, context)
+    if (method !== 'log')
+      throw new JsUnsupportedError(`console.${method}`, node)
+    const line = `${formatLogArgs(args, context.heap)}\n`
+    context.stdout += line
+    context.emit({ kind: 'stdout', text: line })
+    return UNDEFINED
+  }
+
+  const obj = isRef(receiver) ? context.heap.get(receiver.ref) : undefined
+  // Capture the method before an argument can replace the receiver or
+  // shadow its built-in. A missing field reads as undefined, unlike null.x.
+  const own = obj?.props.has(method)
+  if (obj?.kind !== 'array' || own || (method !== 'push' && method !== 'pop')) {
+    const callee = readMember(receiver, method, member, context.heap)
+    readProperty(context, member, receiver, method, callee)
+    yield* evalArguments(node, context, receiver, callee)
+    if (obj && !own && callee === UNDEFINED) {
+      if (obj.kind === 'array' && Object.hasOwn(Array.prototype, method))
+        throw new JsUnsupportedError(`array method .${method} (only .push and .pop are supported)`, node)
+      if (Object.hasOwn(Object.prototype, method))
+        throw new JsUnsupportedError(`method .${method}`, node)
+    }
+    throw new JsNotAFunctionError(member.text, node)
+  }
+
+  const args = yield* evalArguments(node, context, receiver)
+  const operand = member.childForFieldName('property') ?? member
+  const loc = heapLoc(obj.id)
+  if (method === 'push') {
+    if (arrayLength(obj) + args.length > 0xFFFFFFFF)
+      throw new JsInterpreterError('Invalid array length', node)
+    for (const value of args) {
+      const target: JsFieldTarget = { kind: 'field', loc, path: [arrayLength(obj)] }
+      arrayPush(obj, value)
+      recordWrite(context, operand, target)
+      if (isRef(value))
+        context.emit({ kind: 'ref', from: target, to: heapLoc(value.ref) })
+    }
+    return arrayLength(obj)
+  }
+  const len = arrayLength(obj)
+  if (len > 0) {
+    const target: JsFieldTarget = { kind: 'field', loc, path: [len - 1] }
+    recordRead(context, operand, target)
+    recordWrite(context, operand, target)
+  }
+  return arrayPop(obj)
+}
+
 function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
   const funcNode = accessTarget(node, 'function')
-  const argNodes = node.childForFieldName('arguments')!.namedChildren.filter(arg => arg.type !== 'comment')
-
-  if (funcNode.type === 'member_expression') {
-    const objectNode = funcNode.childForFieldName('object')!
-    const method = identifierName(funcNode.childForFieldName('property')!)
-    // console.log — `console` is not a variable, so special-case before eval.
-    if (objectNode.type === 'identifier' && identifierName(objectNode) === 'console' && !resolveName(context, objectNode)) {
-      if (method !== 'log')
-        throw new JsUnsupportedError(`console.${method}`, node)
-      const args: JsValue[] = []
-      yield* appendArguments(argNodes, context, args)
-      const line = `${formatLogArgs(args, context.heap)}\n`
-      context.stdout += line
-      context.emit({ kind: 'stdout', text: line })
-      return UNDEFINED
-    }
-    // Array methods: only .push / .pop are in the subset.
-    const receiver = yield* evalExpr(objectNode, context)
-    const obj = isRef(receiver) ? context.heap.get(receiver.ref) : undefined
-    // Resolve before evaluating arguments. An own field, even undefined,
-    // shadows the built-in, but a failed property read stops the call here.
-    if (!obj || obj.props.has(method)) {
-      const callee = readMember(receiver, method, funcNode, context.heap)
-      readProperty(context, funcNode, receiver, method, callee)
-      yield* appendArguments(argNodes, context, [receiver, callee])
-      throw new JsNotAFunctionError(`${objectNode.text}.${method}`, node)
-    }
-    if (obj.kind === 'array' && (method === 'push' || method === 'pop')) {
-      const roots: JsValue[] = [receiver]
-      yield* appendArguments(argNodes, context, roots)
-      const operand = funcNode.childForFieldName('property')!
-      const loc = heapLoc(obj.id)
-      if (method === 'push') {
-        if (arrayLength(obj) + roots.length - 1 > 0xFFFFFFFF)
-          throw new JsInterpreterError('Invalid array length', node)
-        for (let i = 1; i < roots.length; i++) {
-          const value = roots[i]
-          const target: JsFieldTarget = { kind: 'field', loc, path: [arrayLength(obj)] }
-          arrayPush(obj, value)
-          recordWrite(context, operand, target)
-          if (isRef(value))
-            context.emit({ kind: 'ref', from: target, to: heapLoc(value.ref) })
-        }
-        return arrayLength(obj)
-      }
-      const len = arrayLength(obj)
-      if (len > 0) {
-        const target: JsFieldTarget = { kind: 'field', loc, path: [len - 1] }
-        recordRead(context, operand, target)
-        recordWrite(context, operand, target)
-      }
-      return arrayPop(obj)
-    }
-    throw new JsUnsupportedError(
-      obj.kind === 'array'
-        ? `array method .${method} (only .push and .pop are supported)`
-        : `method .${method}`,
-      node,
-    )
-  }
-
-  if (!isBindingName(funcNode, context))
-    throw new JsUnsupportedError(`call of ${friendly(funcNode)}`, node)
-
-  const name = identifierName(funcNode)
-  const resolved = resolveName(context, funcNode, name)
-  if (!resolved)
-    throw new JsReferenceError(name, node)
-  if (!('fn' in resolved)) {
-    if ('classDefinition' in resolved && !resolved.classDefinition)
-      throw new JsTDZError(name, node)
-    const roots = 'binding' in resolved ? [readBinding(context, name, funcNode)] : []
-    yield* appendArguments(argNodes, context, roots)
+  if (funcNode.type === 'member_expression' || funcNode.type === 'subscript_expression')
+    return yield* evalMethod(node, funcNode, context)
+  const { name, fn, args } = yield* prepareCall(node, funcNode, context)
+  if (!fn)
     throw new JsNotAFunctionError(name, node)
-  }
-  const { fn } = resolved
-
   if (context.frames.length >= MAX_CALL_DEPTH)
     throw new JsInterpreterError('Maximum call stack size exceeded', node, 'runtime')
-
-  // Evaluate arguments in the caller's scope before binding the parameters.
-  const argVals: JsValue[] = []
-  yield* appendArguments(argNodes, context, argVals)
 
   const paramScope: JsScope = new Map()
   paramScope.source = fn.body.parent ?? undefined
@@ -781,7 +771,7 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   // global here would make calls from its helpers look like captures.
   if (context.globals.functions?.get(name) !== fn)
     paramScope.functions = new Map([[name, fn]])
-  bindParameters(paramScope, context.nextFrameId, fn.params, argVals)
+  bindParameters(paramScope, context.nextFrameId, fn.params, args)
 
   context.frames.push({ frameId: context.nextFrameId++, name, scopes: [paramScope], enclosingNames: fn.enclosingNames, pendingAccesses: [] })
   const completion = yield* execBlock(fn.body, context)
@@ -791,25 +781,12 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
 
 /** Construct one class instance; this stays rooted throughout yielding field writes. */
 function* constructInstance(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
-  const nameNode = node.childForFieldName('constructor')!
-  if (!isBindingName(nameNode, context))
-    throw new JsUnsupportedError(`new ${nameNode.text}`, node)
-  const name = identifierName(nameNode)
-  const resolved = resolveName(context, nameNode, name)
-  if (!resolved)
-    throw new JsReferenceError(name, node)
-  const argNodes = node.childForFieldName('arguments')?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
-  if (!('classDefinition' in resolved)) {
-    // Read the constructor first, but evaluate arguments before the type check.
-    if ('binding' in resolved) {
-      const value = readBinding(context, name, nameNode)
-      yield* appendArguments(argNodes, context, [value])
-    }
-    throw new JsInterpreterError(`${name} is not a constructor`, node, 'type')
-  }
-  const definition = resolved.classDefinition
+  const target = ungroup(node.childForFieldName('constructor')!)
+  const { name, definition, fn, args } = yield* prepareCall(node, target, context)
+  if (fn)
+    throw new JsUnsupportedError('function constructors (use a class)', node)
   if (!definition)
-    throw new JsTDZError(name, node)
+    throw new JsInterpreterError(`${name} is not a constructor`, node, 'type')
   if (context.frames.length >= MAX_CALL_DEPTH)
     throw new JsInterpreterError('Maximum call stack size exceeded', node)
   const ctor = definition.constructor
@@ -818,8 +795,6 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
     if (!isBindingName(param))
       throw new JsUnsupportedError(friendly(param), param)
   }
-  const roots: JsValue[] = []
-  yield* appendArguments(argNodes, context, roots)
   const object = context.heap.alloc('object')
   object.className = definition.name
   const self = { ref: object.id }
@@ -828,7 +803,7 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
   const frameId = context.nextFrameId++
   const scope: JsScope = new Map()
   scope.source = ctor
-  bindParameters(scope, frameId, params, roots)
+  bindParameters(scope, frameId, params, args)
   scope.set('this', { kind: 'const', value: self, initialized: true, loc: bindingLoc(frameId, 'this'), declaration: ctor })
   context.frames.push({ frameId, name: `${definition.name}.constructor`, scopes: [scope], enclosingNames: definition.enclosingNames, pendingAccesses: [] })
   const completion = yield* execBlock(ctor.childForFieldName('body')!, context)

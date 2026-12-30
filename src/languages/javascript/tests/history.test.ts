@@ -150,7 +150,13 @@ describe('execution history', () => {
     }
   })
 
-  it('replays a popped object and its output across a failed construction', async ({ onTestFinished }) => {
+  it.for([
+    ['const Node = stack[0]; new Node(take());', 'Node is not a constructor'],
+    ['const Node = stack[0]; new (Node)(take());', 'Node is not a constructor'],
+    ['function Node() {} new Node(take(), missing);', 'missing is not defined'],
+    ['const obj = {}; (obj.push)(take());', 'obj.push is not a function'],
+    ['stack.push = 0; (stack["push"])(take(), missing);', 'missing is not defined'],
+  ])('replays a popped object and its output across %s', async ([call, error], { onTestFinished }) => {
     const p = program(`
       class Node {}
       const stack = [{ value: 5 }, { value: 8 }];
@@ -159,7 +165,7 @@ describe('execution history', () => {
         console.log("removed", item.value);
         return item;
       }
-      { const Node = stack[0]; new Node(take()); }
+      { ${call} }
     `)
     onTestFinished(p.dispose)
     const { adapter, history } = p
@@ -168,8 +174,11 @@ describe('execution history', () => {
       adapter.step()
       states.push(inspect(adapter))
     }
-    expect(adapter.state.error?.message).toContain('Node is not a constructor')
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.state.error?.message).toContain(error)
     expect(adapter.state.stdout).toBe('removed 8\n')
+    expect(adapter.values!.at({ key: '#1[0]', address: null })?.display).toBe('#2')
+    expect(adapter.values!.at({ key: '#1[1]', address: null })).toBeNull()
     for (let step = states.length - 2; step >= 0; step--) {
       await history.seek(step)
       expect(inspect(adapter)).toEqual(states[step])
