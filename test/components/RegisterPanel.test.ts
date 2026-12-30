@@ -1,6 +1,6 @@
 import { enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import RegisterPanel from '~/components/MemoryMap/RegisterPanel.vue'
 import { byteLoc } from '~/language-support/contract/values'
 import { emptyEffects } from '~/language-support/effects'
@@ -9,7 +9,7 @@ import { mountWithAdapter } from './mountWithAdapter'
 enableAutoUnmount(afterEach)
 
 function mountPanel() {
-  const values: Record<string, number> = { $sp: -0x80000000, $s0: 0x80000010, $t0: 0, $t1: 0, $t2: 0 }
+  const values = reactive<Record<string, number>>({ $sp: -0x80000000, $s0: 0x80000010, $t0: 0, $t1: 0, $t2: 0 })
   const { wrapper, hover, lastStep } = mountWithAdapter(RegisterPanel, {
     registers: {
       info: Object.keys(values).map(name => ({ name, group: 'special', purpose: name })),
@@ -26,7 +26,7 @@ function mountPanel() {
   })
   const panel = wrapper.getComponent(RegisterPanel)
   const row = (name: string) => panel.get(`[data-testid="register-row-${name}"]`)
-  return { panel, row, hover, lastStep }
+  return { panel, row, hover, lastStep, values }
 }
 
 describe('register panel', () => {
@@ -37,21 +37,23 @@ describe('register panel', () => {
     expect(jump.attributes('type')).toBe('button')
     expect(jump.text()).toBe('0x80000000')
     expect(jump.attributes('aria-label')).toBe('Jump to 0x80000000 in memory')
-    expect(sp.get('[data-pointer-source="80000000"]').attributes('data-anchor-edge')).toBe('left')
+    expect(jump.attributes('data-anchor-edge')).toBe('left')
     expect(row('$s0').find('button').exists()).toBe(false)
     expect(row('$t0').find('button').exists()).toBe(false)
-    await sp.trigger('click')
+    await row('$s0').trigger('click')
     expect(panel.emitted('jumpTo')).toBeUndefined()
     await jump.trigger('click')
     expect(panel.emitted('jumpTo')).toEqual([[0x80000000]])
+    await sp.get('td').trigger('click')
+    expect(panel.emitted('jumpTo')).toEqual([[0x80000000], [0x80000000]])
   })
 
   it('previews the same memory arrow on keyboard focus and pointer hover', async () => {
     const { row, hover } = mountPanel()
     const sp = row('$sp')
     const jump = sp.get('button').element
-    const address = byteLoc(0x80000000)
-    const arrow = { source: address, sourceSize: 4, target: address }
+    const source = { key: jump.dataset.pointerSource, address: null }
+    const arrow = { source, sourceSize: 4, target: byteLoc(0x80000000) }
     jump.focus()
     expect(hover.pointerArrow.value).toEqual(arrow)
     jump.blur()
@@ -62,6 +64,33 @@ describe('register panel', () => {
     await sp.trigger('pointermove')
     expect(hover.pointerArrow.value).toEqual(arrow)
     await sp.trigger('pointerleave')
+    expect(hover.pointerArrow.value).toBeNull()
+  })
+
+  it('keeps the active register as the source when addresses match or change', async () => {
+    const { row, hover, values } = mountPanel()
+    values.$s0 = values.$sp
+    await nextTick()
+    const sp = row('$sp')
+    const saved = row('$s0')
+    const firstKey = sp.get('button').attributes('data-pointer-source')
+    const secondKey = saved.get('button').attributes('data-pointer-source')
+    expect(firstKey).toBeTruthy()
+    expect(secondKey).toBeTruthy()
+    expect(secondKey).not.toBe(firstKey)
+    await sp.trigger('pointermove')
+    expect(hover.pointerArrow.value?.source.key).toBe(firstKey)
+    saved.get('button').element.focus()
+    await sp.trigger('pointerleave')
+    expect(hover.pointerArrow.value?.source.key).toBe(secondKey)
+    expect(hover.pointerArrow.value?.target).toEqual(byteLoc(0x80000000))
+
+    values.$s0 = 0x80000004
+    await nextTick()
+    expect(hover.pointerArrow.value?.source.key).toBe(secondKey)
+    expect(hover.pointerArrow.value?.target).toEqual(byteLoc(0x80000004))
+    values.$s0 = 0
+    await nextTick()
     expect(hover.pointerArrow.value).toBeNull()
   })
 

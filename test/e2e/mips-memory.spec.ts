@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { sharedProgramUrl } from '../../src/language-support/sharedProgram'
 
@@ -82,7 +82,7 @@ test('MIPS follows register addresses in a data pane inserted beside the stack',
   const first = page.locator('[data-loc="10012000"]')
   const last = page.locator('[data-loc="10012400"]')
   await expect(first).toBeInViewport()
-  await page.getByTestId('register-row-$s1').getByRole('button').click()
+  await page.getByTestId('register-row-$s1').getByText('$s1', { exact: true }).click()
   await expect(last).toHaveText('63')
   await expect(last).toBeInViewport({ ratio: 1 })
   await page.getByTestId('register-row-$s0').getByRole('button').click()
@@ -125,4 +125,68 @@ main:
   await expect(firstByte).toHaveCount(0)
   await timeline.press('End')
   await expect(firstByte).toHaveText('00')
+})
+
+test('MIPS arrows start at the hovered or focused register when several hold the same address', async ({ page, baseURL }) => {
+  const code = `.data
+value: .word 42
+.text
+.globl main
+main:
+  la $a0, value
+  move $s0, $a0
+  move $s1, $a0
+  li $v0, 10
+  syscall`
+  await page.addInitScript(() => localStorage.setItem('sim-speed', '50'))
+  await page.goto(sharedProgramUrl(baseURL!, code, 'mips'))
+  await expect(page.getByTestId('btn-step')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
+  await page.getByTestId('btn-run').click()
+  const register = (name: string) => page.getByTestId(`register-row-${name}`).getByRole('button')
+  const first = register('$s0')
+  const second = register('$s1')
+  const byte = page.locator('[data-loc="10010000"]')
+  const arrow = page.locator('path[marker-end="url(#arrow-head-primary)"]')
+  await expect(second).toHaveText('0x10010000')
+  await expect(page.getByTestId('btn-run')).toBeVisible()
+  await expect(byte).toHaveText('2a')
+
+  async function expectArrowFrom(button: Locator) {
+    await expect(arrow).toHaveCount(1)
+    await expect.poll(async () => {
+      const from = (await button.boundingBox())!
+      const to = (await byte.boundingBox())!
+      const [tail, head] = await arrow.evaluate((path: SVGPathElement) =>
+        [0, path.getTotalLength()].map((distance) => {
+          const point = path.getPointAtLength(distance).matrixTransform(path.getScreenCTM()!)
+          return { x: point.x, y: point.y }
+        }))
+      return Math.max(
+        Math.abs(tail.x - from.x),
+        Math.abs(tail.y - (from.y + from.height / 2)),
+        Math.abs(head.x - (to.x + to.width / 2)),
+        Math.abs(head.y - (to.y + to.height / 2)),
+      )
+    }).toBeLessThan(2)
+  }
+
+  await first.hover()
+  await expect(register('$a0')).not.toBeInViewport()
+  await expectArrowFrom(first)
+  await second.hover()
+  await expectArrowFrom(second)
+  await page.mouse.move(0, 0)
+  await expect(arrow).toHaveCount(0)
+  await first.focus()
+  await expectArrowFrom(first)
+  await first.press('Tab')
+  await expect(second).toBeFocused()
+  await expectArrowFrom(second)
+  await page.locator('[data-overlay-clip-region]').evaluate(el => el.scrollTop = el.scrollHeight)
+  await expect(byte).not.toBeInViewport()
+  await first.focus()
+  await expect(byte).toBeInViewport()
+  await expectArrowFrom(first)
+  await first.blur()
+  await expect(arrow).toHaveCount(0)
 })

@@ -163,13 +163,13 @@ function jumpToAddress(addr: number) {
   nextTick(() => columnFor(region.id)?.scrollToAddress(addr))
 }
 
-// ---- Scroll-to-pointer-target ----
-// When the user hovers a pointer, scroll the column whose region contains
-// the target into view at that row. Geometry needs a byte-backed target —
-// addressless locs (object producers) have no row to scroll to, so skip.
-// Skip too if the user is hovering THAT column already (cursor anchor;
-// don't yank context).
-watch(() => hover.pointerArrow.value?.target.address, (target) => {
+// Switching between registers that share a target should reveal it again
+// after a manual scroll. Leave the column under the pointer in place.
+watch([
+  () => hover.pointerArrow.value?.source.key,
+  () => hover.pointerArrow.value?.target.key,
+], () => {
+  const target = hover.pointerArrow.value?.target.address
   if (target == null)
     return
   const src = hover.source.value

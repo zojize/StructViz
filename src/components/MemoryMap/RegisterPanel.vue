@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import type { Loc } from '~/language-support/contract/values'
+import { computed, watch } from 'vue'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
-import { byteLoc } from '~/language-support/contract/values'
+import { byteLoc, sameLoc } from '~/language-support/contract/values'
 import { useActiveAdapter } from '~/language-support/injection'
 
 const emit = defineEmits<{ jumpTo: [address: number] }>()
@@ -10,19 +11,20 @@ const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const { lastStepRegisters } = useStepHighlights()
 
-/** Registers have no byte address of their own. Use the pointee for both
- *  ends and let the overlay locate the tail via `data-pointer-source`.
- *  Use pointer movement or focus. Opening a pane can move a different row
- *  under a stationary pointer and fire pointerenter during the jump. */
-function previewRegister(r: Row) {
-  if (r.jumpTarget !== null && hover.pointerArrow.value?.target.address !== r.jumpTarget)
-    hover.setPointerArrow({ source: byteLoc(r.jumpTarget), sourceSize: 4, target: byteLoc(r.jumpTarget) })
+// Opening a pane can move a different row under a stationary pointer.
+// Preview on pointer movement or focus, and only clear the owning row.
+function previewRegister(row: Row) {
+  const { source, target } = row
+  if (!target)
+    return clearPreview(row)
+  const active = hover.pointerArrow.value
+  if (!active || !sameLoc(active.source, source) || !sameLoc(active.target, target))
+    hover.setPointerArrow({ source, sourceSize: 4, target })
 }
-function onRowLeave() {
-  // Leave must clear unconditionally (unlike enter): jumpTarget may have
-  // changed since the preview began, so re-reading it here could skip the
-  // clear and leave a stale arrow drawn; a no-op clear is harmless.
-  hover.setPointerArrow(null)
+
+function clearPreview(row: Row) {
+  if (hover.pointerArrow.value?.source.key === row.source.key)
+    hover.setPointerArrow(null)
 }
 
 interface Row {
@@ -33,9 +35,8 @@ interface Row {
   zero: boolean
   read: boolean
   written: boolean
-  jumpTarget: number | null
-  /** byteLoc key of jumpTarget — the `data-pointer-source` anchor value. */
-  jumpKey: string | null
+  source: Loc
+  target: Loc | null
 }
 interface Section { key: string, rows: Row[] }
 
@@ -57,7 +58,6 @@ const sections = computed<Section[]>(() => {
   const makeRow = (name: string, purpose: string): Row => {
     const v = registers.read(name)
     const u = v >>> 0
-    const jumpTarget = v !== 0 && inRegion(u) ? u : null
     return {
       name,
       purpose,
@@ -66,8 +66,9 @@ const sections = computed<Section[]>(() => {
       zero: v === 0,
       read: reads.has(name),
       written: writes.has(name),
-      jumpTarget,
-      jumpKey: jumpTarget !== null ? byteLoc(jumpTarget).key : null,
+      // Registers can hold the same pointer but occupy distinct locations.
+      source: { key: `register:${name}`, address: null },
+      target: v !== 0 && inRegion(u) ? byteLoc(u) : null,
     }
   }
   const out: Section[] = []
@@ -80,6 +81,18 @@ const sections = computed<Section[]>(() => {
     section.rows.push(makeRow(info.name, info.purpose))
   }
   return out
+})
+
+// Stepping or rewinding can change the address without a new input event.
+watch(sections, (groups) => {
+  const source = hover.pointerArrow.value?.source
+  if (!source)
+    return
+  for (const { rows } of groups) {
+    const active = rows.find(row => sameLoc(row.source, source))
+    if (active)
+      return previewRegister(active)
+  }
 })
 
 /** PC chip shown in the pane header — hex-formatted, null when the active
@@ -131,30 +144,26 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
               r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
               !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
               r.zero && !r.read && !r.written ? 'opacity-45' : '',
+              r.target ? 'cursor-pointer' : '',
             ]"
+            @click="r.target?.address != null && emit('jumpTo', r.target.address)"
             @pointermove="previewRegister(r)"
-            @pointerleave="onRowLeave()"
+            @pointerleave="clearPreview(r)"
           >
             <td class="py-0.5 pr-3" :class="{ 'operand-read': r.read }" :title="r.purpose">
               {{ r.name }}
             </td>
-            <!-- Jumpable rows stamp their hex value as the arrow's tail
-                 anchor; left edge, so the arrow leaves toward the memory
-                 columns sitting left of the register pane. -->
-            <td
-              class="py-0.5 pr-3"
-              :data-pointer-source="r.jumpKey ?? undefined"
-              :data-anchor-edge="r.jumpTarget !== null ? 'left' : undefined"
-            >
+            <td class="py-0.5 pr-3">
               <button
-                v-if="r.jumpTarget !== null"
+                v-if="r.target"
                 type="button"
+                :data-pointer-source="r.source.key"
+                data-anchor-edge="left"
                 class="cursor-pointer rounded-sm underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
                 :title="`Jump to ${r.hex} in memory`"
                 :aria-label="`Jump to ${r.hex} in memory`"
                 @focus="previewRegister(r)"
-                @blur="onRowLeave()"
-                @click="emit('jumpTo', r.jumpTarget)"
+                @blur="clearPreview(r)"
               >
                 {{ r.hex }}
               </button>
