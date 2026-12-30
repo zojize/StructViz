@@ -360,21 +360,55 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
   const seenNoise = new Set<string>()
   const stderrLines: string[] = []
   const kernelLines: string[] = []
+  function appendOutput(text: string, stderr = false) {
+    if (!text)
+      return
+    output += text
+    if (!stderr)
+      batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text })
+  }
+
+  // Emscripten keeps the entire line in the tty until its print callback
+  // returns. Decode only new bytes, even when a character spans instructions.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  let pendingBytes = 0
+  function decodeLine(mode: 'partial' | 'flush') {
+    const bytes = window.FS?.getStream(1)?.tty?.output ?? []
+    const stream = mode === 'partial'
+    if (stream && bytes.length <= pendingBytes)
+      return ''
+    const text = decoder.decode(Uint8Array.from(bytes.slice(pendingBytes)), { stream })
+    pendingBytes = stream ? bytes.length : 0
+    return text
+  }
+
   function writeOutput(text: string, stderr: boolean) {
     if (disposed)
       return
+    const { pc, registers } = timeline.current
+    const kernel = (pc ?? 0) >= 0x80000000
+    // Print string, print character and write to stdout can emit a bare newline.
+    const syscall = registers[2]
+    const writesToTerminal = syscall === 4 || syscall === 11 || (syscall === 15 && registers[4] === 1)
+    const printing = writesToTerminal && pc !== null && /\bsyscall\b/.test(pcToDisasm.get(pc)?.split(';')[0] ?? '')
+    if (!stderr && (pendingBytes || printing)) {
+      if (pendingBytes)
+        text = decodeLine('flush')
+      if (!kernel) {
+        // JsSpim adds a newline to flush stdout on exit. Only keep newlines
+        // that came from an instruction writing to the terminal.
+        appendOutput(printing ? `${text}\n` : text)
+        return
+      }
+    }
     // Terminal deduplication must not hide a fault from the current instruction.
     if (stderr)
       stderrLines.push(...text.split('\n'))
-    else if ((timeline.current.pc ?? 0) >= 0x80000000)
+    else if (kernel)
       kernelLines.push(...text.split('\n'))
     const filtered = filterSpimOutput(text, seenNoise)
-    if (!filtered.length)
-      return
-    const joined = `${filtered.join('\n')}\n`
-    output += joined
-    if (!stderr)
-      batch.push({ seq: nextSeq++, at: null, kind: 'stdout', text: joined })
+    if (filtered.length)
+      appendOutput(`${filtered.join('\n')}\n`, stderr)
   }
   activeSinks = {
     print: text => writeOutput(text, false),
@@ -579,6 +613,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
     loading = false
     timeline = createInstructionHistory(firstInstruction())
     output = ''
+    decoder.decode()
+    pendingBytes = 0
     seenNoise.clear()
     stderrLines.length = 0
     kernelLines.length = 0
@@ -707,6 +743,9 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       error = caughtError(e, 'runtime')
     }
 
+    // Kernel diagnostics must stay buffered for whole-line filtering.
+    if ((previous.pc ?? 0) < 0x80000000)
+      appendOutput(decodeLine('partial'))
     const pc = module.getSpecialRegVals()[0] >>> 0
     const registers = module.getGeneralRegVals().slice()
     const disasm = previous.pc !== null ? pcToDisasm.get(previous.pc) : undefined

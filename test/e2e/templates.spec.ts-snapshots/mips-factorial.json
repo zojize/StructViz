@@ -2,7 +2,7 @@
   "halted": true,
   "pc": "0x0040004c",
   "pausedAtLine": 21,
-  "stdout": "5! = 120\n",
+  "stdout": "5! = 120",
   "registers": {
     "$zero": "0x00000000",
     "$at": "0x00000000",

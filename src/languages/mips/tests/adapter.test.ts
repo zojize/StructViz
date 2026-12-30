@@ -54,11 +54,12 @@ async function harness(throwOnStep = false) {
     })
     return node
   })
-  vi.stubGlobal('FS', { getStream: () => undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
+  const tty = { input: [] as number[], output: [] as number[] }
+  vi.stubGlobal('FS', { getStream: (fd: number) => fd === 1 ? { tty } : undefined, open: () => ({}), write: (_stream: unknown, bytes: Uint8Array) => bytes.length, close: () => {} })
   const code = shallowRef('li $t0, 42\nsw $t0, 0($sp)\nsyscall')
   const adapter = useJsSpimAdapter(code)
   const source = adapter.source!
-  return { adapter, source, code, machine, load: () => script.promise.then(finish => finish()), output: () => sinks }
+  return { adapter, source, code, machine, tty, load: () => script.promise.then(finish => finish()), output: () => sinks }
 }
 
 async function preparedHarness() {
@@ -67,6 +68,16 @@ async function preparedHarness() {
   await context.load()
   await ready
   return context
+}
+
+async function atSyscall(syscall: number) {
+  const context = await preparedHarness()
+  const { machine } = context
+  const pc = machine.getSpecialRegVals()[0]
+  machine.getUserText = () => `[0x${pc.toString(16)}] 0x0000000c syscall ; 3: syscall`
+  const registers = machine.getGeneralRegVals()
+  registers[2] = syscall
+  return { ...context, registers }
 }
 
 describe('assembler and runtime diagnostics', () => {
@@ -147,7 +158,7 @@ describe('assembler and runtime diagnostics', () => {
   })
 
   it('recognizes the halting kernel exception even if the user printed the same text', async ({ onTestFinished }) => {
-    const { adapter, machine, output } = await preparedHarness()
+    const { adapter, machine, output, tty } = await preparedHarness()
     onTestFinished(adapter.dispose)
     const message = 'Exception 6  [Bad instruction address]'
     vi.spyOn(machine, 'step').mockImplementationOnce(() => {
@@ -155,6 +166,10 @@ describe('assembler and runtime diagnostics', () => {
       machine.getSpecialRegVals()[0] = 0x800001F8
       return 1
     }).mockImplementationOnce(() => {
+      tty.output = [...new TextEncoder().encode('  Exception ')]
+      return 1
+    }).mockImplementationOnce(() => {
+      tty.output = []
       output().print(`  ${message} `)
       output().printErr('Execution finished')
       return 0
@@ -162,6 +177,8 @@ describe('assembler and runtime diagnostics', () => {
     adapter.init()
     expect(adapter.step().done).toBe(false)
     expect(adapter.state.error).toBeNull()
+    expect(adapter.step().done).toBe(false)
+    expect(adapter.state.stdout).toBe(`${message}\n`)
     expect(adapter.step().done).toBe(true)
     expect(adapter.state.error).toEqual({ kind: 'runtime', message, at: null })
     expect(adapter.recentEvents.value.at(-1)).toMatchObject({ kind: 'error', errorKind: 'runtime' })
@@ -397,6 +414,114 @@ describe('instruction history', () => {
     expect(adapter.state.currentLocation).toEqual({ line: 1 })
     adapter.step()
     expect(adapter.state.currentLocation).toEqual({ line: 2 })
+  })
+
+  it.for([4, 15])('preserves blank and space-only lines from syscall %i without adding an exit line', async (syscall, { onTestFinished }) => {
+    const { adapter, machine, output, registers } = await atSyscall(syscall)
+    onTestFinished(adapter.dispose)
+    if (syscall === 15)
+      registers[4] = 1
+    const execute = vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        for (const line of ['Header', '', '   ', 'Footer'])
+          output().print(line)
+        registers[2] = 11
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('')
+        registers[2] = 10
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('')
+        output().printErr('Execution finished')
+        return 0
+      })
+    adapter.init()
+    const lines = 'Header\n\n   \nFooter\n'
+    const expected = [lines, `${lines}\n`, `${lines}\n`]
+    for (let pass = 0; pass < 2; pass++) {
+      await adapter.history!.seek(0)
+      expect(adapter.state.stdout).toBe('')
+      for (const text of expected) {
+        adapter.step()
+        expect(adapter.state.stdout).toBe(text)
+      }
+    }
+    expect(execute).toHaveBeenCalledTimes(3)
+    expect(adapter.recentEvents.value.filter(e => e.kind === 'stdout').map(e => e.text).join('')).toBe(expected.at(-1))
+  })
+
+  it('shows complete UTF-8 characters on their print steps without an extra event on exit', async ({ onTestFinished }) => {
+    const { adapter, machine, output, tty, registers } = await atSyscall(4)
+    onTestFinished(adapter.dispose)
+    const execute = vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        tty.output.push(65, 32, 0xE2)
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        tty.output.push(0x82, 0xAC)
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        tty.output.push(32, 51)
+        output().print('A € 3')
+        tty.output = [66]
+        registers[2] = 10
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        output().print('B')
+        tty.output = []
+        return 0
+      })
+    adapter.init()
+    const expected = ['', 'A ', 'A €', 'A € 3\nB', 'A € 3\nB']
+    for (const text of expected.slice(1)) {
+      adapter.step()
+      expect(adapter.state.stdout).toBe(text)
+    }
+    for (let i = expected.length - 2; i >= 0; i--) {
+      await adapter.history!.seek(i)
+      expect(adapter.state.stdout).toBe(expected[i])
+    }
+    for (const text of expected.slice(1)) {
+      adapter.step()
+      expect(adapter.state.stdout).toBe(text)
+    }
+    expect(execute).toHaveBeenCalledTimes(4)
+    const printed = adapter.recentEvents.value.filter(event => event.kind === 'stdout')
+    expect(printed.map(event => event.text)).toEqual(['A ', '€', ' 3\n', 'B'])
+  })
+
+  it.for([10, 11])('finishes an incomplete UTF-8 sequence exactly once when syscall %i flushes the line', async (syscall, { onTestFinished }) => {
+    const { adapter, machine, output, tty, registers } = await atSyscall(11)
+    onTestFinished(adapter.dispose)
+    vi.spyOn(machine, 'step')
+      .mockImplementationOnce(() => {
+        tty.output.push(0xE2)
+        registers[2] = syscall
+        registers[4] = 10
+        return 1
+      })
+      .mockImplementationOnce(() => {
+        // JsSpim decodes the lone byte as U+2000 before clearing the tty.
+        output().print('\u2000')
+        tty.output = []
+        return syscall === 10 ? 0 : 1
+      })
+    adapter.init()
+    adapter.step()
+    expect(adapter.state.stdout).toBe('')
+    adapter.step()
+    const expected = syscall === 10 ? '\uFFFD' : '\uFFFD\n'
+    expect(adapter.state.stdout).toBe(expected)
+    await adapter.history!.seek(1)
+    expect(adapter.state.stdout).toBe('')
+    adapter.step()
+    expect(adapter.state.stdout).toBe(expected)
   })
 
   it('restores register, output, memory, breakpoint and halt states without repeating syscalls', async ({ onTestFinished }) => {
