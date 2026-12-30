@@ -21,7 +21,7 @@ async function edit(page: Page, text: string) {
 
 async function choose(page: Page, name: string) {
   await page.getByTestId('template-picker').click()
-  await page.getByRole('button', { name, exact: true }).click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
   await ready(page)
 }
 
@@ -110,15 +110,15 @@ test('the keyboard can switch programs and dismiss the picker without moving foc
   await page.addInitScript(() => localStorage.setItem('draft:cpp', 'int local;'))
   await page.goto(sharedProgramUrl(baseURL!, 'int linked;', 'cpp'))
   await ready(page)
-  const trigger = page.getByTestId('template-picker').getByRole('button').first()
+  const trigger = page.getByTestId('template-picker').getByRole('button')
   await trigger.focus()
   await page.keyboard.press('ArrowDown')
-  await expect(page.getByRole('button', { name: 'My draft', exact: true })).toBeFocused()
+  await expect(page.getByRole('menuitem', { name: 'My draft', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.locator('.monaco-editor .view-lines')).toHaveText('int local;')
   await expect(trigger).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await expect(page.getByRole('button', { name: 'Shared program', exact: true })).toBeFocused()
+  await expect(page.getByRole('menuitem', { name: 'Shared program', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await expect(trigger).toBeFocused()
@@ -137,7 +137,7 @@ test.describe('phone picker', () => {
     const binding = page.locator('[data-token-key="f0/f0:item"]')
     await expect(binding).toBeVisible()
     await page.getByTestId('template-picker').tap()
-    const personal = page.getByRole('button', { name: 'My draft', exact: true })
+    const personal = page.getByRole('menuitem', { name: 'My draft', exact: true })
     await expect(personal).toBeInViewport({ ratio: 1 })
     await expect.poll(async () => (await personal.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     await personal.tap()

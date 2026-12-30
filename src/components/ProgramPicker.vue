@@ -2,7 +2,7 @@
 import type { TemplateCatalog } from '~/language-support/definition'
 import type { ProgramSource } from '~/language-support/useProgramDrafts'
 import { onClickOutside } from '@vueuse/core'
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
 import { sectionize } from '~/composables/templateSections'
 
 const props = defineProps<{
@@ -17,6 +17,7 @@ const emit = defineEmits<{
 }>()
 
 const open = shallowRef(false)
+const menuId = useId()
 const picker = useTemplateRef<HTMLElement>('template-picker')
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
@@ -30,15 +31,18 @@ function select(source: ProgramSource) {
   close()
 }
 
-async function moveFocus(direction: 1 | -1) {
+async function moveFocus(direction: 1 | -1 | 'first' | 'last') {
   open.value = true
   await nextTick()
-  const items = Array.from(menu.value?.querySelectorAll('button') ?? [])
+  const items = Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
   if (!items.length)
     return
   const index = items.findIndex(item => item === document.activeElement)
-  const start = index === -1 && direction === -1 ? 0 : index
-  items[(start + direction + items.length) % items.length].focus()
+  if (direction === 'first' || direction === 'last' || index === -1) {
+    items[direction === 'last' || direction === -1 ? items.length - 1 : 0].focus()
+    return
+  }
+  items[(index + direction + items.length) % items.length].focus()
 }
 
 function leavePicker(event: FocusEvent) {
@@ -47,6 +51,8 @@ function leavePicker(event: FocusEvent) {
 }
 
 function close() {
+  if (!open.value)
+    return
   open.value = false
   trigger.value?.focus()
 }
@@ -63,11 +69,13 @@ function close() {
     @focusout="leavePicker"
   >
     <button
-      ref="trigger"
+      ref="trigger" type="button"
+      aria-haspopup="menu"
+      :aria-controls="open ? menuId : undefined"
       :aria-expanded="open"
       class="max-w-full flex items-center gap-1.5 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium transition-all dark:bg-white/5"
       :class="open ? 'text-vitesse-light dark:text-emerald-300' : 'text-gray-600 dark:text-gray-400'"
-      @click.stop="open = !open"
+      @click.stop="open ? close() : moveFocus('first')"
     >
       <div class="i-carbon-code text-[0.85em]" />
       <span class="[overflow-wrap:anywhere] min-w-0">{{ title }}</span>
@@ -81,8 +89,12 @@ function close() {
     >
       <div
         v-if="open"
+        :id="menuId"
         ref="menu"
-        class="absolute left-0 top-full z-20 mt-1 max-h-80 min-w-40 overflow-y-auto border border-gray-200 rounded-lg bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
+        role="menu" aria-label="Programs"
+        class="absolute left-0 top-full z-20 mt-1 max-h-80 max-w-[calc(100vw-1rem)] min-w-40 overflow-y-auto border border-gray-200 rounded-lg bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
+        @keydown.home.prevent="moveFocus('first')"
+        @keydown.end.prevent="moveFocus('last')"
       >
         <div
           v-if="hasDraft || hasShared"
@@ -90,6 +102,7 @@ function close() {
         >
           <button
             v-if="hasDraft"
+            type="button" role="menuitem" tabindex="-1"
             class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
             @click="select({ kind: 'draft' })"
           >
@@ -98,6 +111,7 @@ function close() {
           </button>
           <button
             v-if="hasShared"
+            type="button" role="menuitem" tabindex="-1"
             class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
             @click="select({ kind: 'shared' })"
           >
@@ -113,18 +127,18 @@ function close() {
             {{ section.title }}
           </div>
           <button
-            v-for="name in section.names"
-            :key="name"
+            v-for="name in section.names" :key="name"
+            type="button" role="menuitem" tabindex="-1"
             :data-testid="`template-${name}`"
             :aria-current="selectedTemplateName === name ? 'true' : undefined"
-            class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
+            class="[overflow-wrap:anywhere] w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
             :class="selectedTemplateName === name
               ? 'text-vitesse-light dark:text-emerald-300 bg-vitesse/5'
               : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
             @click="select({ kind: 'template', name })"
           >
             <div
-              class="h-1.5 w-1.5 rounded-full"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
               :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
             />
             {{ name }}
@@ -134,3 +148,11 @@ function close() {
     </Transition>
   </div>
 </template>
+
+<style scoped>
+@media (pointer: coarse) {
+  button {
+    min-block-size: 44px;
+  }
+}
+</style>

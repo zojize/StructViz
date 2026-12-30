@@ -64,7 +64,13 @@ const dropdownRegions = computed(() =>
   allRegions.value.filter(r => hiddenIds.value.has(r.id)),
 )
 
-const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
+const columnRefs = useTemplateRef<InstanceType<typeof ByteColumn>[]>('column-refs')
+
+// A reopened column can mount between two existing panes. Template refs
+// follow mount order, which need not match the visible region order.
+function columnFor(id: string) {
+  return columnRefs.value?.find(column => column.regionId === id)
+}
 
 const initialScrollByRegionId = shallowRef<Record<string, number>>({})
 
@@ -154,29 +160,25 @@ function jumpToAddress(addr: number) {
     return
   if (hiddenIds.value.has(region.id))
     openRegion(region.id)
-  nextTick(() => {
-    const idx = visibleRegions.value.findIndex(r => r.id === region.id)
-    columnRefs.value?.[idx]?.scrollToAddress(addr)
-  })
+  nextTick(() => columnFor(region.id)?.scrollToAddress(addr))
 }
 
-// ---- Scroll-to-pointer-target ----
-// When the user hovers a pointer, scroll the column whose region contains
-// the target into view at that row. Geometry needs a byte-backed target —
-// addressless locs (object producers) have no row to scroll to, so skip.
-// Skip too if the user is hovering THAT column already (cursor anchor;
-// don't yank context).
-watch(() => hover.pointerArrow.value?.target.address, (target) => {
+// Switching between registers that share a target should reveal it again
+// after a manual scroll. Leave the column under the pointer in place.
+watch([
+  () => hover.pointerArrow.value?.source.key,
+  () => hover.pointerArrow.value?.target.key,
+], () => {
+  const target = hover.pointerArrow.value?.target.address
   if (target == null)
     return
   const src = hover.source.value
-  for (let i = 0; i < visibleRegions.value.length; i++) {
-    const region = visibleRegions.value[i]
+  for (const region of visibleRegions.value) {
     if (target < region.base || target >= region.base + region.size)
       continue
     if (src === `byte-${region.id}`)
       return
-    columnRefs.value?.[i]?.scrollToAddress(target)
+    columnFor(region.id)?.scrollToAddress(target)
     return
   }
 })

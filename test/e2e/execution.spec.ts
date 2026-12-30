@@ -150,7 +150,7 @@ test('Step Back pauses a run and follows the current program across edits and la
   await step.click()
   await expect(back).toBeEnabled()
   await page.getByTestId('template-picker').click()
-  await page.getByRole('button', { name: 'scope-layers', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'scope-layers', exact: true }).click()
   await expect(back).toBeDisabled()
   await expect(timeline(page)).toHaveAttribute('max', '0')
   await step.click()

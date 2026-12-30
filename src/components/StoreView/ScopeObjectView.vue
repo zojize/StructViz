@@ -51,7 +51,7 @@ const { accessAttributes } = useStatementHighlights()
                   <span class="text-slate-600 dark:text-slate-300">{{ scopeRoles.get(scope.key) ?? scope.kind }}</span>
                 </header>
                 <button
-                  v-for="node in scopeEntries(scope)" :key="node.loc.key" class="store-binding" :data-testid="`binding-${node.loc.key}`" :aria-label="`${scope.label}: ${node.label} = ${node.display}`"
+                  v-for="node in scopeEntries(scope)" :key="node.loc.key" type="button" class="store-binding" :data-testid="`binding-${node.loc.key}`" :aria-label="`${scope.label}: ${node.label} = ${node.display}`"
                   :data-return-value="node === scope.returnValue || undefined"
                   :data-shared-reference="inspection.sharesTarget(node) || undefined"
                   v-bind="accessAttributes(node)" :aria-pressed="inspection.pinned.value?.key === node.loc.key"

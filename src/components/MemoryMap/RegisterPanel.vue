@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import type { Loc } from '~/language-support/contract/values'
+import { computed, watch } from 'vue'
 import { useHoverHighlight } from '~/composables/useHoverHighlight'
 import { useStepHighlights } from '~/composables/useStepHighlights'
-import { byteLoc } from '~/language-support/contract/values'
+import { byteLoc, sameLoc } from '~/language-support/contract/values'
 import { useActiveAdapter } from '~/language-support/injection'
 
 const emit = defineEmits<{ jumpTo: [address: number] }>()
@@ -10,22 +11,20 @@ const adapter = useActiveAdapter()
 const hover = useHoverHighlight()
 const { lastStepRegisters } = useStepHighlights()
 
-/** Hovering a jumpable row draws an arrow from its hex value to the byte
- *  cell it addresses. `source === target` — the register file isn't part
- *  of the address space, so the register's value is both the arrow's
- *  identity and its destination; the overlay resolves the tail via this
- *  row's `data-pointer-source` stamp (the byteLoc key) before falling back
- *  to the byte cell. No setHover here: the arrow is the affordance,
- *  cross-view cell highlighting stays out of it. */
-function onRowEnter(r: Row) {
-  if (r.jumpTarget !== null)
-    hover.setPointerArrow({ source: byteLoc(r.jumpTarget), sourceSize: 4, target: byteLoc(r.jumpTarget) })
+// Opening a pane can move a different row under a stationary pointer.
+// Preview on pointer movement or focus, and only clear the owning row.
+function previewRegister(row: Row) {
+  const { source, target } = row
+  if (!target)
+    return clearPreview(row)
+  const active = hover.pointerArrow.value
+  if (!active || !sameLoc(active.source, source) || !sameLoc(active.target, target))
+    hover.setPointerArrow({ source, sourceSize: 4, target })
 }
-function onRowLeave() {
-  // Leave must clear unconditionally (unlike enter): jumpTarget may have
-  // changed since pointerenter, so re-reading it here could skip the
-  // clear and leave a stale arrow drawn; a no-op clear is harmless.
-  hover.setPointerArrow(null)
+
+function clearPreview(row: Row) {
+  if (hover.pointerArrow.value?.source.key === row.source.key)
+    hover.setPointerArrow(null)
 }
 
 interface Row {
@@ -36,9 +35,8 @@ interface Row {
   zero: boolean
   read: boolean
   written: boolean
-  jumpTarget: number | null
-  /** byteLoc key of jumpTarget — the `data-pointer-source` anchor value. */
-  jumpKey: string | null
+  source: Loc
+  target: Loc | null
 }
 interface Section { key: string, rows: Row[] }
 
@@ -60,7 +58,6 @@ const sections = computed<Section[]>(() => {
   const makeRow = (name: string, purpose: string): Row => {
     const v = registers.read(name)
     const u = v >>> 0
-    const jumpTarget = v !== 0 && inRegion(u) ? u : null
     return {
       name,
       purpose,
@@ -69,8 +66,9 @@ const sections = computed<Section[]>(() => {
       zero: v === 0,
       read: reads.has(name),
       written: writes.has(name),
-      jumpTarget,
-      jumpKey: jumpTarget !== null ? byteLoc(jumpTarget).key : null,
+      // Registers can hold the same pointer but occupy distinct locations.
+      source: { key: `register:${name}`, address: null },
+      target: v !== 0 && inRegion(u) ? byteLoc(u) : null,
     }
   }
   const out: Section[] = []
@@ -83,6 +81,18 @@ const sections = computed<Section[]>(() => {
     section.rows.push(makeRow(info.name, info.purpose))
   }
   return out
+})
+
+// Stepping or rewinding can change the address without a new input event.
+watch(sections, (groups) => {
+  const source = hover.pointerArrow.value?.source
+  if (!source)
+    return
+  for (const { rows } of groups) {
+    const active = rows.find(row => sameLoc(row.source, source))
+    if (active)
+      return previewRegister(active)
+  }
 })
 
 /** PC chip shown in the pane header — hex-formatted, null when the active
@@ -98,19 +108,17 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
 
 <template>
   <div class="min-h-0 flex flex-1 flex-col">
-    <!-- Pane header: Registers label + PC chip + halted badge. Kept
-         visually identical to the pre-extraction ByteMap header. -->
-    <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900">
+    <div class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-2 border-b border-gray-200 rounded-t-lg bg-gray-50 px-1 py-1.5 dark:border-gray-700 dark:bg-gray-900 sm:px-2">
       <span class="text-[10px] text-gray-500 font-semibold tracking-wide uppercase dark:text-gray-400">
         Registers
       </span>
-      <div v-if="pcHex !== null" class="flex items-center gap-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
+      <div v-if="pcHex !== null" class="[overflow-wrap:anywhere] flex flex-wrap items-center gap-x-1.5 text-[10px] text-gray-600 font-mono dark:text-gray-400">
         <span>PC={{ pcHex }}<span v-if="currentLine !== undefined" class="text-gray-400 dark:text-gray-500"> · L{{ currentLine }}</span></span>
         <span v-if="halted" class="rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600 tracking-wide uppercase dark:bg-gray-700 dark:text-gray-300">halted</span>
       </div>
     </div>
 
-    <div class="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
+    <div class="[container-type:inline-size] scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-1">
       <!-- One table (not one per section) so column x-positions stay
            consistent across every section — the five groups read as a
            single register file rather than five disconnected tables. -->
@@ -135,29 +143,30 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
             :class="[
               r.written ? 'bg-blue-500/15 dark:bg-blue-500/20' : '',
               !r.written && r.read ? 'bg-green-500/10 dark:bg-green-500/15' : '',
-              r.zero ? 'opacity-45' : '',
-              r.jumpTarget !== null ? 'cursor-pointer' : '',
+              r.zero && !r.read && !r.written ? 'opacity-45' : '',
+              r.target ? 'cursor-pointer' : '',
             ]"
-            @click="r.jumpTarget !== null && emit('jumpTo', r.jumpTarget)"
-            @pointerenter="onRowEnter(r)"
-            @pointerleave="onRowLeave()"
+            @click="r.target?.address != null && emit('jumpTo', r.target.address)"
+            @pointermove="previewRegister(r)"
+            @pointerleave="clearPreview(r)"
           >
             <td class="py-0.5 pr-3" :class="{ 'operand-read': r.read }" :title="r.purpose">
               {{ r.name }}
             </td>
-            <!-- Jumpable rows stamp their hex value as the arrow's tail
-                 anchor; left edge, so the arrow leaves toward the memory
-                 columns sitting left of the register pane. -->
-            <td
-              class="py-0.5 pr-3"
-              :data-pointer-source="r.jumpKey ?? undefined"
-              :data-anchor-edge="r.jumpTarget !== null ? 'left' : undefined"
-            >
-              <span
-                v-if="r.jumpTarget !== null"
-                class="underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
+            <td class="py-0.5 pr-3">
+              <button
+                v-if="r.target"
+                type="button"
+                :data-pointer-source="r.source.key"
+                data-anchor-edge="left"
+                class="cursor-pointer rounded-sm underline decoration-gray-400 underline-offset-2 decoration-dotted dark:decoration-gray-500"
                 :title="`Jump to ${r.hex} in memory`"
-              >{{ r.hex }}</span>
+                :aria-label="`Jump to ${r.hex} in memory`"
+                @focus="previewRegister(r)"
+                @blur="clearPreview(r)"
+              >
+                {{ r.hex }}
+              </button>
               <span v-else>{{ r.hex }}</span>
             </td>
             <td class="py-0.5 text-right text-gray-400 dark:text-gray-500">
@@ -169,3 +178,22 @@ const currentLine = computed(() => adapter.value.state.currentLocation?.line)
     </div>
   </div>
 </template>
+
+<style scoped>
+@container (max-width: 8rem) {
+  td:not(:only-child) {
+    display: block;
+    padding-inline-end: 0;
+  }
+}
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+</style>
