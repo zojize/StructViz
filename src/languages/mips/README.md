@@ -6,7 +6,11 @@ runtime output. `helpers.ts` holds simulator translation helpers. `source.ts`
 produces source ranges and labels for foreign code; `editor.ts` registers syntax
 highlighting. `templates/` owns assembly examples and their catalog.
 
-The editor follows the program counter. The register panel displays explicit
+The editor follows the program counter. All instructions in a pseudo-instruction
+expansion share its source line. The startup handler has its own listing unless
+the program places instructions there with an explicit `.text` address.
+
+The register panel displays explicit
 general-purpose inputs of recognized decoded instructions and register changes
 from the previous step. A register can be both read and changed. Implicit
 operands and unrecognized instructions provide no read information.

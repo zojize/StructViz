@@ -10,7 +10,7 @@ function userDataView(words: Int32Array) {
 
 function simulator(throwOnStep = false) {
   const registers = new Int32Array(32)
-  const specials = new Int32Array([0x400000])
+  const specials = new Int32Array([0x400024])
   const data = userDataView(new Int32Array(2))
   return {
     init: vi.fn(),
@@ -26,7 +26,7 @@ function simulator(throwOnStep = false) {
     getSpecialRegVals: () => specials,
     getUserData: () => data,
     getStack: () => new Int32Array(0),
-    getUserText: () => '[0x00400000] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
+    getUserText: () => '[0x00400024] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
     getKernelText: () => '',
   }
 }
@@ -100,7 +100,7 @@ describe('assembler and runtime diagnostics', () => {
   })
 
   it.for([
-    { message: 'Instruction references undefined symbol at 0x00400000', result: 0 },
+    { message: 'Instruction references undefined symbol at 0x00400024', result: 0 },
     { message: 'Memory address out of bounds', result: 1 },
     { message: 'Exception 6  [Bad instruction address]', result: 0 },
   ] as const)('records and replays a fault at the executing instruction for $message', async ({ message, result }, { onTestFinished }) => {
@@ -134,7 +134,7 @@ describe('assembler and runtime diagnostics', () => {
   it('leaves faults at unmapped addresses unlocated', async ({ onTestFinished }) => {
     const { adapter, machine, output } = await preparedHarness()
     onTestFinished(adapter.dispose)
-    const message = 'Attempt to execute non-instruction at 0x00400004'
+    const message = 'Attempt to execute non-instruction at 0x00400028'
     machine.getSpecialRegVals()[0] += 4
     machine.step = () => {
       output().printErr(message)
@@ -171,7 +171,7 @@ describe('assembler and runtime diagnostics', () => {
     const { adapter, machine, output } = await preparedHarness()
     onTestFinished(adapter.dispose)
     vi.spyOn(machine, 'step').mockImplementationOnce(() => {
-      output().printErr('Exception occurred at PC=0x00400000\n  Bad address in data/stack read: 0x00000064')
+      output().printErr('Exception occurred at PC=0x00400024\n  Bad address in data/stack read: 0x00000064')
       output().print('  Exception 7  [Bad data address]  occurred and ignored')
       return 1
     }).mockImplementationOnce(() => {
@@ -312,6 +312,37 @@ describe('instruction history', () => {
     checkAllocation(8)
   })
 
+  it.for([
+    { directive: '# .text 0x00400018', address: 0x400024 },
+    { directive: '.text 0x00400004', address: 0x400004 },
+    { directive: '.text 0x00400018', address: 0x400018 },
+    { directive: '.text 4194332', address: 0x40001C },
+    { directive: 'ENTRY = 0x00400020\n.text ENTRY', address: 0x400020 },
+  ])('attributes a matching startup nop to the correct instruction with $directive', async ({ directive, address }, { onTestFinished }) => {
+    const { adapter, machine, code } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    const lines = directive.split('\n')
+    lines[189 - 1] = 'nop'
+    code.value = lines.join('\n')
+    await nextTick()
+    const startup = 0x400018
+    const addresses = [...new Set([startup, address])].sort((a, b) => a - b)
+    machine.getUserText = () => addresses.map(addr => `[0x${addr.toString(16)}] 0x00000000 nop ; 189: nop`).join('\n')
+    const pc = machine.getSpecialRegVals()
+    pc[0] = startup
+    machine.step = () => {
+      pc[0] = address
+      return 1
+    }
+    adapter.init()
+    const atStartup = address === startup ? { line: 189 } : null
+    expect(adapter.state.currentLocation).toEqual(atStartup)
+    adapter.step()
+    expect(adapter.state.currentLocation).toEqual({ line: 189 })
+    await adapter.history!.seek(0)
+    expect(adapter.state.currentLocation).toEqual(atStartup)
+  })
+
   it('distinguishes startup annotations from code placed within the startup segment', async ({ onTestFinished }) => {
     const { adapter, machine, code } = await preparedHarness()
     onTestFinished(adapter.dispose)
@@ -324,6 +355,7 @@ describe('instruction history', () => {
       '[0x0040000c] 0x00041080 sll $2, $4, 2 ; 186: sll $v0 $a0 2',
     ].join('\n')
     const pc = machine.getSpecialRegVals()
+    pc[0] = 0x400000
     machine.step = () => {
       pc[0] += 4
       return 1
@@ -344,14 +376,14 @@ describe('instruction history', () => {
     code.value = 'li $t0, 123456\nnop'
     await nextTick()
     machine.getUserText = () => [
-      '[0x00400000] 0x3c010001 lui $1, 1 ; 1: li $t0, 123456',
-      '[0x00400004] 0x3428e240 ori $8, $1, -7616',
-      '[0x00400008] 0x00000000 nop ; 2: nop',
-      '[0x00400010] 0x00000000 nop',
+      '[0x00400024] 0x3c010001 lui $1, 1 ; 1: li $t0, 123456',
+      '[0x00400028] 0x3428e240 ori $8, $1, -7616',
+      '[0x0040002c] 0x00000000 nop ; 2: nop',
+      '[0x00400034] 0x00000000 nop',
     ].join('\n')
     const pc = machine.getSpecialRegVals()
     machine.step = () => {
-      pc[0] += pc[0] === 0x400008 ? 8 : 4
+      pc[0] += pc[0] === 0x40002C ? 8 : 4
       return 1
     }
     adapter.init()
@@ -383,9 +415,9 @@ describe('instruction history', () => {
     machine.getStack = () => stack
     machine.getUserData = () => userDataView(words)
     machine.getUserText = () => [
-      '[0x00400000] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
-      '[0x00400004] 0xafa80000 sw $8, 0($29) ; 2: sw $t0, 0($sp)',
-      '[0x00400008] 0x0000000c syscall ; 3: syscall',
+      '[0x00400024] 0x2408002a addiu $8, $0, 42 ; 1: li $t0, 42',
+      '[0x00400028] 0xafa80000 sw $8, 0($29) ; 2: sw $t0, 0($sp)',
+      '[0x0040002c] 0x0000000c syscall ; 3: syscall',
     ].join('\n')
     const execute = vi.spyOn(machine, 'step')
       .mockImplementationOnce(() => {
@@ -493,7 +525,7 @@ describe('instruction history', () => {
     expect(adapter.memory!.readByte(0x10000000)).toBeNull()
     expect(adapter.registers!.read('$t0')).toBe(0)
     expect(adapter.recentEvents.value).toEqual([])
-    expect(adapter.disassembly!.at(0x400000)).toBeNull()
+    expect(adapter.disassembly!.at(0x400024)).toBeNull()
   })
 
   it('bounds the history independently of the event log and rejects invalid seeks', async ({ onTestFinished }) => {

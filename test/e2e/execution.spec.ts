@@ -315,7 +315,7 @@ int main() {
 })
 
 test('MIPS treats startup and return as foreign code even in a long source file', async ({ page }) => {
-  const code = [
+  const lines = [
     '.text',
     '.globl main',
     'helper: nop',
@@ -323,8 +323,10 @@ test('MIPS treats startup and return as foreign code even in a long source file'
     'jr $ra',
     'nop',
     ...Array.from({ length: 200 }).fill('# a comment'),
-  ].join('\n')
-  const step = await openProgram(page, 'mips', code)
+  ]
+  // The return address in exceptions.s also has a nop on line 189.
+  lines[189 - 1] = 'nop'
+  const step = await openProgram(page, 'mips', lines.join('\n'))
   const handler = page.locator('.foreign-code-zone-header')
   const current = page.getByTestId('disassembly-view').locator('[data-current="true"]')
   await step.click()
@@ -338,6 +340,9 @@ test('MIPS treats startup and return as foreign code even in a long source file'
   await page.getByTestId('btn-step-back').click()
   await expect(current).toContainText('jr $ra')
   await expect(handler).toHaveCount(0)
+  await step.click()
+  await expect(handler).toContainText('startup trap handler')
+  await expect(page.getByText(/· L189$/)).toHaveCount(0)
 })
 
 test('MIPS Step Back keeps expanded instructions in the editor', async ({ page }) => {

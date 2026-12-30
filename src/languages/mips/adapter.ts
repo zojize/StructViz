@@ -75,6 +75,31 @@ declare global {
  */
 const USER_DATA_START = 0x10010000
 
+// The bundled exceptions.s occupies user text up to its __eoth label.
+const USER_TEXT_START = 0x00400024
+
+function textOrigin(input: string[], line: number) {
+  // A bare .text resumes the previous address. An explicit address can be
+  // a literal or a previously defined assembler constant.
+  let symbol: string | undefined
+  for (let i = line - 2; i >= 0; i--) {
+    if (symbol) {
+      const assignment = input[i].match(/^\s*([\w.$]+)\s*=\s*(0x[\da-f]+|\d+)\b/i)
+      if (assignment?.[1] === symbol)
+        return Number(assignment[2])
+      continue
+    }
+    const directive = input[i].match(/^\s*(?:[\w.$]+:\s*)*\.text\s+([\w.$]+)/i)
+    if (!directive)
+      continue
+    const address = Number(directive[1])
+    if (Number.isFinite(address))
+      return address
+    symbol = directive[1]
+  }
+  return USER_TEXT_START
+}
+
 // ---- Auto-allocate-on-touch tuning ----
 /**
  * Pre-declared `.data` column size, anchored at USER_DATA_START. Most
@@ -496,6 +521,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
 
   function buildPcToLine(text: string, input: string[]): Map<number, number> {
     const map = new Map<number, number>()
+    const placedLines = new Set<number>()
     for (const ln of text.split('\n')) {
       const pc = parseDisasmAddress(ln)
       if (pc === null)
@@ -506,13 +532,13 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       const line = annotation ? Number(annotation[1]) : map.get(pc - 4)
       if (line === undefined)
         continue
-      // The bundled exceptions.s shares the user segment up to __eoth.
-      // An explicit .text address can replace part of that stub. SPIM's
-      // source annotation starts at the opcode, omitting leading labels.
-      if (pc < 0x00400024 && annotation) {
+      // Startup and user code can have identical line numbers and text.
+      // SPIM emits one annotation per source line in address order.
+      if (pc < USER_TEXT_START && annotation) {
         const opcode = input[line - 1]?.trim().replace(/^(?:[\w.$]+:\s*)+/, '')
-        if (opcode !== annotation[2].trimEnd())
+        if (opcode !== annotation[2].trimEnd() || placedLines.has(line) || pc < textOrigin(input, line))
           continue
+        placedLines.add(line)
       }
       map.set(pc, line)
     }
