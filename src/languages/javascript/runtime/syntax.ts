@@ -64,3 +64,21 @@ export function identifierName(node: SyntaxNode): string {
     throw new JsInterpreterError('Reserved word in identifier', node, 'parse')
   return name
 }
+
+// Tree-sitter can attach a following '(', '[', '+' or '-' expression across
+// a line terminator. JavaScript ends the return at the keyword in that case.
+export function returnParts(node: SyntaxNode) {
+  const expr = node.namedChildren.find(child => child.type !== 'comment')
+  if (expr && /[\n\r\u2028\u2029]/.test(node.text.slice(0, expr.startIndex - node.startIndex)))
+    return { statement: node.firstChild!, following: expr }
+  return { statement: node, expr }
+}
+
+// An unbraced body can end in a bare return. If control falls through the
+// enclosing statement, the expression on the next line still runs once.
+export function followingReturnExpression(statement: SyntaxNode) {
+  let tail = statement
+  while (['if_statement', 'else_clause', 'while_statement', 'for_statement'].includes(tail.type))
+    tail = tail.lastNamedChild!
+  return tail.type === 'return_statement' ? returnParts(tail).following : undefined
+}

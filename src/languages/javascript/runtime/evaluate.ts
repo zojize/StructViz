@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { Completion, JsBinding, JsClassDef, JsContext, JsFieldTarget, JsFunctionDef, JsHeapObject, JsScope, JsValue } from './types'
 import { parseFieldAnnotations, parseLayoutAnnotation } from '~/composables/vizAnnotations'
 import { arrayIndex, arrayLength, arrayPop, arrayPush, getProp, setArrayLength, setElement } from './heap'
-import { decodeEscape, identifierName } from './syntax'
+import { decodeEscape, followingReturnExpression, identifierName, returnParts } from './syntax'
 import {
   bindingLoc,
   heapLoc,
@@ -837,24 +837,6 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
 }
 
 // ── Statement execution ───────────────────────────────────────────
-
-// Tree-sitter can attach a following '(', '[', '+' or '-' expression across
-// a line terminator. JavaScript ends the return at the keyword in that case.
-function returnParts(node: SyntaxNode) {
-  const expr = node.namedChildren.find(child => child.type !== 'comment')
-  if (expr && /[\n\r\u2028\u2029]/.test(node.text.slice(0, expr.startIndex - node.startIndex)))
-    return { statement: node.firstChild!, following: expr }
-  return { statement: node, expr }
-}
-
-// An unbraced body can end in a bare return. If control falls through the
-// enclosing statement, the expression on the next line still runs once.
-function followingReturnExpression(statement: SyntaxNode) {
-  let tail = statement
-  while (['if_statement', 'else_clause', 'while_statement', 'for_statement'].includes(tail.type))
-    tail = tail.lastNamedChild!
-  return tail.type === 'return_statement' ? returnParts(tail).following : undefined
-}
 
 function* execBlock(node: SyntaxNode, context: JsContext): Generator<void, Completion> {
   const frame = currentFrame(context)

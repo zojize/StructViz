@@ -162,6 +162,34 @@ test('real bindings trace, rebind and become null while collected objects disapp
   expect(errors).toEqual([])
 })
 
+test('hovering a shadowed loop variable excludes the update after a bare return, including on Step Back', async ({ page }) => {
+  await openLayers(page, `let i = 5;
+function f() {
+  for (let i = 0; i < 0; i++) return
+  (i++);
+}
+f();`)
+  const step = page.getByTestId('btn-step')
+  const outer = token(page, 'f0:i', 'f1')
+  const inner = page.locator('[data-token-key^="f1/f1:"][data-loc-key$=":i"]')
+  const highlights = page.locator('.monaco-editor .bg-cyan-500')
+  const checkBindings = async () => {
+    await inner.hover()
+    await expect(highlights).toHaveCount(3)
+    await outer.hover()
+    await expect(highlights).toHaveCount(2)
+  }
+  await stepUntil(page, () => inner.isVisible())
+  await checkBindings()
+  await step.click()
+  await step.click()
+  await expect(outer).toContainText('6')
+  await expect(page.locator('.monaco-editor .operand-read.operand-write')).toHaveText('i')
+  await page.getByTestId('btn-step-back').click()
+  await expect(outer).toContainText('5')
+  await checkBindings()
+})
+
 test('nested calls project shared globals, isolate shadowed names and preserve escaped objects', async ({ page }) => {
   await openLayers(page, `const shared = { count: 0 };
 let escaped = null;

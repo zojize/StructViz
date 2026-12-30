@@ -7,12 +7,13 @@ import type { SourceLens, SourceRange } from '~/language-support/contract/source
 import type { ValuesLens } from '~/language-support/contract/values'
 import { computed, toValue } from 'vue'
 import { bracketRanges, nodeRange } from '~/language-support/sourceIdentifiers'
-import { identifierName } from './runtime/syntax'
+import { followingReturnExpression, identifierName } from './runtime/syntax'
 
 interface LexicalScope { parent?: LexicalScope, declarations: Map<string, number> }
 /** Static lexical resolution, keyed by declaration identity rather than identifier text. */
 function bindingOccurrences(tree: Tree): Map<number, SourceRange[]> {
   const scopes = new Map<number, LexicalScope>()
+  const followingScopes = new Map<number, LexicalScope>()
   const occurrences = new Map<number, SourceRange[]>()
   function walk(node: SyntaxNode, outer?: LexicalScope) {
     const functionScope = node.type === 'function_declaration' || node.type === 'method_definition'
@@ -38,7 +39,16 @@ function bindingOccurrences(tree: Tree): Map<number, SourceRange[]> {
       if (name.type === 'identifier' || name.type === 'undefined')
         scope.declarations.set(identifierName(name), name.startIndex)
     }
-    for (const child of node.namedChildren) walk(child, scope)
+    for (const child of node.namedChildren) {
+      if (node.type === 'statement_block') {
+        // An expression after a bare return belongs to this block even
+        // when the parser nests it inside one or more unbraced loops.
+        const following = followingReturnExpression(child)
+        if (following)
+          followingScopes.set(following.id, scope)
+      }
+      walk(child, followingScopes.get(child.id) ?? scope)
+    }
   }
   walk(tree.rootNode)
   function collect(node: SyntaxNode) {

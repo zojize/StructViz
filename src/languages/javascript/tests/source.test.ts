@@ -125,6 +125,50 @@ describe('javaScript source lens', () => {
     expect(p.adapter.source!.occurrences(result.loc)).toEqual([range])
   })
 
+  it('links the expression after a loop’s bare return to the outer binding across replay', async ({ onTestFinished }) => {
+    const p = program('let i = 5;\nfunction f() {\n  for (let i = 0; i < 0; i++) return\n  (i++);\n}\nf(); console.log(i);')
+    onTestFinished(p.dispose)
+    const { values, source, history, state } = p.adapter
+    p.step()
+    p.step()
+    const loopStep = history!.position
+    const checkUpdate = () => {
+      const global = values!.roots().find(root => root.loc.key === 'f0:i')!
+      const loop = values!.roots().find(root => root.varName === 'i' && root !== global)!
+      expect(source!.occurrences(global.loc).map(range => range.startLine)).toEqual([1, 4, 6])
+      expect(source!.occurrences(loop.loc).map(range => range.startLine)).toEqual([3, 3, 3])
+      p.step()
+      expect(p.step()).toEqual({ reads: [['f0:i']], writes: [['f0:i']] })
+      expect(source!.current().range?.startLine).toBe(4)
+      expect(values!.at(global.loc)?.display).toBe('6')
+    }
+    checkUpdate()
+    await history!.seek(loopStep)
+    checkUpdate()
+    p.step()
+    p.step()
+    expect(state.stdout).toBe('6\n')
+  })
+
+  it.for([
+    { body: 'return (i);', local: [3, 3, 3, 3], outer: [1] },
+    { body: '{ return\n (i); }', local: [3, 3, 3, 4], outer: [1] },
+    { body: 'if (true) return 1; else return\n (i);', local: [3, 3, 3], outer: [1, 4] },
+    { body: 'if (true) return /*\n*/ (i);', local: [3, 3, 3], outer: [1, 4] },
+  ])('preserves lexical ownership for a loop ending in $body', ({ body, local, outer }, { onTestFinished }) => {
+    const p = program(`let i = 5;\nfunction f() {\n  for (let i = 0; i < 1; i++) ${body}\n}\nf();`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const { values, source } = p.adapter
+    const lines = (value: string) => {
+      const binding = values!.roots().find(root => root.varName === 'i' && root.display === value)!
+      return source!.occurrences(binding.loc).map(range => range.startLine)
+    }
+    expect(lines('0')).toEqual(local)
+    expect(lines('5')).toEqual(outer)
+  })
+
   it('keeps yielding on an empty, infinite loop', ({ onTestFinished }) => {
     const p = program('for (;;) {}')
     onTestFinished(p.dispose)
