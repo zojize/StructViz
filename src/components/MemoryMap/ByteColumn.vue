@@ -16,10 +16,7 @@ const props = defineProps<{
   /** Whether the parent splitpane is being dragged. We freeze our width
    *  during drag to avoid mid-drag bytes-per-row reflow. */
   isDragging?: boolean
-  /** Initial scroll target — used when an auto region is just promoted
-   *  to a sticky column and the parent wants the user to land on the
-   *  meaningful (non-zero) content rather than the empty padding rows
-   *  at the region's base. Only honored once on mount. */
+  /** First address to show when opening a region with leading context. */
   initialScrollAddress?: number
 }>()
 

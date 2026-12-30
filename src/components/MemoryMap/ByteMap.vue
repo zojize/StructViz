@@ -25,16 +25,8 @@ const emit = defineEmits<{
 const hover = useHoverHighlight()
 const adapter = useActiveAdapter()
 
-/** Memory regions drive the byte view layout: one column per region. The
- *  hardcoded stack/heap split is gone — adapters now declare their own
- *  shape. cpp declares two regions to preserve the
- *  pre-region UI; JsSpim declares data + stack windows plus auto-detected
- *  non-zero clusters.
- *
- *  Visibility model: every region is closable. Closed regions appear in
- *  the "jump to" dropdown above the byte view; selecting one re-opens it.
- *  Auto-allocated regions start closed; pre-declared regions start open.
- */
+/** Each region has a column. Discovered regions start in the "jump to"
+ *  menu alongside any columns the user has closed. */
 const allRegions = computed(() => adapter.value.memory?.regions ?? [])
 /** Region ids the user has explicitly closed (declared) or hasn't yet
  *  opened (auto). Persists across reactivity-induced re-renders so we
@@ -74,8 +66,6 @@ const dropdownRegions = computed(() =>
 
 const columnRefs = useTemplateRef<Array<{ scrollToAddress: (a: number) => void }>>('column-refs')
 
-/** Map of region id → initial scroll address. Read by ByteColumn on mount
- *  so the user lands on the non-zero content rather than empty padding. */
 const initialScrollByRegionId = shallowRef<Record<string, number>>({})
 
 /** Open a closed region as a column. The promoted column reads

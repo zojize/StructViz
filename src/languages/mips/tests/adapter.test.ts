@@ -273,6 +273,45 @@ describe('mips adapter lifecycle and effects', () => {
 })
 
 describe('instruction history', () => {
+  it('tracks zero-filled allocations by extent without reporting byte writes', async ({ onTestFinished }) => {
+    const { adapter, machine } = await preparedHarness()
+    onTestFinished(adapter.dispose)
+    // Static data can end partway through a display block.
+    const initialBytes = 0x20004
+    const start = 0x10000000 + initialBytes
+    let words = new Int32Array(initialBytes / 4)
+    machine.getUserData = () => userDataView(words)
+    machine.step = () => {
+      words = new Int32Array(words.length + 1)
+      return 1
+    }
+    adapter.init()
+    const memory = adapter.memory!
+    function checkAllocation(bytes: number) {
+      const regions = memory.regions.filter(region => region.auto)
+      expect(regions).toHaveLength(bytes ? 1 : 0)
+      if (bytes) {
+        expect(regions[0].firstContentAddress).toBe(start)
+        expect(regions[0].base + regions[0].size).toBe(start + bytes)
+        expect(memory.readByte(start + bytes - 1)).toBe(0)
+        expect(memory.isByteWritten(start)).toBe(false)
+      }
+      expect(memory.readByte(start + bytes)).toBeNull()
+      expect(adapter.lastStep.value.changes).toEqual([])
+    }
+    checkAllocation(0)
+    adapter.step()
+    checkAllocation(4)
+    adapter.step()
+    checkAllocation(8)
+    await adapter.history!.seek(1)
+    checkAllocation(4)
+    await adapter.history!.seek(0)
+    checkAllocation(0)
+    await adapter.history!.seek(2)
+    checkAllocation(8)
+  })
+
   it('distinguishes startup annotations from code placed within the startup segment', async ({ onTestFinished }) => {
     const { adapter, machine, code } = await preparedHarness()
     onTestFinished(adapter.dispose)

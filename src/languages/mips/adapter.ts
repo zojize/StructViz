@@ -88,10 +88,7 @@ const PRE_DECLARED_DATA_SIZE = 4096
  *  non-zero byte at this alignment become candidates.
  */
 const CHUNK_SIZE = 16
-/**
- * Bytes of context to render before each auto-allocated region's first
- *  non-empty chunk. Gives the user some headroom when scrolling within.
- */
+/** Bytes of context before the start of a discovered region. */
 const AUTO_PAD_BEFORE = 1024
 /**
  * Two non-empty stretches separated by less than this many empty bytes
@@ -398,15 +395,11 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       label: '.data',
     })
 
-    // Auto-detect non-zero clusters in the rest of the data segment.
-    // Scan in CHUNK_SIZE blocks; merge runs of non-empty chunks into a
-    // single region; pad each region's start by AUTO_PAD_BEFORE bytes
-    // for context. Skip the pre-declared range so it isn't reported
-    // twice.
+    // Only static data needs the non-zero scan. Runtime allocations have
+    // exact bounds, even when every byte is still zero.
     const data = timeline.data
+    const staticData = data.subarray(0, timeline.initialDataWords)
     const wPerChunk = CHUNK_SIZE / 4
-    // First non-zero offset of the current run — preserves the original
-    // origin label even after the run extends to absorb later clusters.
     let runFirstContent = -1
     let runEnd = -1
     let autoIdx = 0
@@ -427,7 +420,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       })
       runFirstContent = runEnd = -1
     }
-    for (let off = 0; off < data.byteLength; off += CHUNK_SIZE) {
+    for (let off = 0; off < staticData.byteLength; off += CHUNK_SIZE) {
       // Skip the range covered by the pre-declared .data column.
       if (off >= preDeclStart && off < preDeclEnd) {
         if (runFirstContent >= 0)
@@ -436,8 +429,8 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       }
       const wOff = off / 4
       let nz = false
-      for (let i = 0; i < wPerChunk && wOff + i < data.length; i++) {
-        if (data[wOff + i] !== 0) {
+      for (let i = 0; i < wPerChunk && wOff + i < staticData.length; i++) {
+        if (staticData[wOff + i] !== 0) {
           nz = true
           break
         }
@@ -445,11 +438,17 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
       if (nz) {
         if (runFirstContent < 0)
           runFirstContent = off
-        runEnd = Math.min(off + CHUNK_SIZE, data.byteLength)
+        runEnd = Math.min(off + CHUNK_SIZE, staticData.byteLength)
       }
       else if (runFirstContent >= 0 && off - runEnd > AUTO_GAP_MERGE) {
         commit()
       }
+    }
+    // sbrk extends the data segment. Seeking changes the displayed extent.
+    if (data.byteLength > staticData.byteLength) {
+      if (runFirstContent < 0)
+        runFirstContent = staticData.byteLength
+      runEnd = data.byteLength
     }
     commit()
 
@@ -769,8 +768,7 @@ export function useJsSpimAdapter(source: Ref<string>): AdapterHandle & { prepare
         void version.value
         return timeline.written.has(addr >>> 0)
       },
-      // SPIM has no allocation/free concept — nothing is ever "dead", only
-      // written or not.
+      // SPIM's sbrk grows the segment without freeing individual blocks.
       isByteDead: () => false,
       // SPIM memory is fixed little-endian; no byte-swap toggle.
       endianness: 'le',

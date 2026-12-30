@@ -12,7 +12,8 @@ from the previous step. A register can be both read and changed. Implicit
 operands and unrecognized instructions provide no read information.
 
 Byte and register differences appear under `lastStep.changes`. A same-value
-store cannot be detected through a difference. The adapter exposes memory,
+store cannot be detected through a difference. Allocations made with `sbrk`
+remain navigable even when all their bytes are zero. The adapter exposes memory,
 registers, disassembly and source inspection. Paused-statement targets are empty.
 
 `history.ts` keeps up to 4,096 instructions. Each entry records the registers,
