@@ -120,7 +120,27 @@ describe('literals', () => {
   it('reads number separators in values and numeric property names', () => {
     expect(evalExpr('1_024 + 0b1_010 + 0o1_1 + 0xF_F')).toBe(1298)
     expect(evalExpr('5_0.3_5e+1_0')).toBe(50.35e10)
+    expect(evalExpr('0.0_1 + 0e1_0 + 0x0_1')).toBe(1.01)
     expect(evalExpr('({ 0x10: 1, 16: 2, 1_000: 3, 4e2: 4 })')).toEqual({ 16: 2, 1000: 3, 400: 4 })
+  })
+
+  it('uses the same key for bare, escaped and quoted property names', () => {
+    expect(evalExpr('({ \\u0069f: 2 }).if')).toBe(2)
+    const result = run(parser, 'const o = { \\u0061: 2, b\\u{31}: 7 }; o.\\u{61} += 3; o.a++; console.log(o["a"], o.\\u0061, o.b1);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('6 6 7\n')
+  })
+
+  it('resolves escaped shorthand, parameter and method names by their decoded spelling', () => {
+    const result = run(parser, 'function f(\\u{10400}) { return { \\u{10400} }; } const a = []; a.\\u0070ush(f(8)); console.log(a.pop().𐐀);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('8\n')
+  })
+
+  it('decodes escaped declarations and class members without changing string keys', () => {
+    const result = run(parser, 'class \\u0041 { constr\\u0075ctor(\\u0078) { this.\\u0061 = x; } } const a = new A(3); console.log(a.a, a["\\\\u0061"]);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('3 undefined\n')
   })
 
   it('decodes escapes in strings and property names without interpreting escaped backslashes twice', () => {

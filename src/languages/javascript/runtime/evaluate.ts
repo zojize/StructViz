@@ -2,6 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { Completion, JsBinding, JsClassDef, JsContext, JsFieldTarget, JsFunctionDef, JsHeapObject, JsScope, JsValue } from './types'
 import { parseFieldAnnotations, parseLayoutAnnotation } from '~/composables/vizAnnotations'
 import { arrayIndex, arrayLength, arrayPop, arrayPush, getProp, setArrayLength, setElement } from './heap'
+import { decodeEscape, identifierName } from './syntax'
 import {
   bindingLoc,
   heapLoc,
@@ -112,8 +113,7 @@ interface ResolvedBinding {
  * therefore sees its own locals + globals but not the caller's locals.
  * Carries the owning frame's id so read/write events can mint the binding loc.
  */
-function resolveName(context: JsContext, node: SyntaxNode): ResolvedBinding | { classDefinition: JsClassDef | null } | { fn: JsFunctionDef } | null {
-  const name = node.text
+function resolveName(context: JsContext, node: SyntaxNode, name = identifierName(node)): ResolvedBinding | { classDefinition: JsClassDef | null } | { fn: JsFunctionDef } | null {
   const top = currentFrame(context)
   const scopes = top.scopes.map(scope => ({ scope, frameId: top.frameId })).reverse()
   if (top !== context.frames[0])
@@ -140,7 +140,7 @@ function isBindingName(node: SyntaxNode, context?: JsContext): boolean {
 }
 
 function resolveBinding(context: JsContext, name: string, node: SyntaxNode): ResolvedBinding | null {
-  const resolved = resolveName(context, node)
+  const resolved = resolveName(context, node, name)
   if (resolved && 'fn' in resolved)
     throw new JsUnsupportedError('function values', node)
   if (resolved && 'classDefinition' in resolved) {
@@ -207,7 +207,7 @@ function hoistScope(context: JsContext, scope: JsScope, statements: SyntaxNode[]
         if (decl.type !== 'variable_declarator')
           continue
         const declaration = declaratorName(decl)
-        const name = declaration.text
+        const name = identifierName(declaration)
         if (scope.has(name))
           throw new JsInterpreterError(`SyntaxError: Identifier '${name}' has already been declared`, declaration)
         if (kind === 'const' && !decl.childForFieldName('value'))
@@ -220,7 +220,7 @@ function hoistScope(context: JsContext, scope: JsScope, statements: SyntaxNode[]
     }
     else if (stmt.type === 'class_declaration') {
       scope.classes ??= new Map()
-      scope.classes.set(stmt.childForFieldName('name')!.text, null)
+      scope.classes.set(identifierName(stmt.childForFieldName('name')!), null)
     }
   }
   if (scope.functions && scope !== context.globals) {
@@ -246,7 +246,7 @@ function enclosingNames(context: JsContext) {
 }
 
 function registerFunction(scope: JsScope, node: SyntaxNode): void {
-  const name = node.childForFieldName('name')!.text
+  const name = identifierName(node.childForFieldName('name')!)
   const params = node.childForFieldName('parameters')!.namedChildren.filter(p => p.type !== 'comment')
   for (const p of params) {
     if (!isBindingName(p))
@@ -287,13 +287,8 @@ function parseEscape(node: SyntaxNode): string {
     throw new JsUnsupportedError('legacy decimal or octal escape', node)
   if (/^\\[\r\n\u2028\u2029]/.test(raw))
     return ''
-  if (raw.startsWith('\\x') || raw.startsWith('\\u')) {
-    const hex = raw.startsWith('\\u{') ? raw.slice(3, -1) : raw.slice(2)
-    const codePoint = Number.parseInt(hex, 16)
-    if (!Number.isInteger(codePoint) || codePoint > 0x10FFFF)
-      throw new JsInterpreterError('Invalid Unicode escape', node, 'parse')
-    return String.fromCodePoint(codePoint)
-  }
+  if (raw.startsWith('\\x') || raw.startsWith('\\u'))
+    return decodeEscape(raw, node)
   return ESCAPES[raw] ?? raw.slice(1)
 }
 
@@ -350,15 +345,16 @@ function ungroup(node: SyntaxNode): SyntaxNode {
 // while an update must read the current value before evaluating its RHS.
 function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, LValue> {
   if (isBindingName(node, context)) {
-    const r = resolveBinding(context, node.text, node)
+    const name = identifierName(node)
+    const r = resolveBinding(context, name, node)
     if (!r)
-      return { kind: 'missing', name: node.text }
-    return { kind: 'binding', name: node.text, binding: r.binding, frameId: r.frameId }
+      return { kind: 'missing', name }
+    return { kind: 'binding', name, binding: r.binding, frameId: r.frameId }
   }
   switch (node.type) {
     case 'member_expression': {
       const objectNode = accessTarget(node, 'object')
-      const property = node.childForFieldName('property')!.text
+      const property = identifierName(node.childForFieldName('property')!)
       const target = yield* evalExpr(objectNode, context)
       return { kind: 'prop', receiver: target, key: property }
     }
@@ -467,7 +463,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return null
     case 'undefined':
     case 'identifier':
-      return readBinding(context, node.text, node)
+      return readBinding(context, identifierName(node), node)
     case 'parenthesized_expression':
       return yield* evalExpr(ungroup(node), context)
     case 'binary_expression': {
@@ -581,7 +577,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
           }
           const key = keyNode.type === 'string'
             ? parseStringLiteral(keyNode)
-            : keyNode.type === 'number' ? String(parseNumberLiteral(keyNode)) : keyNode.text
+            : keyNode.type === 'number' ? String(parseNumberLiteral(keyNode)) : identifierName(keyNode)
           const value = yield* evalExpr(prop.childForFieldName('value')!, context)
           obj.props.set(key, value)
           applyHint(key)
@@ -589,8 +585,9 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
         else if (prop.type === 'shorthand_property_identifier') {
           // `{ x }` desugars to `{ x: x }`: read the binding named x (TDZ /
           // reference checks + ref-read event via readBinding) and store it.
-          obj.props.set(prop.text, readBinding(context, prop.text, prop))
-          applyHint(prop.text)
+          const name = identifierName(prop)
+          obj.props.set(name, readBinding(context, name, prop))
+          applyHint(name)
         }
         else {
           context.pendingRoots.pop()
@@ -630,7 +627,7 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     }
     case 'member_expression': {
       const objectNode = accessTarget(node, 'object')
-      const property = node.childForFieldName('property')!.text
+      const property = identifierName(node.childForFieldName('property')!)
       const target = yield* evalExpr(objectNode, context)
       const value = readMember(target, property, node, heap)
       readProperty(context, node, target, property, value)
@@ -684,15 +681,23 @@ function* appendArguments(nodes: SyntaxNode[], context: JsContext, roots: JsValu
   context.pendingRoots.pop()
 }
 
+function bindParameters(scope: JsScope, frameId: number, params: SyntaxNode[], args: JsValue[]): void {
+  params.forEach((param, i) => {
+    const name = identifierName(param)
+    const value = i < args.length ? args[i] : UNDEFINED
+    scope.set(name, { kind: 'let', value, initialized: true, loc: bindingLoc(frameId, name), declaration: param })
+  })
+}
+
 function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValue> {
   const funcNode = accessTarget(node, 'function')
   const argNodes = node.childForFieldName('arguments')!.namedChildren.filter(arg => arg.type !== 'comment')
 
   if (funcNode.type === 'member_expression') {
     const objectNode = funcNode.childForFieldName('object')!
-    const method = funcNode.childForFieldName('property')!.text
+    const method = identifierName(funcNode.childForFieldName('property')!)
     // console.log — `console` is not a variable, so special-case before eval.
-    if (objectNode.type === 'identifier' && objectNode.text === 'console' && !resolveName(context, objectNode)) {
+    if (objectNode.type === 'identifier' && identifierName(objectNode) === 'console' && !resolveName(context, objectNode)) {
       if (method !== 'log')
         throw new JsUnsupportedError(`console.${method}`, node)
       const args: JsValue[] = []
@@ -750,8 +755,8 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   if (!isBindingName(funcNode, context))
     throw new JsUnsupportedError(`call of ${friendly(funcNode)}`, node)
 
-  const name = funcNode.text
-  const resolved = resolveName(context, funcNode)
+  const name = identifierName(funcNode)
+  const resolved = resolveName(context, funcNode, name)
   if (!resolved)
     throw new JsReferenceError(name, node)
   if (!('fn' in resolved)) {
@@ -776,9 +781,7 @@ function* evalCall(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   // global here would make calls from its helpers look like captures.
   if (context.globals.functions?.get(name) !== fn)
     paramScope.functions = new Map([[name, fn]])
-  fn.params.forEach((param, i) => {
-    paramScope.set(param.text, { kind: 'let', value: i < argVals.length ? argVals[i] : UNDEFINED, initialized: true, loc: bindingLoc(context.nextFrameId, param.text), declaration: param })
-  })
+  bindParameters(paramScope, context.nextFrameId, fn.params, argVals)
 
   context.frames.push({ frameId: context.nextFrameId++, name, scopes: [paramScope], enclosingNames: fn.enclosingNames, pendingAccesses: [] })
   const completion = yield* execBlock(fn.body, context)
@@ -791,21 +794,22 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
   const nameNode = node.childForFieldName('constructor')!
   if (!isBindingName(nameNode, context))
     throw new JsUnsupportedError(`new ${nameNode.text}`, node)
-  const resolved = resolveName(context, nameNode)
+  const name = identifierName(nameNode)
+  const resolved = resolveName(context, nameNode, name)
   if (!resolved)
-    throw new JsReferenceError(nameNode.text, node)
+    throw new JsReferenceError(name, node)
   const argNodes = node.childForFieldName('arguments')?.namedChildren.filter(arg => arg.type !== 'comment') ?? []
   if (!('classDefinition' in resolved)) {
     // Read the constructor first, but evaluate arguments before the type check.
     if ('binding' in resolved) {
-      const value = readBinding(context, nameNode.text, nameNode)
+      const value = readBinding(context, name, nameNode)
       yield* appendArguments(argNodes, context, [value])
     }
-    throw new JsInterpreterError(`${nameNode.text} is not a constructor`, node, 'type')
+    throw new JsInterpreterError(`${name} is not a constructor`, node, 'type')
   }
   const definition = resolved.classDefinition
   if (!definition)
-    throw new JsTDZError(nameNode.text, node)
+    throw new JsTDZError(name, node)
   if (context.frames.length >= MAX_CALL_DEPTH)
     throw new JsInterpreterError('Maximum call stack size exceeded', node)
   const ctor = definition.constructor
@@ -824,7 +828,7 @@ function* constructInstance(node: SyntaxNode, context: JsContext): Generator<voi
   const frameId = context.nextFrameId++
   const scope: JsScope = new Map()
   scope.source = ctor
-  params.forEach((param, i) => scope.set(param.text, { kind: 'let', value: i < roots.length ? roots[i] : UNDEFINED, initialized: true, loc: bindingLoc(frameId, param.text), declaration: param }))
+  bindParameters(scope, frameId, params, roots)
   scope.set('this', { kind: 'const', value: self, initialized: true, loc: bindingLoc(frameId, 'this'), declaration: ctor })
   context.frames.push({ frameId, name: `${definition.name}.constructor`, scopes: [scope], enclosingNames: definition.enclosingNames, pendingAccesses: [] })
   const completion = yield* execBlock(ctor.childForFieldName('body')!, context)
@@ -890,7 +894,7 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
         if (decl.type !== 'variable_declarator')
           continue
         const declaration = declaratorName(decl)
-        const name = declaration.text
+        const name = identifierName(declaration)
         const binding = innermostScope(context).get(name)
         // Tree-sitter accepts unbraced declarations in a single-statement
         // body. They have no hoisted binding, even if the name already exists.
@@ -985,12 +989,12 @@ function* execStmt(node: SyntaxNode, context: JsContext): Generator<void, Comple
       if (node.namedChildren.some(child => child.type === 'class_heritage'))
         throw new JsUnsupportedError('class inheritance', node)
       const members = node.childForFieldName('body')!.namedChildren.filter(child => child.type !== 'comment')
-      const constructor = members.find(child => child.type === 'method_definition' && child.childForFieldName('name')?.text === 'constructor') ?? null
+      const constructor = members.find(child => child.type === 'method_definition' && identifierName(child.childForFieldName('name')!) === 'constructor') ?? null
       if (members.some(child => child !== constructor))
         throw new JsUnsupportedError('class methods or fields (only constructors are supported)', node)
       if (constructor?.children.some(child => child.type === 'static'))
         throw new JsUnsupportedError('static class methods', constructor)
-      const name = node.childForFieldName('name')!.text
+      const name = identifierName(node.childForFieldName('name')!)
       innermostScope(context).classes!.set(name, { name, constructor, enclosingNames: enclosingNames(context) })
       return undefined
     }

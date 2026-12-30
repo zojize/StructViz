@@ -3,6 +3,7 @@ import type { InterpEvent, JsContext, JsFrame, JsScope } from './types'
 import { hoistScope, runProgram } from './evaluate'
 import { collectGarbage } from './gc'
 import { createHeap } from './heap'
+import { identifierName } from './syntax'
 import { JsInterpreterError } from './types'
 
 // Barrel the type surface for consumers (Task 6's adapter, tests). Runtime
@@ -51,12 +52,27 @@ function checkSyntax(root: SyntaxNode): void {
     throw new JsInterpreterError(message, node, 'parse')
   }
 
-  // The grammar accepts `let = 1` as a non-strict assignment. In this
-  // subset `let` starts a declaration and cannot be the assignment target.
-  for (const assignment of root.descendantsOfType('assignment_expression')) {
-    const target = assignment.childForFieldName('left')!
-    if (target.type === 'identifier' && target.text === 'let')
-      throw new JsInterpreterError('Expected a variable name after \'let\'', target, 'parse')
+  const source = root.text
+  const kinds = ['assignment_expression']
+  if (source.includes('_'))
+    kinds.push('number')
+  if (source.includes('\\u'))
+    kinds.push('identifier', 'property_identifier', 'shorthand_property_identifier')
+  for (const node of root.descendantsOfType(kinds)) {
+    if (node.type === 'assignment_expression') {
+      // The grammar accepts `let = 1` as a non-strict assignment.
+      const target = node.childForFieldName('left')!
+      if (target.type === 'identifier' && identifierName(target) === 'let')
+        throw new JsInterpreterError('Expected a variable name after \'let\'', target, 'parse')
+    }
+    else if (node.type === 'number') {
+      // Tree-sitter allows separators in a leading-zero decimal integer.
+      if (/^0\d*_/.test(node.text))
+        throw new JsInterpreterError('Invalid numeric separator after a leading zero', node, 'parse')
+    }
+    else {
+      identifierName(node)
+    }
   }
 }
 

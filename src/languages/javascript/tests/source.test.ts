@@ -38,6 +38,11 @@ describe('source diagnostics', () => {
   it.for([
     { code: 'let x = ;', line: 1, column: 7, length: 1 },
     { code: 'let = 1;', line: 1, column: 1, length: 3 },
+    { code: 'console.log(1);\nif (false) 0_1;', line: 2, column: 12, length: 3 },
+    { code: 'let o = { 01_2: 3 };', line: 1, column: 11, length: 4 },
+    { code: 'let o = { \\u0031: 3 };', line: 1, column: 11, length: 6 },
+    { code: 'let \\u0069f = 3;', line: 1, column: 5, length: 7 },
+    { code: 'console.log(1);\no.\\u{110000};', line: 2, column: 3, length: 10 },
     { code: 'console.log(1);\n  let y = ;\n  let z = ;', line: 2, column: 9, length: 1 },
     { code: 'function f() {\n  let x = (1 + 2;\n}', line: 2, column: 17, length: 0 },
   ])('stops before execution at the first syntax error in $code', ({ code, line, column, length }, { onTestFinished }) => {
@@ -67,6 +72,20 @@ describe('source diagnostics', () => {
 })
 
 describe('javaScript source lens', () => {
+  it('keeps the original range of an escaped name while tracing its decoded target', ({ onTestFinished }) => {
+    const p = program('let \\u0061 = 1;\nconst o = { a };\no.\\u{61} = a;')
+    onTestFinished(p.dispose)
+    expect(p.step().writes).toEqual([['f0:a']])
+    p.step()
+    expect(p.step().writes).toEqual([['#1', 'a']])
+    expect(p.adapter.source!.current().accesses?.writes).toEqual([{ startLine: 3, startColumn: 3, endLine: 3, endColumn: 9 }])
+    expect(p.adapter.source!.occurrences({ key: 'f0:a', address: null })).toEqual([
+      { startLine: 1, startColumn: 5, endLine: 1, endColumn: 11 },
+      { startLine: 2, startColumn: 13, endLine: 2, endColumn: 14 },
+      { startLine: 3, startColumn: 12, endLine: 3, endColumn: 13 },
+    ])
+  })
+
   it('marks the failing identifier independently of earlier statements on its line', ({ onTestFinished }) => {
     const code = 'let n = 0; console.log(n++, unknown);'
     const p = program(code)
