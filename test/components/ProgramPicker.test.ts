@@ -38,15 +38,17 @@ describe('program picker', () => {
     expect(trigger.attributes('aria-controls')).toBe(menu.attributes('id'))
     expect(menu.findAll('[role="menuitem"]').map(item => item.text())).toEqual(['My draft', 'Shared program', 'count', 'sum'])
     expect(menu.get('[aria-current="true"]').text()).toBe('sum')
-    for (const button of menu.findAll('button'))
-      expect(button.attributes('type')).toBe('button')
+    for (const item of menu.findAll('[role="menuitem"]')) {
+      expect(item.attributes('type')).toBe('button')
+      expect(item.attributes('tabindex')).toBe('-1')
+    }
   })
 
   it('wraps with the arrow keys, jumps to either end and returns focus on Escape', async () => {
     const { picker, trigger } = mountPicker()
     trigger.element.focus()
     await trigger.trigger('keydown', { key: 'ArrowUp' })
-    const items = picker.get('[role="menu"]').findAll('button')
+    const items = picker.get('[role="menu"]').findAll('[role="menuitem"]')
     const first = items[0]
     const last = items.at(-1)!
     expect(document.activeElement).toBe(last.element)
@@ -69,7 +71,7 @@ describe('program picker', () => {
     await picker.setProps({ hasDraft: false, hasShared: false })
     await trigger.trigger('keydown', { key: 'ArrowDown' })
     const menu = picker.get('[role="menu"]')
-    expect(menu.findAll('button').map(item => item.text())).toEqual(['count', 'sum'])
+    expect(menu.findAll('[role="menuitem"]').map(item => item.text())).toEqual(['count', 'sum'])
     expect(document.activeElement).toBe(menu.get('[data-testid="template-count"]').element)
   })
 
@@ -96,7 +98,7 @@ describe('program picker', () => {
   ])('selects %s and returns focus to the trigger', async (label, source) => {
     const { picker, trigger } = mountPicker()
     await trigger.trigger('click')
-    const option = picker.get('[role="menu"]').findAll('button').find(button => button.text() === label)!
+    const option = picker.get('[role="menu"]').findAll('[role="menuitem"]').find(button => button.text() === label)!
     await option.trigger('click')
     expect(picker.emitted('select')).toEqual([[source]])
     expect(trigger.attributes('aria-expanded')).toBe('false')

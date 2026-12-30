@@ -34,7 +34,7 @@ function select(source: ProgramSource) {
 async function moveFocus(direction: 1 | -1 | 'first' | 'last') {
   open.value = true
   await nextTick()
-  const items = Array.from(menu.value?.querySelectorAll('button') ?? [])
+  const items = Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
   if (!items.length)
     return
   const index = items.findIndex(item => item === document.activeElement)
@@ -100,26 +100,24 @@ function close() {
           v-if="hasDraft || hasShared"
           class="mb-1 border-b border-gray-200 pb-1 dark:border-gray-700"
         >
-          <div v-if="hasDraft" role="menuitem">
-            <button
-              type="button" tabindex="-1"
-              class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
-              @click="select({ kind: 'draft' })"
-            >
-              <span class="i-carbon-document" />
-              My draft
-            </button>
-          </div>
-          <div v-if="hasShared" role="menuitem">
-            <button
-              type="button" tabindex="-1"
-              class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
-              @click="select({ kind: 'shared' })"
-            >
-              <span class="i-carbon-share" />
-              Shared program
-            </button>
-          </div>
+          <button
+            v-if="hasDraft"
+            type="button" role="menuitem" tabindex="-1"
+            class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
+            @click="select({ kind: 'draft' })"
+          >
+            <span class="i-carbon-document" />
+            My draft
+          </button>
+          <button
+            v-if="hasShared"
+            type="button" role="menuitem" tabindex="-1"
+            class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-vitesse-light font-medium hover:bg-vitesse/5 dark:text-emerald-300"
+            @click="select({ kind: 'shared' })"
+          >
+            <span class="i-carbon-share" />
+            Shared program
+          </button>
         </div>
         <template v-for="section in templateSections" :key="section.title ?? '__flat__'">
           <div
@@ -128,24 +126,23 @@ function close() {
           >
             {{ section.title }}
           </div>
-          <div v-for="name in section.names" :key="name" role="menuitem">
-            <button
-              type="button" tabindex="-1"
-              :data-testid="`template-${name}`"
-              :aria-current="selectedTemplateName === name ? 'true' : undefined"
-              class="[overflow-wrap:anywhere] w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
-              :class="selectedTemplateName === name
-                ? 'text-vitesse-light dark:text-emerald-300 bg-vitesse/5'
-                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
-              @click="select({ kind: 'template', name })"
-            >
-              <div
-                class="h-1.5 w-1.5 shrink-0 rounded-full"
-                :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
-              />
-              {{ name }}
-            </button>
-          </div>
+          <button
+            v-for="name in section.names" :key="name"
+            type="button" role="menuitem" tabindex="-1"
+            :data-testid="`template-${name}`"
+            :aria-current="selectedTemplateName === name ? 'true' : undefined"
+            class="[overflow-wrap:anywhere] w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
+            :class="selectedTemplateName === name
+              ? 'text-vitesse-light dark:text-emerald-300 bg-vitesse/5'
+              : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'"
+            @click="select({ kind: 'template', name })"
+          >
+            <div
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="selectedTemplateName === name ? 'bg-vitesse' : 'bg-transparent'"
+            />
+            {{ name }}
+          </button>
         </template>
       </div>
     </Transition>
