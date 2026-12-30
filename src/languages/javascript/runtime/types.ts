@@ -261,7 +261,7 @@ export class JsInterpreterError extends Error {
   constructor(
     message: string,
     public node?: SyntaxNode,
-    public kind: 'runtime' | 'unsupported' | 'type' | 'reference' = 'runtime',
+    public kind: 'parse' | 'runtime' | 'unsupported' | 'type' | 'reference' = 'runtime',
   ) {
     super(message)
     this.name = 'JsInterpreterError'
@@ -304,7 +304,7 @@ export class JsNotAFunctionError extends JsInterpreterError {
 
 /**
  * A construct outside the teaching subset. The message always NAMES the
- * construct (e.g. "arrow function", "class declaration", "== operator") so the
+ * construct (e.g. "arrow function", "destructuring pattern", "== operator") so the
  * user learns exactly what was rejected — not a bare node type.
  */
 export class JsUnsupportedError extends JsInterpreterError {

@@ -34,6 +34,38 @@ function program(source: string) {
   return { adapter, step, effects, dispose }
 }
 
+describe('source diagnostics', () => {
+  it.for([
+    { code: 'let x = ;', line: 1, column: 7, length: 1 },
+    { code: 'let = 1;', line: 1, column: 1, length: 3 },
+    { code: 'console.log(1);\n  let y = ;\n  let z = ;', line: 2, column: 9, length: 1 },
+    { code: 'function f() {\n  let x = (1 + 2;\n}', line: 2, column: 17, length: 0 },
+  ])('stops before execution at the first syntax error in $code', ({ code, line, column, length }, { onTestFinished }) => {
+    const { adapter, dispose } = program(code)
+    onTestFinished(dispose)
+    const at = { line, column, length }
+    expect(adapter.state.error).toMatchObject({ kind: 'parse', at })
+    expect(adapter.state.currentLocation).toEqual(at)
+    expect(adapter.source!.errorRange(at)).toEqual({ startLine: line, startColumn: column, endLine: line, endColumn: column + length })
+    expect(adapter.state.halted).toBe(true)
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.history!.position).toBe(0)
+    expect(adapter.state.stdout).toBe('')
+    expect(adapter.recentEvents.value).toMatchObject([{ kind: 'error', errorKind: 'parse', at }])
+  })
+
+  it.for([
+    { code: 'let [a, b] = [1, 2];', kind: 'unsupported', column: 5, length: 6 },
+    { code: 'let x = 1; const x = 2;', kind: 'runtime', column: 18, length: 1 },
+    { code: 'const x;', kind: 'runtime', column: 7, length: 1 },
+  ])('keeps the error kind and location for $code during hoisting', ({ code, kind, column, length }, { onTestFinished }) => {
+    const { adapter, dispose } = program(code)
+    onTestFinished(dispose)
+    expect(adapter.state.error).toMatchObject({ kind, at: { line: 1, column, length } })
+    expect(adapter.state.halted).toBe(true)
+  })
+})
+
 describe('javaScript source lens', () => {
   it('marks the failing identifier independently of earlier statements on its line', ({ onTestFinished }) => {
     const code = 'let n = 0; console.log(n++, unknown);'
