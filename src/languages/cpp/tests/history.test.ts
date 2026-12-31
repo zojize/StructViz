@@ -259,11 +259,29 @@ int main() { cout << first(7, ${argument}); }`)
   })
 
   it.for([
+    { declaration: 'int f(int &n) { return n; }', target: 'int &n', kind: 'unsupported', message: 'Unsupported: reference parameter' },
+    { declaration: 'int f(const int &n) { return n; }', target: 'const int &n', kind: 'unsupported', message: 'Unsupported: reference parameter' },
+    { declaration: 'int f(int *&p) { return *p; }', target: 'int *&p', kind: 'unsupported', message: 'Unsupported: reference parameter' },
+    { declaration: 'int n = printf(/* format */);', target: '(/* format */)', kind: 'runtime', message: 'printf requires a format string' },
+    { declaration: 'int n = std::printf("%d %s", 7);', target: '("%d %s", 7)', kind: 'runtime', message: 'Missing printf argument for %s' },
+  ])('marks $target when initialization fails', ({ declaration, target, kind, message }, { onTestFinished }) => {
+    const p = program(`${declaration}\nint main() {}`)
+    onTestFinished(p.dispose)
+    const column = declaration.indexOf(target) + 1
+    const at = { line: 1, column, length: target.length }
+    expect(p.adapter.state.error).toMatchObject({ kind, message, at })
+    expect(p.source.errorRange(at)).toEqual({ startLine: 1, startColumn: column, endLine: 1, endColumn: column + target.length })
+    expect(p.history.position).toBe(0)
+  })
+
+  it.for([
     { call: 'scanf("%d", &a[i++])', target: 'scanf', message: 'Function scanf not found' },
     { call: 'std::scanf("%d", &a[i++])', target: 'std::scanf', message: 'Unsupported: call to std::scanf' },
     { call: 'take(misspelled(i++))', target: 'misspelled', message: 'Function misspelled not found' },
     { call: 'take(i++, 1)', target: '(i++, 1)', message: 'take expects 1 argument, got 2' },
     { call: 'take(*&missing)', target: 'missing', message: 'Variable missing not found' },
+    { call: 'breakpoint(/* extra */ i++)', target: '(/* extra */ i++)', message: 'breakpoint expects 0 arguments, got 1' },
+    { call: 'printf("%d")', target: '("%d")', message: 'Missing printf argument for %d' },
   ])('replays the error at $target without executing a failed call', async ({ call, target, message }, { onTestFinished }) => {
     const line = `  cout << i << ${call};`
     const p = program(`int take(int n) { return n; }
@@ -279,7 +297,7 @@ ${line}
     const before = p.inspect()
     const column = line.indexOf(target) + 1
     const at = { line: 5, column, length: target.length }
-    expect(adapter.step().done).toBe(true)
+    expect(adapter.step()).toMatchObject({ done: true, hitBreakpoint: false })
     expect(adapter.state.error).toMatchObject({ message, at })
     expect(adapter.state.stdout).toBe('0')
     expect(adapter.lastStep.value.writes).toEqual([])

@@ -674,6 +674,11 @@ describe('c++ output', () => {
     expect(() => run('int main() { int n = 0; std::cin >> n; }')).toThrow('Unsupported: std::cin')
   })
 
+  it('calls a user-defined breakpoint with its declared parameters', () => {
+    expect(run(`int breakpoint(int n) { return n + 2; }
+      int main() { cout << breakpoint(1); }`)).toBe('3')
+  })
+
   it('reports missing printf arguments and unsupported conversions', () => {
     expect(() => run('int main() { printf("%d"); }')).toThrow(/missing.*%d/i)
     expect(() => run('int main() { printf("%q", 2); }')).toThrow(/unsupported.*%q/i)

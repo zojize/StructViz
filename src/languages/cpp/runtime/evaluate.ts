@@ -671,34 +671,33 @@ export function* evaluate(
       if (context.callStack.length >= MAX_CALL_DEPTH)
         throw new StackOverflowError(`Stack overflow: call depth exceeded ${MAX_CALL_DEPTH}`, node)
       const func = node.childForFieldName('function')!
+      const list = node.childForFieldName('arguments')!
+      const argumentsNode = list.namedChildren.filter(arg => arg.type !== 'comment')
       if (isBuiltin(func, 'printf', context)) {
         const args: (CppValue | null)[] = []
-        for (const arg of node.childForFieldName('arguments')!.namedChildren) {
-          if (arg.type !== 'comment')
-            args.push(checksDefined(yield* evaluate(arg, context, mem)))
-        }
+        for (const arg of argumentsNode)
+          args.push(checksDefined(yield* evaluate(arg, context, mem)))
         setCurrentNode(node)
-        return writeStdout(context, formatPrintf(args, context))
+        return writeStdout(context, formatPrintf(args, context, list))
       }
       if (func.type !== 'identifier')
         throw new UnsupportedError(`call to ${func.text}`, func)
 
-      // Built-in: breakpoint() pauses execution and stops play mode
-      if (func.text === 'breakpoint') {
+      const breakpoint = isBuiltin(func, 'breakpoint', context)
+      if (!breakpoint && !Object.hasOwn(context.functions, func.text))
+        throw new InterpreterError(`Function ${func.text} not found`, func)
+      const expected = breakpoint ? 0 : context.functions[func.text].params.length
+      if (argumentsNode.length !== expected)
+        throw new InterpreterError(`${func.text} expects ${expected} argument${expected === 1 ? '' : 's'}, got ${argumentsNode.length}`, list)
+      if (breakpoint) {
         setCurrentNode(node)
         context.hitBreakpoint = true
         yield
         return null
       }
 
-      if (!Object.hasOwn(context.functions, func.text))
-        throw new InterpreterError(`Function ${func.text} not found`, func)
       const { params, body, returnType } = context.functions[func.text]
       reportType?.(returnType)
-      const list = node.childForFieldName('arguments')!
-      const argumentsNode = list.namedChildren.filter(arg => arg.type !== 'comment')
-      if (argumentsNode.length !== params.length)
-        throw new InterpreterError(`${func.text} expects ${params.length} argument${params.length === 1 ? '' : 's'}, got ${argumentsNode.length}`, list)
       const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {

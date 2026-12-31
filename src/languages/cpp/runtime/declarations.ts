@@ -125,6 +125,8 @@ export function* processDeclaration(
                 throw new UnsupportedError('parameter declaration', param)
               if (!paramDeclarator || paramDeclarator.type.startsWith('abstract_'))
                 throw new UnsupportedError('unnamed parameter', param)
+              if (param.descendantsOfType('reference_declarator').length)
+                throw new UnsupportedError('reference parameter', param)
               return getGeneratorReturn(processDeclaration(paramType, paramDeclarator, context, mem))
             })
         return {
