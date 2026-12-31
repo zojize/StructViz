@@ -217,5 +217,6 @@ export function* initializeValue(
 
   asserts(initializer.type !== 'initializer_list', 'Unsupported: initializer_list')
   asserts(_evaluate, 'evaluate function not registered — call setEvaluate() first')
-  return convertValue(type, checksDefined(yield* _evaluate(initializer, context, mem)))
+  const value = checksDefined(yield* _evaluate(initializer, context, mem))
+  return convertValue(type, value, initializer)
 }

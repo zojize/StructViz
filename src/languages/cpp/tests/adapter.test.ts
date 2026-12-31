@@ -167,6 +167,9 @@ describe('cppAdapter', () => {
     { code: 'int n[2.5];', token: '2.5', kind: 'runtime' },
     { code: 'char n[2] = ("hi");', token: '"hi"', kind: 'runtime' },
     { code: 'int n = 7 / 0.0;', token: '7 / 0.0', kind: 'runtime' },
+    { code: 'char c = 0.0 / 0.0;', token: '0.0 / 0.0', kind: 'runtime' },
+    { code: 'int f(char c) { return c; } int n = f(1 / 0.0);', token: '1 / 0.0', kind: 'runtime' },
+    { code: 'int f() { return -1 / 0.0; } int n = f();', token: 'return -1 / 0.0;', kind: 'runtime' },
   ])('locates a rejected global declaration before reserving storage for $code', ({ code, token, kind }, { onTestFinished }) => {
     const tree = parser.parse(`${code}\nint main() {}`)!
     const cpp = useCppInterpreter(tree)

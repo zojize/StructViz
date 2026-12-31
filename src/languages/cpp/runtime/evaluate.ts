@@ -164,14 +164,14 @@ const binaryOps: Record<
 )
 
 function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, type: CppType): CppValue {
+  const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
   // Convert both operands before comparison or arithmetic. A float operation
   // also rounds its result before an enclosing expression consumes it.
-  if (type === 'float') {
+  if (numeric && type === 'float') {
     lhs = Math.fround(Number(lhs))
     rhs = Math.fround(Number(rhs))
   }
   if (op === '/' || op === '%') {
-    const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
     const a = Number(lhs)
     const b = Number(rhs)
     const floating = isFloating(type)
@@ -727,7 +727,9 @@ export function* evaluate(
       const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {
-        args.push(convertValue(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
+        const arg = argumentsNode[i]
+        const value = checksDefined(yield* evaluate(arg, context, mem))
+        args.push(convertValue(params[i].type, value, arg))
       }
 
       const newEnv: Record<string, EnvEntry> = {}
@@ -789,7 +791,7 @@ export function* evaluate(
           for (let i = 0; i < argNodes.length && i < fieldNames.length; i++) {
             const argValue = checksDefined(yield* evaluate(argNodes[i], context, mem))
             const { address: fieldAddr, type: fieldType } = mem.fieldAddress(base, fieldNames[i])
-            writeValue(mem, fieldAddr, fieldType, convertValue(fieldType, argValue))
+            writeValue(mem, fieldAddr, fieldType, convertValue(fieldType, argValue, argNodes[i]))
           }
         }
 

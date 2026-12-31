@@ -1,5 +1,6 @@
 import type { LayoutNode } from './layout'
 import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType } from './types'
+import { checkIntegerStore } from './helpers'
 import { alignOf, alignUp, computeArrayLayout, fieldNodeToType, sizeOf } from './layout'
 import { InterpreterError, MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
 
@@ -163,11 +164,6 @@ export function createAddressSpace(): MemoryManager {
 
   function registerStructLayout(name: string, layout: LayoutNode) {
     structLayoutCache.set(name, layout)
-  }
-
-  function checkIntegerStore(type: CppType, value: CppValue) {
-    if ((type === 'int' || type === 'char') && !Number.isFinite(Number(value)))
-      throw new InterpreterError('Cannot store a non-finite result in an integer')
   }
 
   function alloc(type: CppType, region: MemoryRegion, init?: CppValue): number {

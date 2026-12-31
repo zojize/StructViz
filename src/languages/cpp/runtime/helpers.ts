@@ -1,6 +1,6 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { CppType, CppValue } from './types'
-import { NULL_ADDRESS, UnsupportedError } from './types'
+import { InterpreterError, NULL_ADDRESS, UnsupportedError } from './types'
 
 export function asserts(condition: any, message?: string): asserts condition {
   if (!condition) {
@@ -64,7 +64,13 @@ export function decayArray(value: CppValue | null): CppValue | null {
   return value
 }
 
-export function convertValue(type: CppType, value: CppValue | null): CppValue {
+// Both bitwise narrowing and DataView stores silently turn NaN and infinity into zero.
+export function checkIntegerStore(type: CppType, value: CppValue | null, node?: SyntaxNode) {
+  if ((type === 'int' || type === 'char') && !Number.isFinite(Number(value)))
+    throw new InterpreterError('Cannot store a non-finite result in an integer', node)
+}
+
+export function convertValue(type: CppType, value: CppValue | null, node?: SyntaxNode): CppValue {
   if (type === 'bool')
     return isTruthy(value)
   if (typeof type === 'object' && type.type === 'pointer') {
@@ -72,19 +78,19 @@ export function convertValue(type: CppType, value: CppValue | null): CppValue {
       return { type: 'pointer', address: NULL_ADDRESS, pointee: type.to }
     value = decayArray(value)
     if (typeof value === 'object' && value?.type === 'pointer' && value.pointeeConst && !type.pointeeConst)
-      throw new UnsupportedError('discarding const from a character pointer')
+      throw new UnsupportedError('discarding const from a character pointer', node)
   }
   // Function results can go straight into another expression without a
   // memory write. Apply the same widths as the scalar memory layout here.
   switch (type) {
     case 'int':
-      return Number(value) | 0
+    case 'char':
+      checkIntegerStore(type, value, node)
+      return type === 'int' ? Number(value) | 0 : Number(value) << 24 >> 24
     case 'float':
       return Math.fround(Number(value))
     case 'double':
       return Number(value)
-    case 'char':
-      return Number(value) << 24 >> 24
     case 'void':
       if (value === null)
         throw new Error('Cannot assign null to void type')
