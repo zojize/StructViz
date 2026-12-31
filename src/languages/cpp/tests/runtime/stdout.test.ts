@@ -332,6 +332,43 @@ describe('c++ output', () => {
     `)).toBe('AbCG 65')
   })
 
+  it('keeps wide integer literals intact until a conditional is stored', () => {
+    expect(run(`
+      int main() {
+        cout << ((true ? 4294967295u : 1u) > 0) << ' ';
+        cout << ((false ? 0u : 2147483648u) / 2u) << ' ';
+        cout << (true ? (false ? 1L : 2147483648L) : 0L) << ' ';
+        char c = true ? 321 : 0;
+        cout << c;
+      }
+    `)).toBe('1 1073741824 2147483648 A')
+  })
+
+  it('uses the skipped pointer type for a null constant without calling the skipped function', () => {
+    expect(run(`
+      int calls = 0;
+      void *other() { ++calls; return nullptr; }
+      int main() {
+        void *p = nullptr;
+        printf("%p %p %p", true ? 0 : p, false ? p : (0u), true ? 0 : other());
+        cout << ' ' << calls;
+      }
+    `)).toBe('0x0 0x0 0x0 0')
+  })
+
+  it('carries the pointer type through nested choices and array decay', () => {
+    expect(run(`
+      int main() {
+        int a[3];
+        int *p = a;
+        cout << (true ? 0 : a) << ' ' << (false ? p + 1 : 0);
+        cout << ' ' << ((true ? 0 : (false ? nullptr : p)) == nullptr);
+      }
+    `)).toBe('0x0 0x0 1')
+    expect(() => run('int main() { int *p; cout << *(true ? nullptr : p); }'))
+      .toThrow('Null pointer dereference')
+  })
+
   it('rounds the selected integer to the common floating type before arithmetic', () => {
     expect(run(`
       int main() {

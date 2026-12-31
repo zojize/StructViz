@@ -48,10 +48,11 @@ function promotedType(left?: CppType, right?: CppType): CppType {
   return left === 'float' || right === 'float' ? 'float' : 'int'
 }
 
-function conditionalType(left?: CppType, right?: CppType) {
-  if (left === right || typeof left === 'object')
-    return left
-  return typeof right === 'object' ? right : promotedType(left, right)
+function conditionalType(left?: CppType, right?: CppType): CppType | undefined {
+  const target = typeof left === 'object' ? left : right
+  if (typeof target === 'object')
+    return target.type === 'array' ? { type: 'pointer', to: target.of } : target
+  return left === right ? left : promotedType(left, right)
 }
 
 // A skipped conditional arm can promote the result. Follow
@@ -834,12 +835,16 @@ export function* evaluate(
       const chosen = node.childForFieldName(takeFirst ? 'consequence' : 'alternative')!
       let chosenType: CppType | undefined
       const value = yield* evaluate(chosen, context, mem, type => chosenType = type)
-      if (typeof value === 'number' || typeof value === 'boolean') {
+      if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
         const other = node.childForFieldName(takeFirst ? 'alternative' : 'consequence')
-        const type = conditionalType(chosenType ?? (typeof value === 'boolean' ? 'bool' : 'int'), unevaluatedType(other, context))
-        if (typeof type === 'string') {
+        const selected = chosenType ?? (typeof value === 'boolean' ? 'bool' : 'int')
+        const type = conditionalType(selected, unevaluatedType(other, context))
+        const nullPointer = typeof type === 'object' && type.type === 'pointer'
+          && (value === null || (value === 0 && selected === 'int' && unwrapParentheses(chosen).type === 'number_literal'))
+        if (nullPointer || (typeof type === 'string' && value !== null)) {
           reportType?.(type)
-          return convertValue(type, value)
+          // Integer literals can exceed the signed width of an int storage cell.
+          return type === 'int' ? numericResult(type, Number(value)) : convertValue(type, value)
         }
       }
       if (chosenType)
