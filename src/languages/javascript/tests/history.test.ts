@@ -78,6 +78,17 @@ describe('execution history', () => {
 
   it.for([
     {
+      name: 'a computed array length store that returns negative zero',
+      code: `
+        const values = [3, 7];
+        const field = [0];
+        function clear() { field[0] = "length"; return -0; }
+        const result = values[field] = clear();
+        console.log(1 / result, 1 / values.length, values[0]);
+      `,
+      stdout: '-Infinity Infinity undefined\n',
+    },
+    {
       name: 'a commented branch and grouped update',
       code: 'let xs = [1_000]; let i = 0; if (false) i++; else /* fallback */ (xs[i++]) += 2; console.log("\\u{1F331}", xs[0], i);',
       stdout: '🌱 1002 1\n',

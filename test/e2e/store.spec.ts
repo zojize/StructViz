@@ -168,3 +168,79 @@ test('self-referencing array fields keep a visible loop and can be pinned from t
   expect(loop[2]).toBeGreaterThan(loop[0])
   expect(loop[7]).not.toBe(loop[1])
 })
+
+test('a sparse grid keeps the same array coordinates when a gap is filled and replayed', async ({ page }) => {
+  await openStore(page, `/** @viz-layout grid 3 */
+const board = [10, , 12, 20, 21, 22];
+const alias = board;
+let i = 2;
+alias[i++] += 1;
+board[1] = 11;
+console.log(board[2], i);`)
+  const grid = page.getByTestId('ds-item-#1')
+  const cell = (index: number) => grid.locator(`[data-field-addr="#1[${index}]"]`)
+  await stepUntil(page, async () => await cell(2).isVisible() && await cell(2).textContent() === '13')
+  async function checkBoard(filled: boolean) {
+    await expect(cell(1)).toHaveCount(filled ? 1 : 0)
+    await expect(cell(2)).toHaveText('13')
+    const [first, third, fourth, sixth] = await Promise.all([0, 2, 3, 5].map(index => cell(index).boundingBox()))
+    expect(third!.y).toBeCloseTo(first!.y)
+    expect(fourth!.y).toBeGreaterThan(first!.y)
+    expect(fourth!.x).toBeCloseTo(first!.x)
+    expect(sixth!.x).toBeCloseTo(third!.x)
+  }
+  await checkBoard(false)
+  await page.getByTestId('btn-step').click()
+  await checkBoard(true)
+  await page.getByTestId('btn-step-back').click()
+  await checkBoard(false)
+  await page.getByTestId('btn-step').click()
+  await checkBoard(true)
+})
+
+test('oversized grids show stored indices and recover their layout on Step Back', async ({ page }) => {
+  await openStore(page, `/** @viz-layout grid 3 */
+const board = [10, , 12];
+board[599] = 7;
+/** @viz-layout grid 1000 */
+const wide = [1, , 3];
+console.log(board.length);`)
+  const board = page.getByTestId('ds-item-#1')
+  const binding = page.getByTestId('ds-item-f0:board')
+  const third = board.locator('[data-field-addr="#1[2]"]')
+  await stepUntil(page, () => third.isVisible())
+  await expect(third).toHaveText('12')
+
+  async function cardsAreSeparate() {
+    const [a, b] = await Promise.all([board.boundingBox(), binding.boundingBox()])
+    return a && b && (a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y)
+  }
+  async function checkList() {
+    await expect(board).toContainText('Array[600]')
+    await expect(board.locator('[data-field-addr]')).toHaveCount(3)
+    await expect(third).toContainText('[2]')
+    await expect(board.locator('[data-field-addr="#1[599]"]')).toContainText('[599]')
+    await expect.poll(cardsAreSeparate).toBe(true)
+  }
+  await page.getByTestId('btn-step').click()
+  await checkList()
+  await page.getByTestId('btn-step-back').click()
+  await expect(board).toContainText('Array[3]')
+  await expect(third).toHaveText('12')
+  await expect.poll(cardsAreSeparate).toBe(true)
+
+  await binding.hover()
+  const box = (await binding.boundingBox())!
+  const transform = () => binding.evaluate(el => el.style.transform)
+  const original = await transform()
+  await page.mouse.down()
+  await page.mouse.move(box.x + 150, box.y + 40, { steps: 10 })
+  await page.mouse.up()
+  const dropped = await transform()
+  expect(dropped).not.toBe(original)
+  await page.getByTestId('btn-step').click()
+  await checkList()
+  expect(await transform()).toBe(dropped)
+  await page.getByTestId('btn-step').click()
+  await expect(page.getByTestId('ds-item-#2')).toContainText('[2]')
+})

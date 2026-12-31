@@ -207,6 +207,7 @@ function measureAndPlace(): NodeListOf<HTMLElement> | null {
   const elements = treePlacement.relayout({
     contentEl: contentRef.value,
     items: placeableItems.value,
+    fixedKeys: new Set(manualPositions.keys()),
     pointerTargetKey: ({ item }) => {
       const tgt = pointerTargetRootKey(item)
       return tgt !== null ? locKeyToPlaceKey(tgt) : undefined

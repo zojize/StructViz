@@ -460,6 +460,24 @@ describe('cppValuesLens · @viz-layout grid', () => {
     expect(flat.layout).toEqual({ kind: 'grid' })
   })
 
+  it('keeps the array indices when a flat grid exceeds either dimension', () => {
+    const { adapter, lens } = makeHarness(`
+      int main() {
+        /** @viz-layout grid 1000 */
+        int wide[3];
+        /** @viz-layout grid 1 */
+        int tall[65];
+        breakpoint();
+      }`)
+    stepToBreakpoint(adapter)
+    const wide = rootByName(lens, 'wide')!
+    const tall = rootByName(lens, 'tall')!
+    expect(wide.layout).toBeUndefined()
+    expect(tall.layout).toBeUndefined()
+    expect(wide.children().map(cell => cell.path)).toEqual([[0], [1], [2]])
+    expect(tall.children().at(-1)?.label).toBe('[64]')
+  })
+
   it('leaves unannotated array roots without a layout', () => {
     const { adapter, lens } = makeHarness(PROG_LAYOUT)
     stepToBreakpoint(adapter)

@@ -3,6 +3,7 @@ import type { useCppInterpreter } from './runtime'
 import type { LayoutNode } from './runtime/layout'
 import type { Allocation, CppPrimitiveType, PointerType } from './runtime/types'
 import type { EdgeHint, GridLayoutHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from '~/language-support/contract/values'
+import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { byteLoc } from '~/language-support/contract/values'
 import { formatType } from './runtime/helpers'
 import { fieldNodeToType, layoutToType } from './runtime/layout'
@@ -377,7 +378,7 @@ export function cppValuesLens(
       hint: kind === 'pointer' ? hint : undefined,
       // Layout hints ride only on array roots; a hint on any other carrier is
       // silently dropped (annotations are hints, never errors).
-      layout: kind === 'array' ? layout : undefined,
+      layout: kind === 'array' ? boundedGridLayout(layout, arity) : undefined,
       display,
       path,
       arity,

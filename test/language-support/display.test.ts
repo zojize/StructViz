@@ -6,8 +6,10 @@ import { defineComponent, h, shallowRef } from 'vue'
 import AddressLink from '~/components/AddressLink.vue'
 import DSValue from '~/components/DSValue.vue'
 import { usePointerGraph } from '~/composables/usePointerGraph'
+import { byteLoc } from '~/language-support/contract/values'
 import { provideAdapterRegistry } from '~/language-support/injection'
 import { arrowOf } from '~/visualization/values'
+import { mountWithAdapter } from '../components/mountWithAdapter'
 
 function object(key: string): ValueNode {
   const node: ValueNode = {
@@ -46,6 +48,25 @@ describe('language-neutral display', () => {
     const root = object('#object')
     const graph = usePointerGraph(() => ({ roots: () => [root], at: () => root, pointers: () => [], referrersOf: () => [] }))
     expect(graph.value.nodes.get('#object')?.displayHint).toEqual({ arrowAnchor: 'center', arrowSize: 75 })
+  })
+  it('places a byte-backed grid cell by index even when earlier slots are absent', () => {
+    const cells: ValueNode[] = []
+    const grid: ValueNode = {
+      ...object('board'),
+      loc: byteLoc(0),
+      kind: 'array',
+      layout: { kind: 'grid', cols: 3 },
+      arity: 1,
+      get root() { return grid },
+      children: () => cells,
+    }
+    const loc = byteLoc(16)
+    cells.push({ ...object('item'), loc, kind: 'int', display: '7', path: [4], root: grid })
+    const { wrapper } = mountWithAdapter(() => h(DSValue, { node: grid }), {})
+    const { style } = wrapper.get<HTMLElement>(`[data-field-addr="${loc.key}"]`).element
+    expect(style.gridColumnStart).toBe('2')
+    expect(style.gridRowStart).toBe('2')
+    wrapper.unmount()
   })
   it('does not create an arrow for an explicit null pointer', () => {
     const node = { ...object('#binding'), kind: 'pointer' as const, pointer: { target: { key: 'nil', address: null }, raw: null, isNull: true, targetRoot: null } }

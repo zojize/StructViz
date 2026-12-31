@@ -1,8 +1,26 @@
 import type { Ref } from 'vue'
 import type { JsBinding, JsContext, JsHeapObject, JsValue } from './runtime'
 import type { EdgeHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValueScope, ValueScopeStack, ValuesLens } from '~/language-support/contract/values'
+import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { arrayIndex, arrayIndices, arrayLength, getProp } from './runtime/heap'
 import { bindingLoc, heapLoc, isJsUndefined, isRef } from './runtime/types'
+
+function arrayLayout(obj: JsHeapObject) {
+  const { layout } = obj
+  if (layout?.cols === undefined)
+    return layout
+
+  let span = 0
+  for (const key of obj.props.keys()) {
+    if (key === 'length')
+      continue
+    const index = arrayIndex(key)
+    if (index === null)
+      return undefined // Named properties need the list's labels.
+    span = Math.max(span, index + 1)
+  }
+  return boundedGridLayout(layout, span)
+}
 
 /**
  * jsValuesLens — the JavaScript translator for the values lens (design §3, §3.1).
@@ -246,6 +264,7 @@ export function jsValuesLens(context: () => JsContext, version: Ref<number>): Va
 
     const isArray = obj.kind === 'array'
     const count = isArray ? arrayLength(obj) : obj.props.size
+    const layout = isArray && arrayLayout(obj)
     let cachedChildren: readonly ValueNode[] | undefined
 
     const node: ValueNode = {
@@ -260,7 +279,7 @@ export function jsValuesLens(context: () => JsContext, version: Ref<number>): Va
       live: true,
       // Grid layout hint rides only on array roots (stamped at declaration onto
       // the heap object; see evaluate.ts's lexical_declaration case).
-      ...(isArray && obj.layout ? { layout: obj.layout } : {}),
+      ...(layout ? { layout } : {}),
       display: '', // aggregates have no scalar text
       path: [],
       get root() { return node },

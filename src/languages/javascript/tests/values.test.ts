@@ -762,6 +762,40 @@ describe('jsValuesLens · @viz-layout grid', () => {
     expect(arr.layout).toEqual({ kind: 'grid', cols: 3 })
   })
 
+  it.each([
+    { cols: 3, target: '[1_000_000_000]', length: 1_000_000_001, key: '#1[1000000000]', label: '[1000000000]' },
+    { cols: 3, target: '[4_294_967_294]', length: 4_294_967_295, key: '#1[4294967294]', label: '[4294967294]' },
+    { cols: 3, target: '.extra', length: 3, key: '#1.extra', label: 'extra' },
+    { cols: 3, target: '[192]', length: 193, key: '#1[192]', label: '[192]' },
+    { cols: 33, target: '[3]', length: 4, key: '#1[3]', label: '[3]' },
+  ])('keeps indexed list labels and length for grid $cols with a$target', ({ cols, target, length, key, label }) => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid ${cols} */\nconst a = [1, , 2]; a${target} = 3;`)
+    stepToEnd(adapter)
+    expect(adapter.state.error).toBeNull()
+    const array = rootByKey(lens, '#1')!
+    expect(array.layout).toBeUndefined()
+    expect(array.label).toBe(`Array[${length}]`)
+    expect(array.arity).toBe(3)
+    expect(array.children().map(child => [child.loc.key, child.label, child.display])).toEqual([
+      ['#1[0]', '[0]', '1'],
+      ['#1[2]', '[2]', '2'],
+      [key, label, '3'],
+    ])
+  })
+
+  it('keeps the last fitting cell in a grid even with trailing holes', () => {
+    const { adapter, lens } = makeHarness(`/** @viz-layout grid 32 */
+      const a = [];
+      a[2047] = 7;
+      a.length = 1_000_000_000;`)
+    stepToEnd(adapter)
+    expect(adapter.state.error).toBeNull()
+    const array = rootByKey(lens, '#1')!
+    expect(array.layout).toEqual({ kind: 'grid', cols: 32 })
+    expect(array.label).toBe('Array[1000000000]')
+    expect(array.children().map(child => child.path)).toEqual([[2047]])
+  })
+
   it('re-binding the array to another name changes nothing (hint lives on the object)', () => {
     const { adapter, lens } = makeHarness(`/** @viz-layout grid 2 */\nlet m = [1, 2, 3, 4];\nlet k = m;`)
     stepToEnd(adapter)
