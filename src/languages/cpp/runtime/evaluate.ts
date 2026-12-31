@@ -28,6 +28,13 @@ function numberType(text: string) {
   return /f$/i.test(text) ? 'float' : 'double'
 }
 
+function numericResult(type: CppType, value: number): number {
+  if (type === 'float')
+    return Math.fround(value)
+  // Integer zero loses its sign before any surrounding floating-point operation.
+  return type === 'int' && value === 0 ? 0 : value
+}
+
 function allocatedType(node: SyntaxNode): CppType {
   const type = node.childForFieldName('type')!
   return type.type === 'primitive_type' ? type.text as CppType : { type: 'struct', name: type.text }
@@ -178,18 +185,14 @@ function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: Cp
     if (!floating && a === -0x80000000 && b === -1)
       throw new InterpreterError('Integer division overflow', node)
     const result = op === '/' ? a / b : a % b
-    if (floating)
-      return type === 'float' ? Math.fround(result) : result
-    // Both Math.trunc and % can produce negative zero, which integers lack.
-    const integer = Math.trunc(result)
-    return integer === 0 ? 0 : integer
+    return numericResult(type, floating ? result : Math.trunc(result))
   }
   asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
   const result = binaryOps[op](lhs, rhs)
-  return type === 'float' && typeof result === 'number' ? Math.fround(result) : result
+  return typeof result === 'number' ? numericResult(type, result) : result
 }
 
-const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
+const unaryOps: Record<string, (a: number | boolean) => number> = {
   '+': a => +a,
   '-': a => -a,
   '~': a => ~a,
@@ -474,7 +477,7 @@ export function* evaluate(
         throw new UnsupportedError(`numeric literal ${text}`, node)
       if (isFloating(type))
         reportType?.(type)
-      return single ? Math.fround(n) : n
+      return numericResult(type, n)
     }
     case 'subscript_expression':
     case 'identifier': {
@@ -616,8 +619,9 @@ export function* evaluate(
         return !isTruthy(operand)
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
-      reportType?.(promotedType(type))
-      return unaryOps[op](operand)
+      const resultType = promotedType(type)
+      reportType?.(resultType)
+      return numericResult(resultType, unaryOps[op](operand))
     }
     case 'update_expression': {
       const operand = node.childForFieldName('argument')!

@@ -184,6 +184,17 @@ describe('c++ output', () => {
     `)).toBe('a"b\\\n\t\rc\0\'\\ hello world!')
   })
 
+  it('drops the sign of integer zero before conversion and keeps floating negative zero', () => {
+    expect(run(`
+      int main() {
+        int z = 0;
+        double a = -0, b = -z, c = z * -2;
+        printf("%.1f %.1f %.1f %.1f %.1f", a, b, c, z * -2.0, -0.0);
+        cout << ' ' << (-z * -2.0f) << ' ' << -0.f;
+      }
+    `)).toBe('0.0 0.0 0.0 -0.0 -0.0 -0 -0')
+  })
+
   it('distinguishes integer and floating-point precision for large and small numbers', () => {
     expect(run(`
       int main() {
