@@ -5,7 +5,8 @@ import type { Allocation, CppPrimitiveType, PointerType } from './runtime/types'
 import type { EdgeHint, GridLayoutHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from '~/language-support/contract/values'
 import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { byteLoc } from '~/language-support/contract/values'
-import { formatType } from './runtime/helpers'
+import { formatLoc } from '~/visualization/values'
+import { formatType, outsideArray } from './runtime/helpers'
 import { fieldNodeToType, layoutToType } from './runtime/layout'
 import { NULL_ADDRESS } from './runtime/types'
 
@@ -274,15 +275,18 @@ export function cppValuesLens(
    * always closes the second time it visits a given allocation.
    */
   function resolvePointer(address: number, ptrType: PointerType): { view: PointerView, display: string } | null {
-    let raw: number
+    let pointer
     try {
-      raw = interp.context.memory.readScalar(address, ptrType) as number
+      pointer = interp.context.memory.readPointer(address, ptrType)
     }
     catch {
       return null
     }
+    const raw = pointer.address
     const isNull = raw === NULL_ADDRESS
-    const target: Loc = byteLoc(raw)
+    // An end pointer has a numeric value, but no cell to navigate to.
+    const loc = byteLoc(raw)
+    const target: Loc = outsideArray(pointer) ? { key: formatLoc(loc), address: null } : loc
 
     let targetRootResolved = false
     let targetRootValue: ValueNode | null = null
@@ -293,7 +297,7 @@ export function cppValuesLens(
       get targetRoot() {
         if (!targetRootResolved) {
           targetRootResolved = true
-          if (!isNull) {
+          if (!isNull && target.address !== null) {
             const targetAlloc = findAllocContaining(raw)
             if (targetAlloc)
               targetRootValue = rootNode(targetAlloc)
@@ -530,7 +534,9 @@ export function cppValuesLens(
     const edges: PointerEdge[] = []
     const consider = (n: ValueNode): void => {
       const p = n.pointer
-      if (n.kind === 'pointer' && p && !p.isNull)
+      // End pointers have no target cell. Freed objects still have a byte
+      // location, so their dangling edges remain visible.
+      if (n.kind === 'pointer' && p && !p.isNull && p.target.address !== null)
         edges.push({ from: n, to: p.target, dangling: p.targetRoot === null })
     }
     for (const root of roots) {
@@ -561,7 +567,7 @@ export function cppValuesLens(
   }
 
   function toAddress(where: Loc | number): number | null {
-    const addr = typeof where === 'number' ? where : Number.parseInt(where.key, 16)
+    const addr = typeof where === 'number' ? where : where.address
     return Number.isFinite(addr) ? addr : null
   }
 

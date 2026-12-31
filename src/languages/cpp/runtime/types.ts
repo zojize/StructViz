@@ -20,6 +20,15 @@ export type CppType
 
 export const NULL_ADDRESS = 0
 
+export interface PointerValue {
+  type: 'pointer'
+  address: number
+  pointee: CppType
+  pointeeConst?: boolean
+  /** An end pointer and the next allocation can have the same byte address. */
+  array?: { index: number, length: number }
+}
+
 /**
  * Transient carry type for expression evaluation.
  *  Storage representation is always bytes in AddressSpace.buffer.
@@ -27,7 +36,7 @@ export const NULL_ADDRESS = 0
 export type CppValue
   = | number
     | boolean
-    | { type: 'pointer', address: number, pointee: CppType, pointeeConst?: boolean }
+    | PointerValue
     | { type: 'array', base: number, length: number, elementType: CppType }
     | { type: 'struct', name: string, base: number }
 

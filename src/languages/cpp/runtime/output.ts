@@ -1,7 +1,7 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { CppType, CppValue, InterpreterContext } from './types'
-import { asserts } from './helpers'
-import { NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
+import { asserts, outsideArray } from './helpers'
+import { InterpreterError, NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
 
 export function isBuiltin(node: SyntaxNode, name: string, context: InterpreterContext): boolean {
   if (node.type === 'qualified_identifier') {
@@ -64,6 +64,8 @@ function readByteString(value: Argument, context: InterpreterContext): string {
   if (start === NULL_ADDRESS)
     throw new NullPointerError()
   asserts(typeof value === 'object' && value && isCharBuffer(value), 'Expected a char pointer or char array')
+  if (value.type === 'pointer' && outsideArray(value))
+    throw new InterpreterError('String pointer out of bounds')
   const byte = mem.describeByte(start)
   if (!byte || byte.allocation.dead)
     throw new UseAfterFreeError(start)
@@ -141,16 +143,18 @@ export function formatCout(value: Argument, type: CppType | undefined, context: 
   return formatPointer(value)
 }
 
-export function formatPrintf(args: Argument[], context: InterpreterContext): string {
-  asserts(args.length, 'printf requires a format string')
+export function formatPrintf(args: Argument[], context: InterpreterContext, list: SyntaxNode): string {
+  if (!args.length)
+    throw new InterpreterError('printf requires a format string', list)
   const format = readByteString(args[0], context)
   let index = 1
   return format.replace(/%(?:\.(\d+))?(.|$)/g, (spec, precision: string | undefined, kind: string) => {
     if (spec === '%%')
       return '%'
     if (!kind || (precision !== undefined && kind !== 'f'))
-      throw new UnsupportedError(`printf conversion ${spec}`)
-    asserts(index < args.length, `Missing printf argument for ${spec}`)
+      throw new UnsupportedError(`printf conversion ${spec}`, list)
+    if (index >= args.length)
+      throw new InterpreterError(`Missing printf argument for ${spec}`, list)
     const value = args[index++]
     if (kind === 's')
       return readByteString(value, context)
@@ -170,7 +174,7 @@ export function formatPrintf(args: Argument[], context: InterpreterContext): str
         asserts(digits <= 100, 'printf precision must be at most 100')
         return Number.isFinite(n) ? formatFixed(n, digits) : formatFloat(n)
       }
-      default: throw new UnsupportedError(`printf conversion ${spec}`)
+      default: throw new UnsupportedError(`printf conversion ${spec}`, list)
     }
   })
 }

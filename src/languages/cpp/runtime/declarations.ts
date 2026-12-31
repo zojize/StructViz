@@ -111,21 +111,31 @@ export function* processDeclaration(
           name: declarator.text,
           value: (yield* initializeValue(baseType, context, mem))!,
         }
-      case 'function_declarator':
+      case 'function_declarator': {
+        const parameters = declarator
+          .childForFieldName('parameters')!
+          .namedChildren
+          .filter(param => param.type !== 'comment')
+        const params = parameters.length === 1 && parameters[0].text === 'void'
+          ? []
+          : parameters.map((param) => {
+              const paramType = param.childForFieldName('type')
+              const paramDeclarator = param.childForFieldName('declarator')
+              if (!paramType)
+                throw new UnsupportedError('parameter declaration', param)
+              if (!paramDeclarator || paramDeclarator.type.startsWith('abstract_'))
+                throw new UnsupportedError('unnamed parameter', param)
+              if (param.descendantsOfType('reference_declarator').length)
+                throw new UnsupportedError('reference parameter', param)
+              return getGeneratorReturn(processDeclaration(paramType, paramDeclarator, context, mem))
+            })
         return {
           type: baseType,
           identifier: declarator.childForFieldName('declarator')!,
           name: declarator.childForFieldName('declarator')!.text,
-          params: declarator
-            .childForFieldName('parameters')!
-            .namedChildren
-            .map((param: SyntaxNode) => getGeneratorReturn(processDeclaration(
-              param.childForFieldName('type')!,
-              param.childForFieldName('declarator')!,
-              context,
-              mem,
-            ))),
+          params,
         }
+      }
       case 'init_declarator': {
         const target = declarator.childForFieldName('declarator')!
         const initializer = unwrapParentheses(declarator.childForFieldName('value')!)

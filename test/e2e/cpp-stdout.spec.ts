@@ -79,6 +79,42 @@ test('a literal pointer links to its characters and replays the bytes read by pr
   await expect(edges).toHaveCount(2)
 })
 
+test('marks the dereference and stops linking the pointer when it reaches the array end', async ({ page }) => {
+  await openProgram(page, `int main() {
+    int a[2];
+    int neighbor = 97;
+    int *p = &a[1];
+    (*p)++;
+    p++;
+    cout << p[-1] << ' ' << neighbor;
+  }`)
+  const step = page.getByTestId('btn-step')
+  const stack = page.getByTestId('stack-column')
+  const pointer = stack.locator('[data-pointer-source]')
+  const arrow = page.locator('path[marker-end="url(#arrow-head-primary)"]')
+  const updates = page.locator('.monaco-editor .operand-read.operand-write')
+  const edges = page.getByTestId('ds-view').locator('svg path')
+  for (let i = 0; i < 4; i++) await step.click()
+  await expect(updates).toHaveText('*')
+  await expect(page.locator('.monaco-editor .operand-read:not(.operand-write)')).toHaveText('p')
+  await expect(edges.first()).toBeVisible()
+  await pointer.hover()
+  await expectArrowAtRow(arrow, stack.locator('[data-field-addr]').nth(1))
+  await step.click()
+  await expect(updates).toHaveText('p')
+  await pointer.hover()
+  await expect(arrow).toHaveCount(0)
+  await expect(edges).toHaveCount(0)
+  await step.click()
+  await expect(page.getByRole('region', { name: 'Terminal' })).toHaveText('1 97')
+  await page.getByTestId('btn-step-back').click()
+  await page.getByTestId('btn-step-back').click()
+  await expect(updates).toHaveText('*')
+  await expect(edges.first()).toBeVisible()
+  await pointer.hover()
+  await expectArrowAtRow(arrow, stack.locator('[data-field-addr]').nth(1))
+})
+
 test('replays a split UTF-8 character and preserves the integer when a store fails', async ({ page }) => {
   await openProgram(page, String.raw`int main() {
     int n = 7;
