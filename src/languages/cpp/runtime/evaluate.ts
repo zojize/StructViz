@@ -281,6 +281,18 @@ function pointerStride(context: InterpreterContext, pointee: CppType): number {
   return sizeOf(pointee, name => context.structLayouts[name]) || 1
 }
 
+function elementOffset(value: CppValue | null, node: SyntaxNode): number {
+  if (typeof value === 'boolean')
+    return Number(value)
+  if (typeof value !== 'number' || !Number.isSafeInteger(value))
+    throw new InterpreterError('Expected an integer index or pointer offset', node)
+  return value
+}
+
+function offsetPointer(context: InterpreterContext, pointer: Extract<CppValue, { type: 'pointer' }>, offset: number) {
+  return { ...pointer, address: pointer.address + offset * pointerStride(context, pointer.pointee) }
+}
+
 /** Write a CppValue to memory at the given address+type. */
 function writeValue(mem: MemoryManager, addr: number, type: CppType, value: CppValue) {
   if (typeof type === 'string') {
@@ -359,8 +371,8 @@ function* lvalue(
       const index = node.childForFieldName('indices')!
       asserts(index.namedChildCount === 1, 'Unsupported: multiple indices')
       const [type, addr] = yield* lvalue(array, context, mem)
-      const indexValue = yield* evaluate(index.namedChildren[0], context, mem)
-      asserts(typeof indexValue === 'number')
+      const expression = index.namedChildren[0]
+      const indexValue = elementOffset(checksDefined(yield* evaluate(expression, context, mem)), expression)
       if (typeof type === 'object' && type.type === 'array') {
         // Use elementAddressTyped so multi-dimensional arrays (where inner rows share
         // the same base address as the outer allocation) are indexed correctly.
@@ -368,12 +380,10 @@ function* lvalue(
         return [elemType, elemAddr]
       }
       else if (typeof type === 'object' && type.type === 'pointer') {
-        // Pointer subscript: ptr[n] == *(ptr + n).  Read the pointer value, then
-        // offset by index * stride (same logic as binary pointer arithmetic).
-        const ptrValue = mem.readScalar(addr, type) as number
-        recordAccess(context, 'read', array, addr, type)
-        const stride = pointerStride(context, type.to)
-        return [type.to, ptrValue + indexValue * stride, type.pointeeConst]
+        const pointer = readOperand(context, array, addr, type)
+        asserts(typeof pointer === 'object' && pointer.type === 'pointer')
+        const target = offsetPointer(context, pointer, indexValue)
+        return [target.pointee, target.address, target.pointeeConst]
       }
       throw new Error(`subscript_expression: expected array or pointer type, got ${JSON.stringify(type)}`)
     }
@@ -420,15 +430,11 @@ function* processAssignment(
     op = op.slice(0, -1)
     // Read current value for compound assignment
     const currentValue = readOperand(context, lhs, addr, type)
-    // Pointer compound assignment (ptr += n, ptr -= n) — stride-scaled
-    if (typeof currentValue === 'object' && currentValue.type === 'pointer' && typeof value === 'number') {
-      const stride = pointerStride(context, currentValue.pointee)
-      if (op === '+')
-        value = { ...currentValue, address: currentValue.address + value * stride }
-      else if (op === '-')
-        value = { ...currentValue, address: currentValue.address - value * stride }
-      else
-        asserts(false, `Unsupported pointer operator: ${op}`)
+    if (typeof currentValue === 'object' && currentValue.type === 'pointer') {
+      if (op !== '+' && op !== '-')
+        throw new UnsupportedError(`pointer operator: ${op}`, node)
+      const offset = elementOffset(value, rhs)
+      value = offsetPointer(context, currentValue, op === '+' ? offset : -offset)
     }
     else {
       value = applyBinary(node, op, currentValue, value, promotedType(type, rhsType))
@@ -571,40 +577,20 @@ export function* evaluate(
       const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, t => left = t)))
       const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, t => right = t)))
 
-      // Pointer arithmetic: ptr + int, int + ptr, ptr - int, ptr - ptr
-      // All offsets are C-style (scaled by element stride in bytes).
       const lPtr = lhs !== null && typeof lhs === 'object' && lhs.type === 'pointer'
       const rPtr = rhs !== null && typeof rhs === 'object' && rhs.type === 'pointer'
-      if (lPtr || rPtr) {
-        if (op === '+') {
-          if (lPtr && typeof rhs === 'number') {
-            return { ...lhs, address: lhs.address + rhs * pointerStride(context, lhs.pointee) }
-          }
-          if (rPtr && typeof lhs === 'number') {
-            return { ...rhs, address: rhs.address + lhs * pointerStride(context, rhs.pointee) }
-          }
-        }
-        if (op === '-') {
-          if (lPtr && typeof rhs === 'number') {
-            return { ...lhs, address: lhs.address - rhs * pointerStride(context, lhs.pointee) }
-          }
-          if (lPtr && rPtr) {
-            return (lhs.address - rhs.address) / pointerStride(context, lhs.pointee)
-          }
-        }
-        // Pointer comparison
-        if (lPtr && rPtr && (op === '<' || op === '>' || op === '<=' || op === '>=')) {
-          const la = (lhs as { address: number }).address
-          const ra = (rhs as { address: number }).address
-          if (op === '<')
-            return la < ra
-          if (op === '>')
-            return la > ra
-          if (op === '<=')
-            return la <= ra
-          return la >= ra
-        }
+      if (lPtr && rPtr) {
+        if (op === '-')
+          return (lhs.address - rhs.address) / pointerStride(context, lhs.pointee)
+        if (op === '<' || op === '>' || op === '<=' || op === '>=')
+          return binaryOps[op](lhs.address, rhs.address)
       }
+      if (lPtr && (op === '+' || op === '-')) {
+        const offset = elementOffset(rhs, node)
+        return offsetPointer(context, lhs, op === '+' ? offset : -offset)
+      }
+      if (rPtr && op === '+')
+        return offsetPointer(context, rhs, elementOffset(lhs, node))
 
       const type = promotedType(left, right)
       if (arithmeticOps.includes(op))
@@ -633,9 +619,7 @@ export function* evaluate(
       const old = readOperand(context, operand, addr, type)
       // Pointer increment/decrement (stride-scaled)
       if (typeof old === 'object' && old.type === 'pointer') {
-        const stride = pointerStride(context, old.pointee)
-        const delta = (op === '++' ? 1 : -1) * stride
-        const newVal: CppValue = { ...old, address: old.address + delta }
+        const newVal = offsetPointer(context, old, op === '++' ? 1 : -1)
         writeValue(mem, addr, type, newVal)
         recordAccess(context, 'write', operand, addr, type)
         return isPostfix ? old : newVal

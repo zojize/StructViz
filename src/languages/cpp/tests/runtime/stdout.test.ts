@@ -109,6 +109,53 @@ describe('c++ output', () => {
     `)).toBe('3')
   })
 
+  it('promotes boolean indices on arrays and pointers without repeating side effects', () => {
+    expect(run(`
+      int main() {
+        int a[2], calls = 0;
+        int *p = a;
+        a[false] = 3;
+        a[1 && ++calls] = 7;
+        cout << p[0 || 9] << ' ' << a[0 && ++calls] << ' ' << calls;
+      }
+    `)).toBe('7 3 1')
+  })
+
+  it('uses boolean displacements in both directions of pointer arithmetic', () => {
+    expect(run(`
+      int main() {
+        int a[2];
+        a[0] = 3;
+        a[1] = 7;
+        int *p = a;
+        cout << *(p + (1 && 1)) << *((0 || 9) + a);
+        p += (1 && 1);
+        cout << *p << *(p - true);
+        p -= (false || true);
+        cout << *p << *(p + false);
+      }
+    `)).toBe('777333')
+  })
+
+  it('keeps the pointee size and const access when a boolean advances a pointer', () => {
+    expect(run(`
+      struct Pair { int x; int y; };
+      int main() {
+        Pair pairs[2];
+        pairs[1].x = 9;
+        Pair *p = pairs;
+        p += true;
+        cout << p->x << ' ' << (p - pairs);
+      }
+    `)).toBe('9 1')
+    expect(() => run(`int main() {
+      char word[] = "ab";
+      const char *p = word;
+      p += true;
+      p[false] = 'x';
+    }`)).toThrow(/const char/)
+  })
+
   it('moves by whole structs when indexing or updating a pointer', () => {
     expect(run(`
       struct Point { int x; int y; };
