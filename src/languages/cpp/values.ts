@@ -5,6 +5,7 @@ import type { Allocation, CppPrimitiveType, PointerType } from './runtime/types'
 import type { EdgeHint, GridLayoutHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from '~/language-support/contract/values'
 import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { byteLoc } from '~/language-support/contract/values'
+import { formatLoc } from '~/visualization/values'
 import { formatType, outsideArray } from './runtime/helpers'
 import { fieldNodeToType, layoutToType } from './runtime/layout'
 import { NULL_ADDRESS } from './runtime/types'
@@ -283,9 +284,9 @@ export function cppValuesLens(
     }
     const raw = pointer.address
     const isNull = raw === NULL_ADDRESS
-    const display = isNull ? 'NULL' : `0x${raw.toString(16)}`
     // An end pointer has a numeric value, but no cell to navigate to.
-    const target: Loc = outsideArray(pointer) ? { key: display, address: null } : byteLoc(raw)
+    const loc = byteLoc(raw)
+    const target: Loc = outsideArray(pointer) ? { key: formatLoc(loc), address: null } : loc
 
     let targetRootResolved = false
     let targetRootValue: ValueNode | null = null
@@ -305,7 +306,7 @@ export function cppValuesLens(
         return targetRootValue
       },
     }
-    return { view, display }
+    return { view, display: isNull ? 'NULL' : `0x${raw.toString(16)}` }
   }
 
   function hintFor(structName: string, fieldName: string): EdgeHint | undefined {
@@ -533,7 +534,9 @@ export function cppValuesLens(
     const edges: PointerEdge[] = []
     const consider = (n: ValueNode): void => {
       const p = n.pointer
-      if (n.kind === 'pointer' && p && !p.isNull)
+      // End pointers have no target cell. Freed objects still have a byte
+      // location, so their dangling edges remain visible.
+      if (n.kind === 'pointer' && p && !p.isNull && p.target.address !== null)
         edges.push({ from: n, to: p.target, dangling: p.targetRoot === null })
     }
     for (const root of roots) {

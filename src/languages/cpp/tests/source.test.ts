@@ -290,6 +290,7 @@ int main() {
     expect(copy).toMatchObject({ raw: neighbor, targetRoot: null })
     expect(p.adapter.values!.at(copy.target)).toBeNull()
     expect(p.adapter.values!.at(neighbor)?.display).toBe('97')
+    expect(p.adapter.values!.pointers()).toEqual([])
     expect(p.step()).toEqual({ reads: [p.address('copy')], writes: [p.address('a') + 4] })
     const fail = () => {
       p.adapter.step()
