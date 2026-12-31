@@ -5,7 +5,7 @@ import type { Allocation, CppPrimitiveType, PointerType } from './runtime/types'
 import type { EdgeHint, GridLayoutHint, Loc, PointerEdge, PointerView, Scalar, ValueNode, ValuesLens } from '~/language-support/contract/values'
 import { boundedGridLayout } from '~/composables/vizAnnotations'
 import { byteLoc } from '~/language-support/contract/values'
-import { formatType } from './runtime/helpers'
+import { formatType, outsideArray } from './runtime/helpers'
 import { fieldNodeToType, layoutToType } from './runtime/layout'
 import { NULL_ADDRESS } from './runtime/types'
 
@@ -274,15 +274,18 @@ export function cppValuesLens(
    * always closes the second time it visits a given allocation.
    */
   function resolvePointer(address: number, ptrType: PointerType): { view: PointerView, display: string } | null {
-    let raw: number
+    let pointer
     try {
-      raw = interp.context.memory.readScalar(address, ptrType) as number
+      pointer = interp.context.memory.readPointer(address, ptrType)
     }
     catch {
       return null
     }
+    const raw = pointer.address
     const isNull = raw === NULL_ADDRESS
-    const target: Loc = byteLoc(raw)
+    const display = isNull ? 'NULL' : `0x${raw.toString(16)}`
+    // An end pointer has a numeric value, but no cell to navigate to.
+    const target: Loc = outsideArray(pointer) ? { key: display, address: null } : byteLoc(raw)
 
     let targetRootResolved = false
     let targetRootValue: ValueNode | null = null
@@ -293,7 +296,7 @@ export function cppValuesLens(
       get targetRoot() {
         if (!targetRootResolved) {
           targetRootResolved = true
-          if (!isNull) {
+          if (!isNull && target.address !== null) {
             const targetAlloc = findAllocContaining(raw)
             if (targetAlloc)
               targetRootValue = rootNode(targetAlloc)
@@ -302,7 +305,7 @@ export function cppValuesLens(
         return targetRootValue
       },
     }
-    return { view, display: isNull ? 'NULL' : `0x${raw.toString(16)}` }
+    return { view, display }
   }
 
   function hintFor(structName: string, fieldName: string): EdgeHint | undefined {
@@ -561,7 +564,7 @@ export function cppValuesLens(
   }
 
   function toAddress(where: Loc | number): number | null {
-    const addr = typeof where === 'number' ? where : Number.parseInt(where.key, 16)
+    const addr = typeof where === 'number' ? where : where.address
     return Number.isFinite(addr) ? addr : null
   }
 

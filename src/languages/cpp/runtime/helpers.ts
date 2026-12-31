@@ -1,5 +1,5 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
-import type { CppType, CppValue } from './types'
+import type { CppType, CppValue, PointerValue } from './types'
 import { InterpreterError, NULL_ADDRESS, UnsupportedError } from './types'
 
 export function asserts(condition: any, message?: string): asserts condition {
@@ -60,8 +60,12 @@ export function formatType(type: CppType): string {
 
 export function decayArray(value: CppValue | null): CppValue | null {
   if (typeof value === 'object' && value?.type === 'array')
-    return { type: 'pointer', address: value.base, pointee: value.elementType }
+    return { type: 'pointer', address: value.base, pointee: value.elementType, array: { index: 0, length: value.length } }
   return value
+}
+
+export function outsideArray({ array }: PointerValue) {
+  return array !== undefined && (array.index < 0 || array.index >= array.length)
 }
 
 // Both bitwise narrowing and DataView stores silently turn NaN and infinity into zero.

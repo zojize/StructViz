@@ -1,7 +1,7 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { CppType, CppValue, InterpreterContext } from './types'
-import { asserts } from './helpers'
-import { NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
+import { asserts, outsideArray } from './helpers'
+import { InterpreterError, NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
 
 export function isBuiltin(node: SyntaxNode, name: string, context: InterpreterContext): boolean {
   if (node.type === 'qualified_identifier') {
@@ -64,6 +64,8 @@ function readByteString(value: Argument, context: InterpreterContext): string {
   if (start === NULL_ADDRESS)
     throw new NullPointerError()
   asserts(typeof value === 'object' && value && isCharBuffer(value), 'Expected a char pointer or char array')
+  if (value.type === 'pointer' && outsideArray(value))
+    throw new InterpreterError('String pointer out of bounds')
   const byte = mem.describeByte(start)
   if (!byte || byte.allocation.dead)
     throw new UseAfterFreeError(start)

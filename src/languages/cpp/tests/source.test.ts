@@ -1,3 +1,4 @@
+import type { SourceRange } from '~/language-support/contract/source'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { shallowRef } from 'vue'
 import { Language, Parser } from 'web-tree-sitter'
@@ -29,11 +30,17 @@ function program(text: string) {
   function address(name: string) {
     return adapter.values!.roots().find(node => node.varName === name)!.loc.address!
   }
+  function highlights() {
+    const { reads, writes } = source.current().accesses!
+    const lines = text.split('\n')
+    const operand = (r: SourceRange) => lines[r.startLine - 1].slice(r.startColumn - 1, r.endColumn - 1)
+    return { reads: reads.map(operand), writes: writes.map(operand) }
+  }
   function dispose() {
     adapter.dispose()
     tree.delete()
   }
-  return { adapter, cpp, source, step, address, dispose }
+  return { adapter, cpp, source, step, address, highlights, dispose }
 }
 
 describe('c++ source lens', () => {
@@ -218,9 +225,81 @@ int main() {
     const pointer = p.address('p')
     for (const output of ['4', '46']) {
       expect(p.step()).toEqual({ reads: [pointer, n], writes: [n] })
+      expect(p.highlights()).toEqual({ reads: ['p', '*'], writes: ['*'] })
       expect(p.adapter.state.stdout).toBe(output)
     }
     expect(p.cpp.context.memory.readScalar(n, 'int')).toBe(6)
+  })
+
+  it('underlines the grouped subscript and reads only the selected element after array decay', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int a[2], i = 1;
+      ((a[i])) = 42;
+      int *ptr = a;
+      cout << (a + 1)[0];
+    }`)
+    onTestFinished(p.dispose)
+    p.step()
+    const address = p.address('a') + 4
+    expect(p.step()).toEqual({ reads: [p.address('i')], writes: [address] })
+    expect(p.highlights()).toEqual({ reads: ['i'], writes: ['[', ']'] })
+    p.step()
+    expect(p.adapter.lastStep.value.reads).toEqual([])
+    const read = () => {
+      expect(p.step()).toEqual({ reads: [address], writes: [] })
+      expect(p.adapter.lastStep.value.reads).toEqual([{ kind: 'byte', address, length: 4 }])
+      expect(p.adapter.state.stdout).toBe('42')
+    }
+    read()
+    await p.adapter.history!.seek(3)
+    read()
+  })
+
+  it('keeps a nested field distinct from the enclosing field at the same base address', ({ onTestFinished }) => {
+    const p = program(`struct Cell { int x; };
+    struct Box { Cell first[2]; int x; };
+    int main() {
+      Box box;
+      box.x = 5;
+      Cell *p = box.first;
+      ((p++)->x) = 7;
+      cout << box.x << ' ' << box.first[0].x << ' ' << (p - box.first);
+    }`)
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 3; i++) p.step()
+    const ptr = p.address('p')
+    expect(p.step()).toEqual({ reads: [ptr], writes: [ptr, p.address('box')] })
+    expect(p.highlights()).toEqual({ reads: ['p'], writes: ['p', 'x'] })
+    p.step()
+    expect(p.adapter.state.stdout).toBe('5 7 1')
+  })
+
+  it('keeps an end pointer separate from a live neighbor when stored, copied and replayed', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int a[2];
+      int neighbor = 97;
+      int *end = &a[2];
+      int *copy = end;
+      copy[-1] = 7;
+      *copy = 42;
+    }`)
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 4; i++) p.step()
+    const neighbor = p.address('neighbor')
+    const copy = p.adapter.values!.at(p.address('copy'))!.pointer!
+    expect(copy).toMatchObject({ raw: neighbor, targetRoot: null })
+    expect(p.adapter.values!.at(copy.target)).toBeNull()
+    expect(p.adapter.values!.at(neighbor)?.display).toBe('97')
+    expect(p.step()).toEqual({ reads: [p.address('copy')], writes: [p.address('a') + 4] })
+    const fail = () => {
+      p.adapter.step()
+      expect(p.adapter.state.error).toMatchObject({ message: expect.stringMatching(/bounds/i), at: { line: 7, length: 5 } })
+      expect(p.adapter.lastStep.value.writes).toEqual([])
+      expect(p.cpp.context.memory.readScalar(neighbor, 'int')).toBe(97)
+    }
+    fail()
+    await p.adapter.history!.seek(5)
+    fail()
   })
 
   it('uses the computed pointer once when writing through a dereference', ({ onTestFinished }) => {

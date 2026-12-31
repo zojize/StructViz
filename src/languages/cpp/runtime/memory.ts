@@ -1,8 +1,10 @@
 import type { LayoutNode } from './layout'
-import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType } from './types'
+import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType, PointerValue } from './types'
 import { checkIntegerStore } from './helpers'
 import { alignOf, alignUp, computeArrayLayout, fieldNodeToType, sizeOf } from './layout'
 import { InterpreterError, MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
+
+type ScalarValue = number | boolean | PointerValue
 
 export interface MemoryManager {
   space: AddressSpace
@@ -13,15 +15,10 @@ export interface MemoryManager {
   allocString: (bytes: Uint8Array, size: number, region: MemoryRegion, readOnly: boolean) => number
   free: (address: number) => void
   readScalar: (address: number, type: CppPrimitiveType | PointerType) => number | boolean
-  writeScalar: (address: number, type: CppPrimitiveType | PointerType, value: number | boolean) => void
-  fieldAddress: (structBase: number, fieldName: string) => { type: CppType, address: number }
+  readPointer: (address: number, type: PointerType) => PointerValue
+  writeScalar: (address: number, type: CppPrimitiveType | PointerType, value: ScalarValue) => void
+  fieldAddress: (structBase: number, fieldName: string, structName?: string) => { type: CppType, address: number }
   elementAddress: (arrayBase: number, index: number) => { type: CppType, address: number }
-  /**
-   * Like elementAddress but uses the provided array CppType for stride/element info
-   *  instead of looking up the allocation. Use for multi-dimensional arrays where the
-   *  inner array shares the same base address as the outer.
-   */
-  elementAddressTyped: (arrayBase: number, index: number, arrayType: { type: 'array', of: CppType, size: number }) => { type: CppType, address: number }
   findAllocation: (address: number) => Allocation | undefined
   describeByte: (address: number) => {
     allocation: Allocation
@@ -58,6 +55,8 @@ export function createAddressSpace(): MemoryManager {
   const view = new DataView(buffer.buffer)
   const allocations = new Map<number, Allocation>()
   const structLayoutCache = new Map<string, LayoutNode>()
+  // Two slots can store identical pointer bytes but refer to different arrays.
+  const pointerArrays = new Map<number, NonNullable<PointerValue['array']>>()
   const bytesWritten = new Uint8Array(MEMORY_SIZE)
   const space: AddressSpace = {
     buffer,
@@ -186,17 +185,8 @@ export function createAddressSpace(): MemoryManager {
     }
     const base = reserve(size, align, region)
     allocations.set(base, { base, size, region, dead: false, layout })
-    if (init !== undefined) {
-      if (typeof type === 'string') {
-        writeScalarImpl(base, type, init as number | boolean)
-      }
-      else if (type.type === 'pointer') {
-        const addr = typeof init === 'object' && init !== null && 'address' in init
-          ? (init as { address: number }).address
-          : init as number
-        writeScalarImpl(base, type, addr)
-      }
-    }
+    if (init !== undefined && (typeof type === 'string' || type.type === 'pointer'))
+      writeScalarImpl(base, type, init as ScalarValue)
     bumpVersion()
     return base
   }
@@ -248,7 +238,12 @@ export function createAddressSpace(): MemoryManager {
     return readScalarImpl(address, type)
   }
 
-  function writeScalar(address: number, type: CppPrimitiveType | PointerType, value: number | boolean) {
+  function readPointer(address: number, type: PointerType): PointerValue {
+    const raw = readScalar(address, type) as number
+    return { type: 'pointer', address: raw, pointee: type.to, pointeeConst: type.pointeeConst, array: pointerArrays.get(address) }
+  }
+
+  function writeScalar(address: number, type: CppPrimitiveType | PointerType, value: ScalarValue) {
     if (address === NULL_ADDRESS)
       throw new NullPointerError()
     if (address < 0 || address + sizeOfScalar(type) > MEMORY_SIZE)
@@ -278,9 +273,13 @@ export function createAddressSpace(): MemoryManager {
     }
   }
 
-  function writeScalarImpl(address: number, type: CppPrimitiveType | PointerType, value: number | boolean) {
+  function writeScalarImpl(address: number, type: CppPrimitiveType | PointerType, value: ScalarValue) {
     if (typeof type !== 'string') {
-      view.setInt32(address, value as number, littleEndian)
+      if (typeof value === 'object' && value.array)
+        pointerArrays.set(address, value.array)
+      else
+        pointerArrays.delete(address)
+      view.setInt32(address, typeof value === 'object' ? value.address : Number(value), littleEndian)
       return
     }
     switch (type) {
@@ -332,22 +331,12 @@ export function createAddressSpace(): MemoryManager {
     return a
   }
 
-  function fieldAddress(structBase: number, fieldName: string): { type: CppType, address: number } {
-    // Fast path: structBase is the base of a top-level struct allocation.
-    const direct = allocations.get(structBase)
-    if (direct && direct.layout.kind === 'struct') {
-      const field = direct.layout.fields.find(f => f.name === fieldName)
-      if (!field)
-        throw new Error(`Unknown field: ${fieldName}`)
-      return { type: fieldNodeToType(field.node), address: structBase + field.offset }
-    }
-
-    // Slow path: structBase is an inline struct field within a larger allocation.
-    const owner = findAllocation(structBase)
+  function fieldAddress(structBase: number, fieldName: string, structName?: string): { type: CppType, address: number } {
+    const owner = allocations.get(structBase) ?? findAllocation(structBase)
     if (!owner)
       throw new Error(`fieldAddress: no struct at ${structBase}`)
     const offset = structBase - owner.base
-    const structNode = findStructNodeAtOffset(owner.layout, offset)
+    const structNode = findStructNodeAtOffset(owner.layout, offset, structName)
     if (!structNode)
       throw new Error(`fieldAddress: no struct at offset ${offset} in allocation at ${owner.base}`)
     const field = structNode.fields.find(f => f.name === fieldName)
@@ -359,15 +348,15 @@ export function createAddressSpace(): MemoryManager {
   function findStructNodeAtOffset(
     layout: LayoutNode,
     offset: number,
+    structName?: string,
   ): Extract<LayoutNode, { kind: 'struct' }> | null {
-    if (layout.kind === 'struct' && offset === 0)
+    // A containing struct and its first field can have the same address.
+    if (layout.kind === 'struct' && offset === 0 && (!structName || layout.structName === structName))
       return layout
     if (layout.kind === 'struct') {
       for (const f of layout.fields) {
-        if (offset === f.offset && f.node.kind === 'struct')
-          return f.node
         if (offset >= f.offset && offset < f.offset + f.node.size)
-          return findStructNodeAtOffset(f.node, offset - f.offset)
+          return findStructNodeAtOffset(f.node, offset - f.offset, structName)
       }
     }
     if (layout.kind === 'array') {
@@ -376,7 +365,7 @@ export function createAddressSpace(): MemoryManager {
       const elemIdx = Math.floor(offset / layout.stride)
       const intoElem = offset - elemIdx * layout.stride
       if (elemIdx >= 0 && elemIdx < layout.length)
-        return findStructNodeAtOffset(layout.element, intoElem)
+        return findStructNodeAtOffset(layout.element, intoElem, structName)
     }
     return null
   }
@@ -500,26 +489,11 @@ export function createAddressSpace(): MemoryManager {
     return undefined
   }
 
-  function elementAddressTyped(
-    arrayBase: number,
-    index: number,
-    arrayType: { type: 'array', of: CppType, size: number },
-  ): { type: CppType, address: number } {
-    const elemSize = sizeOf(arrayType.of, resolveStruct)
-    const elemAlign = alignOf(arrayType.of, resolveStruct)
-    const stride = alignUp(elemSize, elemAlign)
-    if (index < 0 || index >= arrayType.size)
-      throw new Error(`Array index out of bounds: ${index}`)
-    return {
-      type: arrayType.of,
-      address: arrayBase + index * stride,
-    }
-  }
-
   function reset() {
     buffer.fill(0)
     bytesWritten.fill(0)
     allocations.clear()
+    pointerArrays.clear()
     structLayoutCache.clear()
     space.stackTop = 1
     space.heapBottom = MEMORY_SIZE
@@ -543,10 +517,10 @@ export function createAddressSpace(): MemoryManager {
     allocString,
     free,
     readScalar,
+    readPointer,
     writeScalar,
     fieldAddress,
     elementAddress,
-    elementAddressTyped,
     findAllocation,
     describeByte,
     getEndianness,

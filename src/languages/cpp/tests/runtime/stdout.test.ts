@@ -109,6 +109,56 @@ describe('c++ output', () => {
     `)).toBe('3')
   })
 
+  it.for(['a', 'p'])('forms the address of the end of %s without reading an expired neighbor', (base) => {
+    expect(run(`int main() {
+      int a[2];
+      { int neighbor = 9; }
+      int *p = a;
+      int i = 2;
+      int *end = &(${base}[i++]);
+      end[-1] = 7;
+      cout << a[1] << i << (end - a);
+    }`)).toBe('732')
+  })
+
+  it('reads the base before the subscript changes the pointer', () => {
+    expect(run(`int main() {
+      int a[2];
+      int *p = a;
+      p[(++p) - a] = 7;
+      cout << a[1] << (p - a);
+    }`)).toBe('71')
+  })
+
+  it('keeps subscripts and string scans within the original array', () => {
+    expect(() => run('int main() { int a[2]; int n = 97; int *p = a; cout << p[2]; }')).toThrow(/bounds/i)
+    expect(() => run('int main() { int a[2]; int *p = a; int *end = &p[3]; }')).toThrow(/bounds/i)
+    expect(() => run('int main() { char a[] = "a"; char b[] = "b"; char *p = a + 2; cout << p; }')).toThrow(/bounds/i)
+  })
+
+  it('updates array bounds with the pointer value across calls and reassignment', () => {
+    expect(run(`int last(int *end) { return *--end; }
+    int main() {
+      int a[2];
+      a[1] = 7;
+      int n = 8;
+      int *p = a;
+      p += 2;
+      cout << last(p) << (p - a);
+      p = &n;
+      cout << *p;
+    }`)).toBe('728')
+  })
+
+  it('preserves const access through grouped pointer updates and end pointers', () => {
+    expect(() => run(`int main() {
+      char a[] = "hi";
+      const char *p = a;
+      const char *end = &p[3];
+      (++(end[-1]));
+    }`)).toThrow(/const char/)
+  })
+
   it('promotes boolean indices on arrays and pointers without repeating side effects', () => {
     expect(run(`
       int main() {
