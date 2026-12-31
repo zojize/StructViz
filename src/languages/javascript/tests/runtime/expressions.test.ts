@@ -56,6 +56,55 @@ describe('string concatenation (real JS + coercion)', () => {
   })
 })
 
+describe('implicit array and object conversions', () => {
+  it('converts both operands before choosing addition or concatenation', () => {
+    expect(evalExpr('[2] + 3')).toBe('23')
+    expect(evalExpr('1 + [2, 3]')).toBe('12,3')
+    expect(evalExpr('[] + []')).toBe('')
+    expect(evalExpr('({}) + null')).toBe('[object Object]null')
+    expect(evalExpr('[undefined] + true')).toBe('true')
+  })
+
+  it('compares two converted strings lexicographically and mixed operands numerically', () => {
+    expect(evalExpr('[10] < [2]')).toBe(true)
+    expect(evalExpr('[10] < 2')).toBe(false)
+    expect(evalExpr('[10] >= 2')).toBe(true)
+    expect(evalExpr('[] <= false')).toBe(true)
+    expect(evalExpr('[2] === "2"')).toBe(false)
+  })
+
+  it('uses joined array elements in numeric expressions', () => {
+    expect(evalExpr('+[]')).toBe(0)
+    expect(evalExpr('-[null]')).toBe(-0)
+    expect(evalExpr('[[4]] * 2')).toBe(8)
+    expect(evalExpr('[1, 2] - 1')).toBeNaN()
+    expect(evalExpr('({}) / 2')).toBeNaN()
+  })
+
+  it('resizes arrays using the converted length and keeps the assigned reference', () => {
+    const result = run(parser, 'const xs = [0, 1, 2]; const size = [2]; const y = xs.length = size; console.log(xs, y === size);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('[0, 1] true\n')
+    expect(run(parser, 'const xs = []; xs.length = [1, 2];').error?.message).toBe('Invalid array length')
+    expect(run(parser, 'const xs = [7]; xs.length = ["-0"]; console.log(1 / xs.length, xs[0]);').stdout).toBe('Infinity undefined\n')
+  })
+
+  it('skips conversion for identity and truthiness, including arrays too large to stringify', () => {
+    const result = run(parser, 'const xs = []; xs.length = 1000001; console.log(xs === xs, xs !== [], !xs, xs && 2);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('true true false 2\n')
+    expect(run(parser, 'const xs = []; xs.length = 1000001; +xs;').error?.message).toBe('Array too long to convert to a string')
+  })
+
+  it('uses the default tag when an array shadows join and rejects a hidden conversion method', () => {
+    const result = run(parser, 'const xs = [3]; xs.join = false; console.log(xs + 1);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('[object Array]1\n')
+    const { error } = run(parser, 'const x = { toString: 3 };\nx + 1;')
+    expect(error).toMatchObject({ kind: 'type', line: 2, message: 'Cannot convert object to primitive value' })
+  })
+})
+
 describe('comparison operators', () => {
   it('orders numbers', () => {
     expect(evalExpr('1 < 2')).toBe(true)
@@ -401,6 +450,37 @@ describe('member and index reads', () => {
 })
 
 describe('member and index writes', () => {
+  it.each([
+    ['null[key()]', 'read', 'null', 'key\n'],
+    ['undefined[key()]++', 'read', 'undefined', 'key\n'],
+    ['null[key()] += value()', 'read', 'null', 'key\n'],
+    ['undefined[key()](value())', 'read', 'undefined', 'key\n'],
+    ['null[key()] = value()', 'set', 'null', 'key\nvalue\n'],
+  ])('evaluates the key without converting it in %s', (expression, action, receiver, output) => {
+    const result = run(parser, `
+      function key() { console.log("key"); return { toString: 0 }; }
+      function value() { console.log("value"); return 7; }
+      ${expression};
+    `)
+    expect(result.stdout).toBe(output)
+    expect(result.error).toMatchObject({ kind: 'type', line: 4, message: `Cannot ${action} properties of ${receiver}` })
+    expect(result.context.stepReads).toEqual([])
+  })
+
+  it('converts computed keys for live receivers and built-in methods', () => {
+    const result = run(parser, 'const a = []; a[["push"]](7); console[["log"]](a[[0]]);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('7\n')
+    expect(run(parser, 'const a = {}; a[{ toString: 0 }] = 3;').error?.message).toBe('Cannot convert object to primitive value')
+  })
+
+  it('describes a plain key without joining an array or reporting field reads on a null receiver', () => {
+    expect(run(parser, 'null[{}];').error?.message).toBe('Cannot read properties of null (reading \'#<Object>\')')
+    const result = run(parser, 'const a = [7]; null[a];')
+    expect(result.error?.message).toBe('Cannot read properties of null')
+    expect(result.context.stepReads.map(read => read.loc.key)).toEqual(['f0:a'])
+  })
+
   it.each(['null', 'undefined'])('evaluates the key and value before a failed store on %s', (receiver) => {
     const result = run(parser, `
       let a = ${receiver};

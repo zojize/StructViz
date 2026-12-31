@@ -1,3 +1,4 @@
+import type { EffectTarget } from '~/language-support/contract/effects'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { effectScope, shallowRef } from 'vue'
 import { Language, Parser } from 'web-tree-sitter'
@@ -11,6 +12,10 @@ beforeAll(async () => {
 })
 afterAll(() => parser.delete())
 
+function names(targets: readonly EffectTarget[]) {
+  return targets.map(t => t.kind === 'value' ? [t.loc.key, ...t.path ?? []] : t.kind)
+}
+
 function program(source: string) {
   const code = shallowRef(source)
   const tree = shallowRef(parser.parse(source)!)
@@ -19,7 +24,6 @@ function program(source: string) {
   adapter.init()
   const effects = () => {
     const { reads, writes } = adapter.source!.statement()
-    const names = (targets: typeof reads) => targets.map(t => t.kind === 'value' ? [t.loc.key, ...t.path ?? []] : t.kind)
     return { reads: names(reads), writes: names(writes) }
   }
   const step = () => {
@@ -35,6 +39,21 @@ function program(source: string) {
 }
 
 describe('source diagnostics', () => {
+  it.for([
+    { value: '{ toString: 0 }', message: 'Cannot convert object to primitive value' },
+    { value: '[1, 2]', message: 'Invalid array length' },
+  ])('points to the assigned value when $value cannot be used as a length', ({ value, message }, { onTestFinished }) => {
+    const p = program(`const bad = ${value}; const a = [1]; a.length =\n  bad;`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    p.step()
+    const at = { line: 2, column: 3, length: 3 }
+    expect(p.adapter.state.error).toMatchObject({ message, at })
+    expect(p.adapter.source!.errorRange(at)).toEqual({ startLine: 2, startColumn: 3, endLine: 2, endColumn: 6 })
+    expect(p.adapter.lastStep.value.writes).toEqual([])
+  })
+
   it.for([
     { code: 'let x = ;', line: 1, column: 7, length: 1 },
     { code: 'let = 1;', line: 1, column: 1, length: 3 },
@@ -74,6 +93,72 @@ describe('source diagnostics', () => {
 })
 
 describe('javaScript source lens', () => {
+  it('traces the stored elements visited during nested conversion and highlights the operand once', ({ onTestFinished }) => {
+    const p = program('const a = [[3], , null, undefined];\nconst n = +a;')
+    onTestFinished(p.dispose)
+    p.step()
+    const reads = [['f0:a'], ['#1', 'length'], ['#1', 0], ['#2', 'length'], ['#2', 0], ['#1', 2], ['#1', 3]]
+    expect(p.step().reads).toEqual(reads)
+    expect(names(p.adapter.lastStep.value.reads)).toEqual(reads)
+    expect(p.adapter.source!.current().accesses?.reads).toEqual([{ startLine: 2, startColumn: 12, endLine: 2, endColumn: 13 }])
+    const edge = p.adapter.recentEvents.value.find(event => event.kind === 'ref' && event.from.kind === 'field' && event.from.loc.key === '#1')
+    expect(edge).toMatchObject({ from: { path: [0] }, to: { key: '#2' } })
+  })
+
+  it('stops recording at a shadowed method or a failed nested conversion', ({ onTestFinished }) => {
+    const p = program('const a = [7]; a.join = false; a + 1; const b = [{ toString: 0 }, 2]; +b;')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    expect(p.step().reads).toEqual([['f0:a'], ['#1', 'join']])
+    p.step()
+    p.step()
+    expect(p.adapter.state.error?.message).toBe('Cannot convert object to primitive value')
+    expect(names(p.adapter.lastStep.value.reads)).toEqual([['f0:b'], ['#2', 'length'], ['#2', 0], ['#3', 'toString']])
+  })
+
+  it.for([
+    { expression: '({})[a]', first: 'toString', second: 'valueOf' },
+    { expression: '2 + a', first: 'valueOf', second: 'toString' },
+  ])('reads shadowed conversion methods in order for $expression', ({ expression, first, second }, { onTestFinished }) => {
+    const p = program(`const a = { valueOf: 0, toString: null }; ${expression};`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    expect(names(p.adapter.lastStep.value.reads)).toEqual([['f0:a'], ['#1', first], ['#1', second]])
+  })
+
+  it('converts a key and a length but skips conversion for identity, truthiness and skipped operands', ({ onTestFinished }) => {
+    const p = program('const a = []; const field = ["length"]; const size = [2]; a[field] = size; a === a; !a; false && +a;')
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    p.step()
+    expect(p.step()).toEqual({
+      reads: [['f0:a'], ['f0:field'], ['f0:size'], ['#2', 'length'], ['#2', 0], ['#3', 'length'], ['#3', 0]],
+      writes: [['#1', 'length']],
+    })
+    expect(p.step().reads).toEqual([['f0:a'], ['f0:a']])
+    expect(p.step().reads).toEqual([['f0:a']])
+    expect(p.step().reads).toEqual([])
+  })
+
+  it('records conversion after a suspended right operand and repeats the reads on replay', async ({ onTestFinished }) => {
+    const p = program('let x = [2]; function change() { x[0] = 4; return 3; } x += change();')
+    onTestFinished(p.dispose)
+    p.step()
+    expect(p.step().writes).toEqual([['#1', 0]])
+    expect(p.step().reads).toEqual([])
+    const position = p.adapter.history!.position
+    const effects = { reads: [['f0:x'], ['#1', 'length'], ['#1', 0]], writes: [['f0:x']] }
+    expect(p.step()).toEqual(effects)
+    const conversion = p.adapter.lastStep.value
+    expect(names(conversion.reads)).toEqual([['#1', 'length'], ['#1', 0]])
+    await p.adapter.history!.seek(position)
+    expect(p.step()).toEqual(effects)
+    expect(p.adapter.lastStep.value).toEqual(conversion)
+  })
+
   it('keeps the original range of an escaped name while tracing its decoded target', ({ onTestFinished }) => {
     const p = program('let \\u0061 = 1;\nconst o = { a };\no.\\u{61} = a;')
     onTestFinished(p.dispose)
