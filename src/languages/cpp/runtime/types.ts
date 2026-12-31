@@ -27,7 +27,7 @@ export const NULL_ADDRESS = 0
 export type CppValue
   = | number
     | boolean
-    | { type: 'pointer', address: number, pointee?: CppType, pointeeConst?: boolean }
+    | { type: 'pointer', address: number, pointee: CppType, pointeeConst?: boolean }
     | { type: 'array', base: number, length: number, elementType: CppType }
     | { type: 'struct', name: string, base: number }
 

@@ -90,6 +90,138 @@ describe('c++ output', () => {
     `)).toBe('x = 42\n0.1 3.14159 10\n')
   })
 
+  it('converts logical results to bool and runs each required operand once', () => {
+    expect(run(`
+      int main() {
+        int n = 0;
+        cout << (2 || ++n) << (0 && ++n) << (0 || ++n) << (3 && ++n) << ' ' << n;
+      }
+    `)).toBe('1011 2')
+  })
+
+  it('counts elements when subtracting from a one-past-the-end pointer', () => {
+    expect(run(`
+      int main() {
+        int values[3];
+        int count = (values + 3) - values;
+        printf("%d", count);
+      }
+    `)).toBe('3')
+  })
+
+  it('promotes boolean indices on arrays and pointers without repeating side effects', () => {
+    expect(run(`
+      int main() {
+        int a[2], calls = 0;
+        int *p = a;
+        a[false] = 3;
+        a[1 && ++calls] = 7;
+        cout << p[0 || 9] << ' ' << a[0 && ++calls] << ' ' << calls;
+      }
+    `)).toBe('7 3 1')
+  })
+
+  it('uses boolean displacements in both directions of pointer arithmetic', () => {
+    expect(run(`
+      int main() {
+        int a[2];
+        a[0] = 3;
+        a[1] = 7;
+        int *p = a;
+        cout << *(p + (1 && 1)) << *((0 || 9) + a);
+        p += (1 && 1);
+        cout << *p << *(p - true);
+        p -= (false || true);
+        cout << *p << *(p + false);
+      }
+    `)).toBe('777333')
+  })
+
+  it('keeps the pointee size and const access when a boolean advances a pointer', () => {
+    expect(run(`
+      struct Pair { int x; int y; };
+      int main() {
+        Pair pairs[2];
+        pairs[1].x = 9;
+        Pair *p = pairs;
+        p += true;
+        cout << p->x << ' ' << (p - pairs);
+      }
+    `)).toBe('9 1')
+    expect(() => run(`int main() {
+      char word[] = "ab";
+      const char *p = word;
+      p += true;
+      p[false] = 'x';
+    }`)).toThrow(/const char/)
+  })
+
+  it('moves by whole structs when indexing or updating a pointer', () => {
+    expect(run(`
+      struct Point { int x; int y; };
+      int main() {
+        Point points[3];
+        Point *p = points;
+        p[1].x = 17;
+        p++;
+        p->y = 23;
+        p += 2;
+        --p;
+        p->x = 42;
+        printf("%d %d %d", points[1].x, points[1].y, points[2].x);
+      }
+    `)).toBe('17 23 42')
+  })
+
+  it('advances a matrix by rows and a row pointer by scalars', () => {
+    expect(run(`
+      int main() {
+        int grid[2][3];
+        grid[0][2] = 3;
+        grid[1][1] = 9;
+        int *row = *(1 + grid);
+        printf("%d", row[1]);
+      }
+    `)).toBe('9')
+  })
+
+  it('uses pointer addresses in negation and skips guarded null dereferences', () => {
+    expect(run(`
+      int main() {
+        int x = 7;
+        int *p = nullptr;
+        cout << !p << (!p || *p) << (p && *p) << (!nullptr) << ' ';
+        p = &x;
+        cout << !p << (p && *p) << (p != 0);
+      }
+    `)).toBe('1101 011')
+  })
+
+  it('promotes bool for arithmetic comparisons and recognizes null pointer constants', () => {
+    expect(run(`
+      int main() {
+        int *p = nullptr;
+        cout << (true == 1) << (0 != false) << (true == 2) << (p == 0) << (nullptr == p);
+      }
+    `)).toBe('10011')
+  })
+
+  it('converts pointers at bool declarations, calls, returns and stores', () => {
+    expect(run(`
+      bool present(int *ptr) { return ptr; }
+      bool enabled(bool flag) { return flag; }
+      int main() {
+        int x = 7;
+        int *p = nullptr;
+        bool a = p;
+        bool b = &x;
+        bool c = true;
+        cout << a << b << present(p) << present(&x) << enabled(p) << ' ' << (c /= 2);
+        cout << ' ' << (a = &x) << (a = p);
+      }
+    `)).toBe('01010 0 10')
+  })
+
   it('decodes escapes and adjacent strings, stopping strings but not characters at NUL', () => {
     expect(run(String.raw`
       int main() {
@@ -97,6 +229,17 @@ describe('c++ output', () => {
         printf(" %s" "!", "hello" " world\0ignored");
       }
     `)).toBe('a"b\\\n\t\rc\0\'\\ hello world!')
+  })
+
+  it('drops the sign of integer zero before conversion and keeps floating negative zero', () => {
+    expect(run(`
+      int main() {
+        int z = 0;
+        double a = -0, b = -z, c = z * -2;
+        printf("%.1f %.1f %.1f %.1f %.1f", a, b, c, z * -2.0, -0.0);
+        cout << ' ' << (-z * -2.0f) << ' ' << -0.f;
+      }
+    `)).toBe('0.0 0.0 0.0 -0.0 -0.0 -0 -0')
   })
 
   it('distinguishes integer and floating-point precision for large and small numbers', () => {
@@ -147,6 +290,121 @@ describe('c++ output', () => {
 
   it('reports division by zero when an assigned divisor converts to zero', () => {
     expect(() => run('int main() { int d; cout << 7 / (d = 0.5); }')).toThrow('Integer division by zero')
+  })
+
+  it('converts scalar returns before the caller uses the value', () => {
+    expect(run(`
+      int whole(double x) { return x; }
+      char letter(int n) { return n; }
+      float compact(double x) { return x; }
+      double portion(bool a) { return a; }
+      int main() {
+        cout << whole(3.75) << ' ' << whole(-3.75) << ' ' << 12 / whole(3.75) << endl;
+        cout << letter(65) << ' ' << (letter(321) + 1) << ' ' << (letter(-2) + 2) << endl;
+        cout << (compact(16777217) - 16777216) << ' ' << (portion(true) / 2) << endl;
+      }
+    `)).toBe('3 -3 4\nA 66 0\n0 0.5\n')
+  })
+
+  it('promotes a conditional character unless both alternatives are characters', () => {
+    expect(run(`
+      char letter(int n) { return n; }
+      int main() {
+        int n = 42;
+        cout << (true ? 'A' : n++) << ' ' << (false ? ++n : 'B') << ' ' << n << endl;
+        cout << (false ? 'A' : 'B') << ' ' << (true ? 'a' : false) << ' ' << (false ? !n : 'Z') << endl;
+        cout << (true ? 'D' : n + 'a') << ' ' << (false ? -'a' : 'E') << ' ' << (true ? 'Z' : false ? '0' : 5) << endl;
+        char letters[] = "XY";
+        int i = 0;
+        cout << (true ? letters[i++] : letter(70)) << ' ' << (false ? letters[i++] : 'B') << ' ' << i;
+      }
+    `)).toBe('65 66 42\nB 97 90\n68 69 90\nX B 1')
+  })
+
+  it('preserves character output when either alternative reads a string literal', () => {
+    expect(run(`
+      int main() {
+        for (int i = 0; i < 2; ++i)
+          cout << (i == 0 ? "ABC"[i] : "abc"[i]);
+        cout << (true ? 'C' : *"D") << (false ? "E" "F"[1] : 'G');
+        cout << ' ' << (true ? 'A' : "B"[0] + 1);
+      }
+    `)).toBe('AbCG 65')
+  })
+
+  it('keeps wide integer literals intact until a conditional is stored', () => {
+    expect(run(`
+      int main() {
+        cout << ((true ? 4294967295u : 1u) > 0) << ' ';
+        cout << ((false ? 0u : 2147483648u) / 2u) << ' ';
+        cout << (true ? (false ? 1L : 2147483648L) : 0L) << ' ';
+        char c = true ? 321 : 0;
+        cout << c;
+      }
+    `)).toBe('1 1073741824 2147483648 A')
+  })
+
+  it('uses the skipped pointer type for a null constant without calling the skipped function', () => {
+    expect(run(`
+      int calls = 0;
+      void *other() { ++calls; return nullptr; }
+      int main() {
+        void *p = nullptr;
+        printf("%p %p %p", true ? 0 : p, false ? p : (0u), true ? 0 : other());
+        cout << ' ' << calls;
+      }
+    `)).toBe('0x0 0x0 0x0 0')
+  })
+
+  it('carries the pointer type through nested choices and array decay', () => {
+    expect(run(`
+      int main() {
+        int a[3];
+        int *p = a;
+        cout << (true ? 0 : a) << ' ' << (false ? p + 1 : 0);
+        cout << ' ' << ((true ? 0 : (false ? nullptr : p)) == nullptr);
+      }
+    `)).toBe('0x0 0x0 1')
+    expect(() => run('int main() { int *p; cout << *(true ? nullptr : p); }'))
+      .toThrow('Null pointer dereference')
+  })
+
+  it('rounds the selected integer to the common floating type before arithmetic', () => {
+    expect(run(`
+      int main() {
+        cout << ((true ? 16777217 : 0.f) - 16777216) << ' ' << ((false ? 0.0 : 16777217) - 16777216);
+      }
+    `)).toBe('0 1')
+  })
+
+  it('uses single precision for float operands and promotes to double when required', () => {
+    expect(run(String.raw`
+      int main() {
+        float f = 16777216.0f;
+        int n = 16777217;
+        cout << (n == f) << (f < n) << (n != f) << ' ' << (n - f) << ' ' << (n * 3.0f - 50331648) << endl;
+        cout << (f + 1 - f) << ' ' << (1.0 + f - f) << ' ' << (f + 1.0 - f) << ' ' << (n / 1.0f - f) << endl;
+        n -= f;
+        cout << n << ' ' << (f + 3.0f - f) << ' ' << ((0.5 + f) - f) << endl;
+      }
+    `)).toBe('100 0 0\n0 1 1 0\n0 4 0.5\n')
+  })
+
+  it('rounds halfway cases to even without losing nearby non-ties', () => {
+    expect(run(String.raw`
+      int main() {
+        cout << 5033165.0 << ' ' << 5033175.0 << ' ' << 123456.5 << ' ' << -12.03125 << endl;
+        cout << 1.234565 << ' ' << 1.234575 << ' ' << 1.234585 << ' ' << 1.234595 << endl;
+      }
+    `)).toBe('5.03316e+06 5.03318e+06 123456 -12.0312\n1.23456 1.23457 1.23459 1.2346\n')
+  })
+
+  it('rounds fixed point output to even and preserves negative zero', () => {
+    expect(run(String.raw`
+      int main() {
+        printf("%.0f %.0f %.2f %.2f %.2f %.3f %.2f\n", 2.5, 3.5, 1.125, 1.375, 2.675, -0.0, -1.125);
+      }
+    `)).toBe('2 4 1.12 1.38 2.67 -0.000 -1.12\n')
   })
 
   it('promotes a conditional divisor without running the skipped branch', () => {

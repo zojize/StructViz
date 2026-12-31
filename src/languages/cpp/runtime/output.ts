@@ -84,19 +84,46 @@ function readByteString(value: Argument, context: InterpreterContext): string {
   return String.fromCharCode(...bytes.subarray(0, nul))
 }
 
+const streamPrecision = new Intl.NumberFormat('en-US', {
+  notation: 'scientific',
+  maximumSignificantDigits: 6,
+  roundingMode: 'halfEven',
+})
+const fixedPrecisions = new Map<number, Intl.NumberFormat>()
+
+// Give the formatter the binary value's extra digits. Its shortest decimal
+// spelling can look like an exact tie even when the stored number is below it.
+function decimalInput(value: number) {
+  if (value === 0)
+    return value
+  return Number.isInteger(value) ? BigInt(value) : value.toPrecision(100) as `${number}`
+}
+
+function formatFixed(value: number, digits: number) {
+  let formatter = fixedPrecisions.get(digits)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', {
+      useGrouping: false,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      roundingMode: 'halfEven',
+    })
+    fixedPrecisions.set(digits, formatter)
+  }
+  return formatter.format(decimalInput(value))
+}
+
 function formatFloat(value: number): string {
   if (!Number.isFinite(value))
     return Number.isNaN(value) ? 'nan' : value < 0 ? '-inf' : 'inf'
   if (Object.is(value, -0))
     return '-0'
-  // Default stream precision is six significant digits, with insignificant zeros removed.
-  const rounded = Number(value.toPrecision(6))
-  const magnitude = Math.abs(rounded)
-  if (magnitude >= 1e6 || (magnitude > 0 && magnitude < 1e-4)) {
-    const [mantissa, exponent] = rounded.toExponential().split('e')
-    return `${mantissa}e${exponent[0]}${exponent.slice(1).padStart(2, '0')}`
-  }
-  return String(rounded)
+  // Default stream notation switches at the rounded exponent.
+  const [mantissa, power] = streamPrecision.format(decimalInput(value)).split('E')
+  const exponent = Number(power)
+  if (exponent >= 6 || exponent < -4)
+    return `${mantissa}e${exponent < 0 ? '-' : '+'}${String(Math.abs(exponent)).padStart(2, '0')}`
+  return String(Number(`${mantissa}e${power}`))
 }
 
 export function formatCout(value: Argument, type: CppType | undefined, context: InterpreterContext): string {
@@ -141,7 +168,7 @@ export function formatPrintf(args: Argument[], context: InterpreterContext): str
       case 'f': {
         const digits = Number(precision ?? 6)
         asserts(digits <= 100, 'printf precision must be at most 100')
-        return Number.isFinite(n) ? n.toFixed(digits) : formatFloat(n)
+        return Number.isFinite(n) ? formatFixed(n, digits) : formatFloat(n)
       }
       default: throw new UnsupportedError(`printf conversion ${spec}`)
     }

@@ -98,6 +98,54 @@ describe('c++ execution history', () => {
     expect(p.inspect()).toEqual(failed)
   })
 
+  it('replays a guarded dereference and only the increments that ran', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int n = 3;
+      int *p = nullptr;
+      cout << (p && ++n) << (!p || *p);
+      p = &n;
+      cout << (p && ++n) << ' ' << n;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 3; i++)
+      adapter.step()
+    const guarded = p.inspect()
+    expect(guarded.state.stdout).toBe('01')
+    adapter.step()
+    adapter.step()
+    const advanced = p.inspect()
+    expect(advanced.state.stdout).toBe('011 4')
+    await history.seek(3)
+    expect(p.inspect()).toEqual(guarded)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(advanced)
+  })
+
+  it('replays a conditional character without reading the skipped string or advancing its index', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int i = 0;
+      cout << (true ? 'Y' : "No"[i++]);
+      cout << (false ? "Up"[i++] : "es"[i++]) << ' ' << i;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    for (let i = 0; i < 3; i++)
+      adapter.step()
+    const first = p.inspect()
+    expect(first.state.stdout).toBe('Y')
+    adapter.step()
+    adapter.step()
+    const both = p.inspect()
+    expect(both.state.stdout).toBe('Ye 1')
+    await history.seek(3)
+    expect(p.inspect()).toEqual(first)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(both)
+  })
+
   it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
     const p = program(String.raw`int main() {
       const char *label = "value";
@@ -202,11 +250,13 @@ int main() {
     { expression: 'n /= 0.0', message: 'Cannot store a non-finite result in an integer' },
     { expression: 'n = n / 0.0', message: 'Cannot store a non-finite result in an integer' },
     { expression: 'n = 0.0 / 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n *= 1.0 / 0.0', message: 'Cannot store a non-finite result in an integer' },
     { expression: 'n %= 2.5', message: 'Remainder requires integer operands' },
     { expression: 'n % 2.0', message: 'Remainder requires integer operands' },
     { expression: '2.0 % n', message: 'Remainder requires integer operands' },
     { expression: 'n %= &zero', message: 'Remainder requires integer operands' },
     { expression: 'n / &zero', message: 'Division requires numeric operands' },
+    { expression: '1.0f / &zero', message: 'Division requires numeric operands' },
   ])('rewinds and replays a failed $expression without storing a result', async ({ expression, message }, { onTestFinished }) => {
     const p = program(`int main() {
   int n = 7, zero = 0;

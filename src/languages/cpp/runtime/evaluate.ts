@@ -2,7 +2,7 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isTruthy, unwrapParentheses } from './helpers'
+import { asserts, checksDefined, convertValue, decayArray, getGeneratorReturn, isTruthy, unwrapParentheses } from './helpers'
 import { sizeOf } from './layout'
 import { charLiteral, integerLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin, writeStdout } from './output'
@@ -28,6 +28,13 @@ function numberType(text: string) {
   return /f$/i.test(text) ? 'float' : 'double'
 }
 
+function numericResult(type: CppType, value: number): number {
+  if (type === 'float')
+    return Math.fround(value)
+  // Integer zero loses its sign before any surrounding floating-point operation.
+  return type === 'int' && value === 0 ? 0 : value
+}
+
 function allocatedType(node: SyntaxNode): CppType {
   const type = node.childForFieldName('type')!
   return type.type === 'primitive_type' ? type.text as CppType : { type: 'struct', name: type.text }
@@ -35,17 +42,20 @@ function allocatedType(node: SyntaxNode): CppType {
 
 const arithmeticOps = ['+', '-', '*', '/', '%']
 
-function arithmeticType(op: string, report?: ReportType): ReportType | undefined {
-  if (report && arithmeticOps.includes(op)) {
-    // Arithmetic promotes char to int, but preserves floating-point operands.
-    return (type) => {
-      if (isFloating(type))
-        report(type)
-    }
-  }
+function promotedType(left?: CppType, right?: CppType): CppType {
+  if (left === 'double' || right === 'double')
+    return 'double'
+  return left === 'float' || right === 'float' ? 'float' : 'int'
 }
 
-// A skipped conditional arm can promote the result to floating point. Follow
+function conditionalType(left?: CppType, right?: CppType): CppType | undefined {
+  const target = typeof left === 'object' ? left : right
+  if (typeof target === 'object')
+    return target.type === 'array' ? { type: 'pointer', to: target.of } : target
+  return left === right ? left : promotedType(left, right)
+}
+
+// A skipped conditional arm can promote the result. Follow
 // declared types only, without evaluating calls, indices or pointer values.
 function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): CppType | undefined {
   if (!node)
@@ -54,6 +64,14 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
   switch (node.type) {
     case 'number_literal':
       return numberType(node.text)
+    case 'char_literal':
+      return 'char'
+    case 'string_literal':
+    case 'concatenated_string':
+      return { type: 'pointer', to: 'char' }
+    case 'true':
+    case 'false':
+      return 'bool'
     case 'identifier': {
       const name = node.text
       return (context.envStack.findLast(scope => name in scope)?.[name] ?? context.globalEnv[name])?.type
@@ -69,20 +87,19 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
     case 'assignment_expression':
       return field('left')
     case 'unary_expression':
-      return arithmeticOps.includes(node.childForFieldName('operator')!.text) ? field('argument') : undefined
+      return node.childForFieldName('operator')!.text === '!' ? 'bool' : promotedType(field('argument'))
     case 'binary_expression': {
       const op = node.childForFieldName('operator')!.text
       if (!arithmeticOps.includes(op))
-        return
+        return ['&&', '||', '==', '!=', '<', '>', '<=', '>='].includes(op) ? 'bool' : 'int'
       const left = field('left')
+      const right = field('right')
       if (isPointerOperand(left))
-        return op === '-' && isPointerOperand(field('right')) ? 'int' : left
-      return isFloating(left) ? left : field('right')
+        return op === '-' && isPointerOperand(right) ? 'int' : left
+      return isPointerOperand(right) ? right : promotedType(left, right)
     }
-    case 'conditional_expression': {
-      const first = field('consequence')
-      return isFloating(first) ? first : field('alternative')
-    }
+    case 'conditional_expression':
+      return conditionalType(field('consequence'), field('alternative'))
     case 'field_expression': {
       const base = field('argument')
       const owner = typeof base === 'object' && base.type === 'pointer' ? base.to : base
@@ -103,17 +120,20 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
   }
 }
 
-// ── Pointer equality ──────────────────────────────────────────────
+function pointerAddress(value: CppValue | null) {
+  if (value === null || value === 0)
+    return NULL_ADDRESS
+  if (typeof value === 'object' && value.type === 'pointer')
+    return value.address
+}
 
 function eq(a: CppValue | null, b: CppValue | null): boolean {
   if (a === b)
     return true
-  // Treat null as a null pointer
-  const pa = a === null ? NULL_ADDRESS : (typeof a === 'object' && a.type === 'pointer' ? a.address : undefined)
-  const pb = b === null ? NULL_ADDRESS : (typeof b === 'object' && b.type === 'pointer' ? b.address : undefined)
-  if (pa !== undefined && pb !== undefined)
-    return pa === pb
-  return false
+  if (typeof a !== 'object' && typeof b !== 'object')
+    return Number(a) === Number(b)
+  const address = pointerAddress(a)
+  return address !== undefined && address === pointerAddress(b)
 }
 
 // ── Operator tables ───────────────────────────────────────────────
@@ -144,11 +164,18 @@ const binaryOps: Record<
   .toSpliced(0, 0, ['==', eq], ['!=', (a, b) => !eq(a, b)]),
 )
 
-function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, floating: boolean): CppValue {
+function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, type: CppType): CppValue {
+  const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
+  // Convert both operands before comparison or arithmetic. A float operation
+  // also rounds its result before an enclosing expression consumes it.
+  if (numeric && type === 'float') {
+    lhs = Math.fround(Number(lhs))
+    rhs = Math.fround(Number(rhs))
+  }
   if (op === '/' || op === '%') {
-    const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
     const a = Number(lhs)
     const b = Number(rhs)
+    const floating = isFloating(type)
     if (op === '%' && (!numeric || floating || !Number.isInteger(a) || !Number.isInteger(b)))
       throw new InterpreterError('Remainder requires integer operands', node)
     if (!numeric)
@@ -159,21 +186,17 @@ function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: Cp
     if (!floating && a === -0x80000000 && b === -1)
       throw new InterpreterError('Integer division overflow', node)
     const result = op === '/' ? a / b : a % b
-    if (floating)
-      return result
-    // Both Math.trunc and % can produce negative zero, which integers lack.
-    const integer = Math.trunc(result)
-    return integer === 0 ? 0 : integer
+    return numericResult(type, floating ? result : Math.trunc(result))
   }
   asserts(op in binaryOps, `Unsupported binary operator: ${op}`)
-  return binaryOps[op](lhs, rhs)
+  const result = binaryOps[op](lhs, rhs)
+  return typeof result === 'number' ? numericResult(type, result) : result
 }
 
-const unaryOps: Record<string, (a: number | boolean) => number | boolean> = {
+const unaryOps: Record<string, (a: number | boolean) => number> = {
   '+': a => +a,
   '-': a => -a,
   '~': a => ~a,
-  '!': a => !a,
 }
 
 // ── Loop control flow ─────────────────────────────────────────────
@@ -253,28 +276,22 @@ function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   asserts(false, `readValue: unsupported type ${JSON.stringify(type)}`)
 }
 
-/**
- * Return the byte stride for pointer arithmetic on a pointer whose current
- * address is `ptrAddr`.  We inspect the allocation that owns that byte:
- *   - If it is an array allocation → use the array stride.
- *   - Otherwise → use the size of the leaf scalar/struct at that byte.
- * Falls back to 1 if nothing can be determined.
- */
-function pointerStride(mem: MemoryManager, ptrAddr: number): number {
-  const desc = mem.describeByte(ptrAddr)
-  if (!desc)
-    return 1
-  // Use the leaf element's size so that pointer arithmetic always moves by the
-  // size of the innermost element being pointed at.  Using alloc.layout.stride
-  // (the outer array's row stride) was wrong for int* pointing into a row of a
-  // 2D array — it gave stride=16 instead of stride=4.
-  const leafType = desc.leafType
-  if (typeof leafType === 'string') {
-    const sizes: Record<string, number> = { int: 4, float: 4, double: 8, char: 1, bool: 1, void: 1 }
-    return sizes[leafType] ?? 1
-  }
-  // pointer-to type
-  return 4
+// A pointer can be one past the array or point at the first byte of a
+// whole struct or row. Only its pointee type determines the element size.
+function pointerStride(context: InterpreterContext, pointee: CppType): number {
+  return sizeOf(pointee, name => context.structLayouts[name]) || 1
+}
+
+function elementOffset(value: CppValue | null, node: SyntaxNode): number {
+  if (typeof value === 'boolean')
+    return Number(value)
+  if (typeof value !== 'number' || !Number.isSafeInteger(value))
+    throw new InterpreterError('Expected an integer index or pointer offset', node)
+  return value
+}
+
+function offsetPointer(context: InterpreterContext, pointer: Extract<CppValue, { type: 'pointer' }>, offset: number) {
+  return { ...pointer, address: pointer.address + offset * pointerStride(context, pointer.pointee) }
 }
 
 /** Write a CppValue to memory at the given address+type. */
@@ -355,8 +372,8 @@ function* lvalue(
       const index = node.childForFieldName('indices')!
       asserts(index.namedChildCount === 1, 'Unsupported: multiple indices')
       const [type, addr] = yield* lvalue(array, context, mem)
-      const indexValue = yield* evaluate(index.namedChildren[0], context, mem)
-      asserts(typeof indexValue === 'number')
+      const expression = index.namedChildren[0]
+      const indexValue = elementOffset(checksDefined(yield* evaluate(expression, context, mem)), expression)
       if (typeof type === 'object' && type.type === 'array') {
         // Use elementAddressTyped so multi-dimensional arrays (where inner rows share
         // the same base address as the outer allocation) are indexed correctly.
@@ -364,12 +381,10 @@ function* lvalue(
         return [elemType, elemAddr]
       }
       else if (typeof type === 'object' && type.type === 'pointer') {
-        // Pointer subscript: ptr[n] == *(ptr + n).  Read the pointer value, then
-        // offset by index * stride (same logic as binary pointer arithmetic).
-        const ptrValue = mem.readScalar(addr, type) as number
-        recordAccess(context, 'read', array, addr, type)
-        const stride = pointerStride(mem, ptrValue)
-        return [type.to, ptrValue + indexValue * stride, type.pointeeConst]
+        const pointer = readOperand(context, array, addr, type)
+        asserts(typeof pointer === 'object' && pointer.type === 'pointer')
+        const target = offsetPointer(context, pointer, indexValue)
+        return [target.pointee, target.address, target.pointeeConst]
       }
       throw new Error(`subscript_expression: expected array or pointer type, got ${JSON.stringify(type)}`)
     }
@@ -408,31 +423,26 @@ function* processAssignment(
   const lhs = node.childForFieldName('left')!
   const rhs = node.childForFieldName('right')!
   let op = node.childForFieldName('operator')!.text
-  const division = op === '/=' || op === '%='
   let rhsType: CppType | undefined
-  let value = checksDefined(yield* evaluate(rhs, context, mem, division ? t => rhsType = t : undefined))
+  let value = checksDefined(yield* evaluate(rhs, context, mem, op === '=' ? undefined : t => rhsType = t))
   const [type, addr] = yield* writableTarget(lhs, context, mem)
   reportType?.(type)
   if (op !== '=') {
     op = op.slice(0, -1)
     // Read current value for compound assignment
     const currentValue = readOperand(context, lhs, addr, type)
-    // Pointer compound assignment (ptr += n, ptr -= n) — stride-scaled
-    if (typeof currentValue === 'object' && currentValue.type === 'pointer' && typeof value === 'number') {
-      const stride = pointerStride(mem, currentValue.address)
-      if (op === '+')
-        value = { ...currentValue, address: currentValue.address + value * stride }
-      else if (op === '-')
-        value = { ...currentValue, address: currentValue.address - value * stride }
-      else
-        asserts(false, `Unsupported pointer operator: ${op}`)
+    if (typeof currentValue === 'object' && currentValue.type === 'pointer') {
+      if (op !== '+' && op !== '-')
+        throw new UnsupportedError(`pointer operator: ${op}`, node)
+      const offset = elementOffset(value, rhs)
+      value = offsetPointer(context, currentValue, op === '+' ? offset : -offset)
     }
     else {
-      value = applyBinary(node, op, currentValue, value, isFloating(type) || isFloating(rhsType))
+      value = applyBinary(node, op, currentValue, value, promotedType(type, rhsType))
     }
   }
   context.currentNode = node
-  const newValue = castIfNull(type, value)
+  const newValue = convertValue(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
   // Return the converted scalar without recording another operand access.
@@ -474,7 +484,7 @@ export function* evaluate(
         throw new UnsupportedError(`numeric literal ${text}`, node)
       if (isFloating(type))
         reportType?.(type)
-      return single ? Math.fround(n) : n
+      return numericResult(type, n)
     }
     case 'subscript_expression':
     case 'identifier': {
@@ -557,78 +567,48 @@ export function* evaluate(
         }
       }
 
-      // Short-circuit evaluation for logical operators
-      if (op === '&&') {
-        const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
-        if (!isTruthy(lhs))
+      if (op === '&&' || op === '||') {
+        const lhs = isTruthy(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem)))
+        if ((op === '&&' && !lhs) || (op === '||' && lhs))
           return lhs
-        return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
-      }
-      if (op === '||') {
-        const lhs = checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem))
-        if (isTruthy(lhs))
-          return lhs
-        return checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem))
+        return isTruthy(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem)))
       }
 
-      let floating = false
-      function promoteDivision(type: CppType) {
-        floating = true
-        reportType?.(type)
-      }
-      const promoted = arithmeticType(op, op === '/' || op === '%' ? promoteDivision : reportType)
-      const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, promoted)))
-      const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, promoted)))
+      let left: CppType | undefined, right: CppType | undefined
+      const lhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('left')!, context, mem, t => left = t)))
+      const rhs = decayArray(checksDefined(yield* evaluate(node.childForFieldName('right')!, context, mem, t => right = t)))
 
-      // Pointer arithmetic: ptr + int, int + ptr, ptr - int, ptr - ptr
-      // All offsets are C-style (scaled by element stride in bytes).
       const lPtr = lhs !== null && typeof lhs === 'object' && lhs.type === 'pointer'
       const rPtr = rhs !== null && typeof rhs === 'object' && rhs.type === 'pointer'
-      if (lPtr || rPtr) {
-        if (op === '+') {
-          if (lPtr && typeof rhs === 'number') {
-            const base = (lhs as { address: number }).address
-            return { ...lhs, address: base + rhs * pointerStride(mem, base) }
-          }
-          if (rPtr && typeof lhs === 'number') {
-            const base = (rhs as { address: number }).address
-            return { ...rhs, address: base + lhs * pointerStride(mem, base) }
-          }
-        }
-        if (op === '-') {
-          if (lPtr && typeof rhs === 'number') {
-            const base = (lhs as { address: number }).address
-            return { ...lhs, address: base - rhs * pointerStride(mem, base) }
-          }
-          if (lPtr && rPtr) {
-            const la = (lhs as { address: number }).address
-            const ra = (rhs as { address: number }).address
-            const stride = pointerStride(mem, la)
-            return (la - ra) / stride
-          }
-        }
-        // Pointer comparison
-        if (lPtr && rPtr && (op === '<' || op === '>' || op === '<=' || op === '>=')) {
-          const la = (lhs as { address: number }).address
-          const ra = (rhs as { address: number }).address
-          if (op === '<')
-            return la < ra
-          if (op === '>')
-            return la > ra
-          if (op === '<=')
-            return la <= ra
-          return la >= ra
-        }
+      if (lPtr && rPtr) {
+        if (op === '-')
+          return (lhs.address - rhs.address) / pointerStride(context, lhs.pointee)
+        if (op === '<' || op === '>' || op === '<=' || op === '>=')
+          return binaryOps[op](lhs.address, rhs.address)
       }
+      if (lPtr && (op === '+' || op === '-')) {
+        const offset = elementOffset(rhs, node)
+        return offsetPointer(context, lhs, op === '+' ? offset : -offset)
+      }
+      if (rPtr && op === '+')
+        return offsetPointer(context, rhs, elementOffset(lhs, node))
 
-      return applyBinary(node, op, lhs, rhs, floating)
+      const type = promotedType(left, right)
+      if (arithmeticOps.includes(op))
+        reportType?.(type)
+      return applyBinary(node, op, lhs, rhs, type)
     }
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
-      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, arithmeticType(op, reportType)))
+      let type: CppType | undefined
+      const operand = checksDefined(yield* evaluate(node.childForFieldName('argument')!, context, mem, t => type = t))
+      if (op === '!')
+        return !isTruthy(operand)
       asserts(op in unaryOps, `Unsupported unary operator: ${op}`)
       asserts(typeof operand !== 'object')
-      return unaryOps[op](operand)
+      const resultType = promotedType(type)
+      reportType?.(resultType)
+      return numericResult(resultType, unaryOps[op](operand))
     }
     case 'update_expression': {
       const operand = node.childForFieldName('argument')!
@@ -640,9 +620,7 @@ export function* evaluate(
       const old = readOperand(context, operand, addr, type)
       // Pointer increment/decrement (stride-scaled)
       if (typeof old === 'object' && old.type === 'pointer') {
-        const stride = pointerStride(mem, old.address)
-        const delta = (op === '++' ? 1 : -1) * stride
-        const newVal: CppValue = { ...old, address: old.address + delta }
+        const newVal = offsetPointer(context, old, op === '++' ? 1 : -1)
         writeValue(mem, addr, type, newVal)
         recordAccess(context, 'write', operand, addr, type)
         return isPostfix ? old : newVal
@@ -666,10 +644,8 @@ export function* evaluate(
         if (targetAlloc?.dead)
           throw new UseAfterFreeError(pointer.address, node)
         // Re-evaluating the operand to discover its type could repeat i++.
-        const pointeeType = pointer.pointee ?? mem.describeByte(pointer.address)?.leafType
-        asserts(pointeeType, `Cannot dereference pointer at ${pointer.address}: no allocation`)
-        reportType?.(pointeeType)
-        return readOperand(context, node, pointer.address, pointeeType)
+        reportType?.(pointer.pointee)
+        return readOperand(context, node, pointer.address, pointer.pointee)
       }
       else if (operator.text === '&') {
         const [pointee, addr, pointeeConst] = yield* lvalue(argument, context, mem)
@@ -736,7 +712,9 @@ export function* evaluate(
       const args: CppValue[] = []
 
       for (let i = 0; i < params.length; i++) {
-        args.push(castIfNull(params[i].type, checksDefined(yield* evaluate(argumentsNode[i], context, mem))))
+        const arg = argumentsNode[i]
+        const value = checksDefined(yield* evaluate(arg, context, mem))
+        args.push(convertValue(params[i].type, value, arg))
       }
 
       const newEnv: Record<string, EnvEntry> = {}
@@ -758,7 +736,7 @@ export function* evaluate(
       const result = yield* evaluate(body, context, mem)
       if (trace && caller)
         trace.statement = caller
-      return result
+      return result === undefined || returnType === 'void' ? result : convertValue(returnType, result)
     }
     case 'field_expression': {
       const argument = node.childForFieldName('argument')!
@@ -798,13 +776,14 @@ export function* evaluate(
           for (let i = 0; i < argNodes.length && i < fieldNames.length; i++) {
             const argValue = checksDefined(yield* evaluate(argNodes[i], context, mem))
             const { address: fieldAddr, type: fieldType } = mem.fieldAddress(base, fieldNames[i])
-            writeValue(mem, fieldAddr, fieldType, castIfNull(fieldType, argValue))
+            writeValue(mem, fieldAddr, fieldType, convertValue(fieldType, argValue, argNodes[i]))
           }
         }
 
         return {
           type: 'pointer',
           address: base,
+          pointee: type,
         }
       }
       else {
@@ -814,6 +793,7 @@ export function* evaluate(
         return {
           type: 'pointer',
           address: addr,
+          pointee: type,
         }
       }
     }
@@ -853,13 +833,22 @@ export function* evaluate(
       yield
       const takeFirst = isTruthy(condition)
       const chosen = node.childForFieldName(takeFirst ? 'consequence' : 'alternative')!
-      const value = yield* evaluate(chosen, context, mem, reportType)
-      if (reportType) {
+      let chosenType: CppType | undefined
+      const value = yield* evaluate(chosen, context, mem, type => chosenType = type)
+      if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
         const other = node.childForFieldName(takeFirst ? 'alternative' : 'consequence')
-        const type = unevaluatedType(other, context)
-        if (isFloating(type))
-          reportType(type)
+        const selected = chosenType ?? (typeof value === 'boolean' ? 'bool' : 'int')
+        const type = conditionalType(selected, unevaluatedType(other, context))
+        const nullPointer = typeof type === 'object' && type.type === 'pointer'
+          && (value === null || (value === 0 && selected === 'int' && unwrapParentheses(chosen).type === 'number_literal'))
+        if (nullPointer || (typeof type === 'string' && value !== null)) {
+          reportType?.(type)
+          // Integer literals can exceed the signed width of an int storage cell.
+          return type === 'int' ? numericResult(type, Number(value)) : convertValue(type, value)
+        }
       }
+      if (chosenType)
+        reportType?.(chosenType)
       return value
     }
     case 'break_statement':

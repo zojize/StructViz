@@ -37,6 +37,23 @@ function program(text: string) {
 }
 
 describe('c++ source lens', () => {
+  it('reads the pointer once and writes only the slot selected by a boolean', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      int a[2], i = 1;
+      int *ptr = a;
+      ptr[i && true] = 7;
+    }`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const slot = p.address('a') + 4
+    const access = { reads: [p.address('i'), p.address('ptr')], writes: [slot] }
+    expect(p.step()).toEqual(access)
+    expect(p.adapter.values!.at(slot)?.display).toBe('7')
+    await p.adapter.history!.seek(2)
+    expect(p.step()).toEqual(access)
+  })
+
   it('shows a single literal target for aliases and slices, with its own source range', async ({ onTestFinished }) => {
     const p = program(`int main() {
   const char *s = "hi";
