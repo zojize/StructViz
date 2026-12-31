@@ -1,7 +1,7 @@
 import type { LayoutNode } from './layout'
 import type { AddressSpace, Allocation, CppPrimitiveType, CppType, CppValue, MemoryRegion, PointerType } from './types'
-import { alignOf, alignUp, fieldNodeToType, sizeOf } from './layout'
-import { MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
+import { alignOf, alignUp, computeArrayLayout, fieldNodeToType, sizeOf } from './layout'
+import { InterpreterError, MEMORY_SIZE, NULL_ADDRESS, NullPointerError, StackOverflowError, UseAfterFreeError } from './types'
 
 export interface MemoryManager {
   space: AddressSpace
@@ -9,6 +9,7 @@ export interface MemoryManager {
   alloc: (type: CppType, region: MemoryRegion, init?: CppValue) => number
   allocStruct: (name: string, region: MemoryRegion) => number
   allocArray: (elementType: CppType, length: number, region: MemoryRegion) => number
+  allocString: (bytes: Uint8Array, size: number, region: MemoryRegion, readOnly: boolean) => number
   free: (address: number) => void
   readScalar: (address: number, type: CppPrimitiveType | PointerType) => number | boolean
   writeScalar: (address: number, type: CppPrimitiveType | PointerType, value: number | boolean) => void
@@ -30,6 +31,8 @@ export interface MemoryManager {
     leafBase: number
     /** Size in bytes of that leaf scalar. */
     leafSize: number
+    /** Exclusive end of the array directly containing the scalar, if any. */
+    arrayEnd?: number
   } | undefined
   /** Current endianness used by subsequent scalar reads/writes. */
   getEndianness: () => 'le' | 'be'
@@ -140,43 +143,38 @@ export function createAddressSpace(): MemoryManager {
     return l
   }
 
-  function checkCollision(needed: number, region: MemoryRegion) {
-    const available = space.heapBottom - space.stackTop
-    if (needed > available)
-      throw new StackOverflowError(`Out of memory (${region}): need ${needed}, have ${available}`)
-  }
-
-  function reserveStack(size: number, align: number): number {
-    space.stackTop = alignUp(space.stackTop, align)
-    checkCollision(size, 'stack')
-    const base = space.stackTop
-    space.stackTop += size
-    return base
-  }
-
-  function reserveHeap(size: number, align: number): number {
-    const unaligned = space.heapBottom - size
-    const base = unaligned & ~(align - 1)
-    if (base < space.stackTop)
-      throw new StackOverflowError(`Out of memory (heap): aligned base ${base} below stackTop ${space.stackTop}`)
-    space.heapBottom = base
-    return base
-  }
-
   function reserve(size: number, align: number, region: MemoryRegion): number {
-    return region === 'heap'
-      ? reserveHeap(size, align)
-      : reserveStack(size, align)
+    const available = space.heapBottom - space.stackTop
+    if (!Number.isSafeInteger(size) || size < 0 || size > available)
+      throw new StackOverflowError(`Out of memory (${region}): need ${size}, have ${available}`)
+
+    // Check the aligned range before advancing either end of the arena.
+    const base = region === 'heap'
+      ? Math.floor((space.heapBottom - size) / align) * align
+      : alignUp(space.stackTop, align)
+    if (base < space.stackTop || base + size > space.heapBottom)
+      throw new StackOverflowError(`Out of memory (${region}): cannot align ${size} bytes`)
+    if (region === 'heap')
+      space.heapBottom = base
+    else
+      space.stackTop = base + size
+    return base
   }
 
   function registerStructLayout(name: string, layout: LayoutNode) {
     structLayoutCache.set(name, layout)
   }
 
+  function checkIntegerStore(type: CppType, value: CppValue) {
+    if ((type === 'int' || type === 'char') && !Number.isFinite(Number(value)))
+      throw new InterpreterError('Cannot store a non-finite result in an integer')
+  }
+
   function alloc(type: CppType, region: MemoryRegion, init?: CppValue): number {
+    if (init !== undefined)
+      checkIntegerStore(type, init)
     const size = sizeOf(type, resolveStruct)
     const align = alignOf(type, resolveStruct)
-    const base = reserve(size, align, region)
     let layout: LayoutNode
     if (typeof type === 'string') {
       layout = { kind: 'scalar', type, size }
@@ -190,6 +188,7 @@ export function createAddressSpace(): MemoryManager {
     else {
       layout = resolveStruct(type.name)
     }
+    const base = reserve(size, align, region)
     allocations.set(base, { base, size, region, dead: false, layout })
     if (init !== undefined) {
       if (typeof type === 'string') {
@@ -214,51 +213,21 @@ export function createAddressSpace(): MemoryManager {
     return base
   }
 
-  /** Build an array LayoutNode without allocating memory (used for nested arrays). */
-  function buildArrayLayout(elementType: CppType, length: number): Extract<LayoutNode, { kind: 'array' }> {
-    let element: LayoutNode
-    if (typeof elementType === 'string')
-      element = { kind: 'scalar', type: elementType, size: sizeOf(elementType) }
-    else if (elementType.type === 'pointer')
-      element = { kind: 'scalar', type: elementType, size: 4 }
-    else if (elementType.type === 'struct')
-      element = resolveStruct(elementType.name)
-    else if (elementType.type === 'array')
-      element = buildArrayLayout(elementType.of, elementType.size)
-    else
-      throw new Error(`buildArrayLayout: unsupported element type ${JSON.stringify(elementType)}`)
-    const elemAlign = alignOf(elementType, resolveStruct)
-    const stride = alignUp(element.size, elemAlign)
-    return { kind: 'array', element, length, stride, size: stride * length }
+  function allocArray(elementType: CppType, length: number, region: MemoryRegion): number {
+    const layout = computeArrayLayout(elementType, length, resolveStruct)
+    const base = reserve(layout.size, alignOf(elementType, resolveStruct), region)
+    allocations.set(base, { base, size: layout.size, region, dead: false, layout })
+    bumpVersion()
+    return base
   }
 
-  function allocArray(elementType: CppType, length: number, region: MemoryRegion): number {
-    const elemSize = sizeOf(elementType, resolveStruct)
-    const elemAlign = alignOf(elementType, resolveStruct)
-    const stride = alignUp(elemSize, elemAlign)
-    const size = stride * length
-    const base = reserve(size, elemAlign, region)
-    // Build array layout inline (small).
-    let element: LayoutNode
-    if (typeof elementType === 'string') {
-      element = { kind: 'scalar', type: elementType, size: elemSize }
-    }
-    else if (elementType.type === 'pointer') {
-      element = { kind: 'scalar', type: elementType, size: 4 }
-    }
-    else if (elementType.type === 'struct') {
-      element = resolveStruct(elementType.name)
-    }
-    else if (elementType.type === 'array') {
-      // Multi-dimensional array: recursively build inner layout without allocating.
-      element = buildArrayLayout(elementType.of, elementType.size)
-    }
-    else {
-      throw new Error(`allocArray: unsupported element type ${JSON.stringify(elementType)}`)
-    }
-    const layout: LayoutNode = { kind: 'array', element, length, stride, size }
-    allocations.set(base, { base, size, region, dead: false, layout })
-    bumpVersion()
+  function allocString(bytes: Uint8Array, size: number, region: MemoryRegion, readOnly: boolean): number {
+    if (bytes.length >= size)
+      throw new InterpreterError('String literal is too long for the char array')
+    const base = allocArray('char', size, region)
+    // The remaining bytes, including the terminator, are zero on allocation.
+    buffer.set(bytes, base)
+    allocations.get(base)!.readOnly = readOnly
     return base
   }
 
@@ -295,6 +264,7 @@ export function createAddressSpace(): MemoryManager {
       throw new Error('Cannot write to a read-only string literal')
     if (address + sizeOfScalar(type) > alloc.base + alloc.size)
       throw new Error(`Out of bounds write at ${address}`)
+    checkIntegerStore(type, value)
     writeScalarImpl(address, type, value)
     bumpVersion()
   }
@@ -476,6 +446,7 @@ export function createAddressSpace(): MemoryManager {
       return undefined
     const offset = address - alloc.base
     const path: (string | number)[] = []
+    let arrayEnd: number | undefined
     const walk = (node: LayoutNode, nodeOffset: number): {
       leafType: CppType
       isPadding: boolean
@@ -495,6 +466,8 @@ export function createAddressSpace(): MemoryManager {
           // Stride padding between elements (only possible for weirdly-sized structs).
           return { leafType: 'char', isPadding: true, leafOffset: nodeOffset + idx * node.stride, leafSize: node.stride - intoElem }
         }
+        if (node.element.kind === 'scalar')
+          arrayEnd = alloc.base + nodeOffset + node.size
         path.push(idx)
         return walk(node.element, nodeOffset + idx * node.stride)
       }
@@ -519,6 +492,7 @@ export function createAddressSpace(): MemoryManager {
       isPadding,
       leafBase: alloc.base + leafOffset,
       leafSize,
+      arrayEnd,
     }
   }
 
@@ -570,6 +544,7 @@ export function createAddressSpace(): MemoryManager {
     alloc,
     allocStruct,
     allocArray,
+    allocString,
     free,
     readScalar,
     writeScalar,

@@ -160,6 +160,12 @@ export function cppValuesLens(
     for (const alloc of heap)
       consider(formatType(layoutToType(alloc)), null, alloc.base, 'heap')
 
+    // Literals have addresses and source ranges, but no variable names. Add
+    // their cards below only when a live pointer actually refers to them.
+    for (const { base, node } of interp.context.stringLiterals.values()) {
+      const label = node.type === 'string_literal' && node.endIndex - node.startIndex <= 24 ? node.text : 'String literal'
+      descriptors.set(base, { scope: 'global', label, varName: null })
+    }
     rootDescriptors = descriptors
     rootOrder = order
   }
@@ -211,12 +217,21 @@ export function cppValuesLens(
     return 0
   }
 
-  /** Copy of useMemoryDecoder.formatPrimitive. */
+  // C++ char values are signed bytes. Keep NUL, control bytes and UTF-8
+  // fragments visible rather than inserting them as characters in the DOM.
+  const charEscapes: Record<number, string> = { 0: '\\0', 9: '\\t', 10: '\\n', 13: '\\r', 39: '\\\'', 92: '\\\\' }
+
+  function displayChar(value: number) {
+    const byte = value & 0xFF
+    const text = charEscapes[byte] ?? (byte >= 32 && byte < 127 ? String.fromCharCode(byte) : `\\x${byte.toString(16).padStart(2, '0')}`)
+    return `'${text}' (${value})`
+  }
+
   function formatPrimitive(v: number | boolean, t: CppPrimitiveType): string {
     if (t === 'bool')
       return v ? 'true' : 'false'
     if (t === 'char')
-      return `'${String.fromCharCode(v as number)}' (${v})`
+      return displayChar(v as number)
     if (t === 'float' || t === 'double')
       return (v as number).toFixed(4)
     return String(v)
@@ -340,7 +355,7 @@ export function cppValuesLens(
     layout?: GridLayoutHint,
   ): ValueNode {
     const kind = kindOfLayout(ln)
-    const typeLabel = formatType(fieldNodeToType(ln))
+    const typeLabel = (alloc.readOnly && !rootRef ? 'const ' : '') + formatType(fieldNodeToType(ln))
     const arity = arityOfLayout(ln)
 
     let scalar: Scalar | undefined
@@ -480,6 +495,15 @@ export function cppValuesLens(
       if (alloc && !alloc.dead)
         out.push(rootNode(alloc))
     }
+    if (interp.context.stringLiterals.size) {
+      const literals = new Set<ValueNode>()
+      for (const { from } of getPointers(out)) {
+        const target = from.pointer?.targetRoot
+        if (target?.scope === 'global' && target.varName === null)
+          literals.add(target)
+      }
+      out.push(...literals)
+    }
     rootsArray = out
     return out
   }
@@ -500,7 +524,7 @@ export function cppValuesLens(
     }
   }
 
-  function getPointers(): PointerEdge[] {
+  function getPointers(roots: readonly ValueNode[]): PointerEdge[] {
     if (pointersArray)
       return pointersArray
     const edges: PointerEdge[] = []
@@ -509,7 +533,7 @@ export function cppValuesLens(
       if (n.kind === 'pointer' && p && !p.isNull)
         edges.push({ from: n, to: p.target, dangling: p.targetRoot === null })
     }
-    for (const root of getRoots()) {
+    for (const root of roots) {
       consider(root)
       for (const d of root.descendants())
         consider(d)
@@ -522,7 +546,7 @@ export function cppValuesLens(
     if (referrersIndex)
       return referrersIndex
     const map = new Map<string, ValueNode[]>()
-    for (const edge of getPointers()) {
+    for (const edge of getPointers(getRoots())) {
       const tr = edge.from.pointer?.targetRoot
       if (!tr)
         continue
@@ -565,7 +589,7 @@ export function cppValuesLens(
     pointers() {
       void version.value
       ensureFresh()
-      return getPointers()
+      return getPointers(getRoots())
     },
     referrersOf(where) {
       void version.value

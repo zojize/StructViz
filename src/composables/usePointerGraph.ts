@@ -10,6 +10,8 @@ export interface PointerEdge {
   fieldName: string
   /** Target ROOT loc for connected edges; the raw target loc when dangling. */
   to: Loc
+  /** Precise destination row inside an array card. */
+  toField?: Loc
   direction: FieldDirection
   color?: string
   style?: ArrowStyle
@@ -142,7 +144,8 @@ export function usePointerGraph(getLens: () => ValuesLens | null) {
       if (targetLoc.key === ownerLoc.key && from.loc.key === ownerLoc.key)
         continue
 
-      extraEdges.push({ from: ownerLoc, fromField, fieldName, to: targetLoc, direction: 'dynamic' })
+      const toField = targetRoot.kind === 'array' && !targetRoot.layout && e.to.address !== null ? e.to : undefined
+      extraEdges.push({ from: ownerLoc, fromField, fieldName, to: targetLoc, toField, direction: 'dynamic' })
     }
 
     // Step 3: Detect trees via in-degree analysis + DFS

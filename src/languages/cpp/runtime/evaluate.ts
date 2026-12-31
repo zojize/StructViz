@@ -2,9 +2,9 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, EnvEntry, InterpreterContext } from './types'
 import { processDeclaration, recordVarLayout, setEvaluate } from './declarations'
-import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isTruthy } from './helpers'
+import { asserts, castIfNull, checksDefined, decayArray, getGeneratorReturn, isTruthy, unwrapParentheses } from './helpers'
 import { sizeOf } from './layout'
-import { charLiteral, stringLiteralAddress } from './literals'
+import { charLiteral, integerLiteral, stringLiteralAddress } from './literals'
 import { coutOperands, formatCout, formatPrintf, isBuiltin, writeStdout } from './output'
 import { InterpreterError, NULL_ADDRESS, NullPointerError, StackOverflowError, UnsupportedError, UseAfterFreeError } from './types'
 
@@ -63,7 +63,7 @@ function unevaluatedType(node: SyntaxNode | null, context: InterpreterContext): 
     case 'new_expression':
       return { type: 'pointer', to: allocatedType(node) }
     case 'parenthesized_expression':
-      return unevaluatedType(node.firstNamedChild, context)
+      return unevaluatedType(unwrapParentheses(node), context)
     case 'update_expression':
       return field('argument')
     case 'assignment_expression':
@@ -146,8 +146,13 @@ const binaryOps: Record<
 
 function applyBinary(node: SyntaxNode, op: string, lhs: CppValue | null, rhs: CppValue | null, floating: boolean): CppValue {
   if (op === '/' || op === '%') {
+    const numeric = typeof lhs !== 'object' && typeof rhs !== 'object'
     const a = Number(lhs)
     const b = Number(rhs)
+    if (op === '%' && (!numeric || floating || !Number.isInteger(a) || !Number.isInteger(b)))
+      throw new InterpreterError('Remainder requires integer operands', node)
+    if (!numeric)
+      throw new InterpreterError('Division requires numeric operands', node)
     if (!floating && b === 0)
       throw new InterpreterError(op === '/' ? 'Integer division by zero' : 'Integer remainder by zero', node)
     // Both operators require the quotient to fit in a signed 32-bit int.
@@ -194,6 +199,12 @@ function recordAccess(context: InterpreterContext, kind: 'read' | 'write', opera
   if (!trace)
     return
   const node = operand.childForFieldName('field') ?? operand
+  // Decaying a char array obtains its address. Only a later string scan
+  // or subscript reads characters, and it may start partway into the array.
+  if (kind === 'read' && typeof type === 'object' && type.type === 'array' && type.of === 'char') {
+    trace.statement.push({ kind, node, address, length: 0 })
+    return
+  }
   const length = sizeOf(type, name => context.structLayouts[name])
   const access = { kind, node, address, length }
   trace.statement.push(access)
@@ -223,7 +234,7 @@ function readValue(mem: MemoryManager, addr: number, type: CppType): CppValue {
   }
   if (type.type === 'pointer') {
     const raw = mem.readScalar(addr, type) as number
-    return { type: 'pointer', address: raw, pointee: type.to }
+    return { type: 'pointer', address: raw, pointee: type.to, pointeeConst: type.pointeeConst }
   }
   if (type.type === 'array') {
     // `type.size` is the declared length of this array dimension and `type.of` is
@@ -290,7 +301,7 @@ function* lvalue(
   node: SyntaxNode,
   context: InterpreterContext,
   mem: MemoryManager,
-): Generator<void, [type: CppType, address: number]> {
+): Generator<void, [type: CppType, address: number, readOnly?: boolean]> {
   switch (node.type) {
     case 'string_literal':
     case 'concatenated_string': {
@@ -358,7 +369,7 @@ function* lvalue(
         const ptrValue = mem.readScalar(addr, type) as number
         recordAccess(context, 'read', array, addr, type)
         const stride = pointerStride(mem, ptrValue)
-        return [type.to, ptrValue + indexValue * stride]
+        return [type.to, ptrValue + indexValue * stride, type.pointeeConst]
       }
       throw new Error(`subscript_expression: expected array or pointer type, got ${JSON.stringify(type)}`)
     }
@@ -372,11 +383,18 @@ function* lvalue(
       recordAccess(context, 'read', pointer, addr, type)
       if (ptrAddress === NULL_ADDRESS)
         throw new NullPointerError(node)
-      return [type.to, ptrAddress]
+      return [type.to, ptrAddress, type.pointeeConst]
     }
     default:
       throw new UnsupportedError(`not a valid lvalue: ${node.text}`, node)
   }
+}
+
+function* writableTarget(node: SyntaxNode, context: InterpreterContext, mem: MemoryManager) {
+  const target = yield* lvalue(node, context, mem)
+  if (target[2])
+    throw new InterpreterError('Cannot write through a pointer to const char', node)
+  return target
 }
 
 // ── processAssignment ─────────────────────────────────────────────
@@ -393,7 +411,7 @@ function* processAssignment(
   const division = op === '/=' || op === '%='
   let rhsType: CppType | undefined
   let value = checksDefined(yield* evaluate(rhs, context, mem, division ? t => rhsType = t : undefined))
-  const [type, addr] = yield* lvalue(lhs, context, mem)
+  const [type, addr] = yield* writableTarget(lhs, context, mem)
   reportType?.(type)
   if (op !== '=') {
     op = op.slice(0, -1)
@@ -410,11 +428,10 @@ function* processAssignment(
         asserts(false, `Unsupported pointer operator: ${op}`)
     }
     else {
-      value = applyBinary(node, op, currentValue, castIfNull(type, value), isFloating(type) || isFloating(rhsType))
+      value = applyBinary(node, op, currentValue, value, isFloating(type) || isFloating(rhsType))
     }
   }
-  if (division && (type === 'int' || type === 'char') && !Number.isFinite(value))
-    throw new InterpreterError('Cannot store a non-finite result in an integer', node)
+  context.currentNode = node
   const newValue = castIfNull(type, value)
   writeValue(mem, addr, type, newValue)
   recordAccess(context, 'write', lhs, addr, type)
@@ -452,8 +469,9 @@ export function* evaluate(
       const text = node.text
       const type = numberType(text)
       const single = type === 'float'
-      const n = Number(single ? text.slice(0, -1) : text.replace(/u$/i, ''))
-      asserts(!Number.isNaN(n))
+      const n = type === 'int' ? integerLiteral(text) : Number(single ? text.slice(0, -1) : text)
+      if (Number.isNaN(n))
+        throw new UnsupportedError(`numeric literal ${text}`, node)
       if (isFloating(type))
         reportType?.(type)
       return single ? Math.fround(n) : n
@@ -465,7 +483,7 @@ export function* evaluate(
       return readOperand(context, node, addr, type)
     }
     case 'parenthesized_expression': {
-      return yield* evaluate(node.namedChildren[0], context, mem, reportType)
+      return yield* evaluate(unwrapParentheses(node), context, mem, reportType)
     }
     case 'compound_statement': {
       context.envStack.push({})
@@ -533,7 +551,7 @@ export function* evaluate(
             }
             let type: CppType | undefined
             const value = checksDefined(yield* evaluate(operand, context, mem, t => type = t))
-            writeStdout(context, formatCout(value, type, mem))
+            writeStdout(context, formatCout(value, type, context))
           }
           return true
         }
@@ -614,7 +632,7 @@ export function* evaluate(
     }
     case 'update_expression': {
       const operand = node.childForFieldName('argument')!
-      const [type, addr] = yield* lvalue(operand, context, mem)
+      const [type, addr] = yield* writableTarget(operand, context, mem)
       reportType?.(type)
       const isPostfix = node.firstChild!.isNamed
       const op = node.childForFieldName('operator')!.text
@@ -654,8 +672,8 @@ export function* evaluate(
         return readOperand(context, node, pointer.address, pointeeType)
       }
       else if (operator.text === '&') {
-        const [pointee, addr] = yield* lvalue(argument, context, mem)
-        return { type: 'pointer', address: addr, pointee }
+        const [pointee, addr, pointeeConst] = yield* lvalue(argument, context, mem)
+        return { type: 'pointer', address: addr, pointee, pointeeConst }
       }
       throw new UnsupportedError(operator.text, node)
     }
@@ -698,7 +716,7 @@ export function* evaluate(
             args.push(checksDefined(yield* evaluate(arg, context, mem)))
         }
         setCurrentNode(node)
-        return writeStdout(context, formatPrintf(args, mem))
+        return writeStdout(context, formatPrintf(args, context))
       }
       asserts(func.type === 'identifier')
 

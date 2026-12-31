@@ -200,6 +200,13 @@ int main() {
     { expression: 'n /= zero', message: 'Integer division by zero' },
     { expression: 'n %= zero', message: 'Integer remainder by zero' },
     { expression: 'n /= 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n = n / 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n = 0.0 / 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n %= 2.5', message: 'Remainder requires integer operands' },
+    { expression: 'n % 2.0', message: 'Remainder requires integer operands' },
+    { expression: '2.0 % n', message: 'Remainder requires integer operands' },
+    { expression: 'n %= &zero', message: 'Remainder requires integer operands' },
+    { expression: 'n / &zero', message: 'Division requires numeric operands' },
   ])('rewinds and replays a failed $expression without storing a result', async ({ expression, message }, { onTestFinished }) => {
     const p = program(`int main() {
   int n = 7, zero = 0;

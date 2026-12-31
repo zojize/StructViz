@@ -1,7 +1,8 @@
 import type { Allocation, CppPrimitiveType, CppType } from './types'
 
 export function alignUp(n: number, a: number): number {
-  return (n + a - 1) & ~(a - 1)
+  // Layout sizes can exceed 32 bits before the arena rejects them.
+  return Math.ceil(n / a) * a
 }
 
 /**
@@ -118,9 +119,13 @@ export function computeArrayLayout(
   length: number,
   resolve: StructResolver,
 ): Extract<LayoutNode, { kind: 'array' }> {
+  if (!Number.isSafeInteger(length) || length <= 0)
+    throw new Error('Array bound must be a positive integer')
   const element = layoutOfType(elementType, resolve)
   const elementAlign = alignOfNode(element)
   const stride = alignUp(element.size, elementAlign)
+  if (!stride || !Number.isSafeInteger(stride * length))
+    throw new Error('Invalid array size')
   return { kind: 'array', element, length, stride, size: stride * length }
 }
 

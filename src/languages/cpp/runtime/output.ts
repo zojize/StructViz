@@ -1,5 +1,4 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
-import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext } from './types'
 import { asserts } from './helpers'
 import { NULL_ADDRESS, NullPointerError, UnsupportedError, UseAfterFreeError } from './types'
@@ -59,19 +58,28 @@ function isCharBuffer(value: Extract<CppValue, object>) {
     || (value.type === 'array' && value.elementType === 'char')
 }
 
-function readByteString(value: Argument, mem: MemoryManager): string {
+function readByteString(value: Argument, context: InterpreterContext): string {
+  const mem = context.memory
   const start = addressOf(value)
   if (start === NULL_ADDRESS)
     throw new NullPointerError()
   asserts(typeof value === 'object' && value && isCharBuffer(value), 'Expected a char pointer or char array')
-  const alloc = mem.findAllocation(start)
-  if (!alloc || alloc.dead)
+  const byte = mem.describeByte(start)
+  if (!byte || byte.allocation.dead)
     throw new UseAfterFreeError(start)
-  // Never search past the containing allocation or a nested char array.
-  const limit = alloc.base + alloc.size
+  asserts(!byte.isPadding && byte.leafType === 'char', 'Expected a char pointer or char array')
+  // Pointer decay loses the array length. The layout still knows the end of
+  // this field or row, even when there are more bytes in the allocation.
+  const limit = byte.arrayEnd ?? byte.leafBase + byte.leafSize
   const end = value.type === 'array' ? Math.min(start + value.length, limit) : limit
   const bytes = mem.space.buffer.subarray(start, end)
   const nul = bytes.indexOf(0)
+  // Even a failed scan has read the bytes up to the allocation boundary.
+  if (context.trace) {
+    const scan = { kind: 'read' as const, address: start, length: nul < 0 ? bytes.length : nul + 1 }
+    context.trace.step.push(scan)
+    context.trace.statement.push(scan)
+  }
   asserts(nul !== -1, 'Unterminated C string')
   return String.fromCharCode(...bytes.subarray(0, nul))
 }
@@ -91,7 +99,7 @@ function formatFloat(value: number): string {
   return String(rounded)
 }
 
-export function formatCout(value: Argument, type: CppType | undefined, mem: MemoryManager): string {
+export function formatCout(value: Argument, type: CppType | undefined, context: InterpreterContext): string {
   if (typeof value === 'boolean')
     return value ? '1' : '0'
   if (typeof value === 'number') {
@@ -102,13 +110,13 @@ export function formatCout(value: Argument, type: CppType | undefined, mem: Memo
     return String(value)
   }
   if (value && isCharBuffer(value))
-    return readByteString(value, mem)
+    return readByteString(value, context)
   return formatPointer(value)
 }
 
-export function formatPrintf(args: Argument[], mem: MemoryManager): string {
+export function formatPrintf(args: Argument[], context: InterpreterContext): string {
   asserts(args.length, 'printf requires a format string')
-  const format = readByteString(args[0], mem)
+  const format = readByteString(args[0], context)
   let index = 1
   return format.replace(/%(?:\.(\d+))?(.|$)/g, (spec, precision: string | undefined, kind: string) => {
     if (spec === '%%')
@@ -118,7 +126,7 @@ export function formatPrintf(args: Argument[], mem: MemoryManager): string {
     asserts(index < args.length, `Missing printf argument for ${spec}`)
     const value = args[index++]
     if (kind === 's')
-      return readByteString(value, mem)
+      return readByteString(value, context)
     if (kind === 'p')
       return formatPointer(value)
     asserts(typeof value === 'number' || typeof value === 'boolean', `Expected a number for ${spec}`)

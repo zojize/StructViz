@@ -29,6 +29,53 @@ function run(code: string) {
 }
 
 describe('c++ output', () => {
+  it('copies grouped and concatenated strings into writable arrays with a trailing zero', () => {
+    expect(run(`int main() {
+      char s[] = (/* opening */ ("he" "llo") /* closing */);
+      char t[6] = ("hi");
+      s[0] = 'H';
+      cout << s << ' ' << t << ' ' << (s[5] + t[5]);
+    }`)).toBe('Hello hi 0')
+    expect(() => run('int main() { char s[2] = ("hi"); }')).toThrow(/too long/i)
+  })
+
+  it('ends an octal escape at the first non-octal digit', () => {
+    expect(run(String.raw`int main() {
+      char s[] = "x\09";
+      cout << s[2] << "\418" << "\1019";
+    }`)).toBe('9!8A9')
+  })
+
+  it.for(['static int n = 0;', 'const int n = 1;', 'volatile int n;', 'char * const p = "ok";'])(
+    'rejects unsupported qualifiers in %s',
+    declaration => expect(() => run(`int main() { ${declaration} }`)).toThrow(/unsupported/i),
+  )
+
+  it('checks const char pointer access without freezing a writable array', () => {
+    expect(run(`int main() {
+      char s[] = "abc";
+      const char *p = s;
+      s[1] = 'B';
+      cout << p;
+    }`)).toBe('aBc')
+    expect(() => run(`int main() { char s[] = "abc"; const char *p = s; p[0] = 'x'; }`)).toThrow(/const|read-only/i)
+    expect(() => run(`int main() { char s[] = "abc"; const char *p = s; ++*p; }`)).toThrow(/const|read-only/i)
+  })
+
+  it('sizes character and integer arrays using the same integer literals', () => {
+    expect(run(`int main() {
+      int a[010u], x = 7, y = x;
+      char s[010u] = ("ok");
+      a[7] = 42;
+      cout << a[7] << ' ' << y << ' ' << s << ' ' << 010u;
+    }`)).toBe('42 7 ok 8')
+    expect(() => run('int main() { int a[010u]; a[8] = 42; }')).toThrow(/bounds/i)
+  })
+
+  it.for(['', '0', '-1', '2.5', '2.0', 'n', '1e99', '99999999999999999999'])('rejects an invalid fixed bound [%s]', (bound) => {
+    expect(() => run(`int main() { int n = 2; int a[${bound}]; }`)).toThrow(/array bound/i)
+  })
+
   it('inserts characters, numbers, booleans and both forms of endl in order', () => {
     expect(run(String.raw`
       #include <iostream>
@@ -274,6 +321,16 @@ describe('c++ output', () => {
       .toThrow(/terminat/i)
     expect(() => run(`int main() { char *p; { char a[2]; p = a; } cout << p; }`))
       .toThrow(/use after free/i)
+  })
+
+  it('bounds pointer scans to the character array containing the starting byte', () => {
+    expect(() => run(`struct S { char a[2]; char b; };
+      int main() { S s; s.a[1] = 'x'; const char *p = &s.a[1]; printf("%s", p); }`))
+      .toThrow(/unterminated/i)
+    expect(() => run(`int main() {
+      char rows[2][2]; rows[0][0] = 'x'; rows[0][1] = 'y';
+      const char *p = rows[0]; cout << p;
+    }`)).toThrow(/unterminated/i)
   })
 
   it('reports missing printf arguments and unsupported conversions', () => {

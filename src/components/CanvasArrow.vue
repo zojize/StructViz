@@ -12,6 +12,7 @@ const props = defineProps<{
    *  so the views can cross-highlight the field by its key. */
   fieldLoc: Loc
   fromFieldY?: number
+  toFieldY?: number
   /** Optional vertical gap between the source and a lower target. */
   laneX?: number
   isSelf?: boolean
@@ -115,7 +116,9 @@ const pathData = computed(() => {
     const start = props.fromFieldY == null
       ? nearestBorderPoint(fromRect, toCenter)
       : { x: toCenter.x < fromCenter.x ? fromRect.x : fromRect.x + fromRect.w, y: props.fromFieldY }
-    const end = nearestBorderPoint(toRect, start)
+    const end = props.toFieldY == null
+      ? nearestBorderPoint(toRect, start)
+      : { x: fromCenter.x < toCenter.x ? toRect.x : toRect.x + toRect.w, y: props.toFieldY }
 
     let path: string
     if (isStraight) {

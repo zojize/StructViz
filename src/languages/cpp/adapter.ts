@@ -89,7 +89,8 @@ function advance(run: Run, trace: ReturnType<typeof createTrace>, captureEffects
   catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     const at = nodeLocation(run.context.currentNode)
-    trace.error = { kind: 'runtime', message, at }
+    const kind = e instanceof InterpreterError && e.kind === 'unsupported' ? 'unsupported' : 'runtime'
+    trace.error = { kind, message, at }
     result = { done: true, hitBreakpoint: false }
   }
   recordStep(run, trace, outputStart, result.done)
@@ -188,7 +189,7 @@ export function useCppAdapter(cpp: Interpreter): AdapterHandle {
     catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       // Global initializers execute during init and can fail at runtime.
-      const kind = e instanceof InterpreterError && e.kind === 'runtime' ? 'runtime' : 'parse'
+      const kind = e instanceof InterpreterError && (e.kind === 'runtime' || e.kind === 'unsupported') ? e.kind : 'parse'
       trace.error = { kind, message, at: nodeLocation(cpp.context.currentNode) }
     }
     recordStep(cpp, trace, 0)

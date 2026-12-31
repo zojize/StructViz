@@ -161,6 +161,28 @@ describe('cppAdapter', () => {
     ])
   })
 
+  it.for([
+    { code: 'static int n = 0;', token: 'static', kind: 'unsupported' },
+    { code: 'const int n = 1;', token: 'const', kind: 'unsupported' },
+    { code: 'int n[2.5];', token: '2.5', kind: 'runtime' },
+    { code: 'char n[2] = ("hi");', token: '"hi"', kind: 'runtime' },
+    { code: 'int n = 7 / 0.0;', token: '7 / 0.0', kind: 'runtime' },
+  ])('locates a rejected global declaration before reserving storage for $code', ({ code, token, kind }, { onTestFinished }) => {
+    const tree = parser.parse(`${code}\nint main() {}`)!
+    const cpp = useCppInterpreter(tree)
+    const adapter = useCppAdapter(cpp)
+    onTestFinished(() => {
+      adapter.dispose()
+      tree.delete()
+    })
+    adapter.init()
+    const at = { line: 1, column: code.indexOf(token) + 1, length: token.length }
+    expect(adapter.state.error).toMatchObject({ kind, at })
+    expect(adapter.recentEvents.value).toMatchObject([{ kind: 'error', errorKind: kind, at }])
+    expect(adapter.values!.roots()).toEqual([])
+    expect(cpp.context.memory.space.stackTop).toBe(1)
+  })
+
   it('reports a zero divisor in a global initializer as a runtime error', () => {
     const cpp = useCppInterpreter(treeOf('int x = 5 / (1 - 1);\nint main() {}'))
     const adapter = useCppAdapter(cpp)

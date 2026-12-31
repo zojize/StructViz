@@ -37,6 +37,81 @@ function program(text: string) {
 }
 
 describe('c++ source lens', () => {
+  it('shows a single literal target for aliases and slices, with its own source range', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+  const char *s = "hi";
+  const char *t = s + 1;
+  printf("%s", t);
+  s = nullptr;
+  t = nullptr;
+}`)
+    onTestFinished(p.dispose)
+    const values = p.adapter.values!
+    p.step()
+    p.step()
+    p.step()
+    const literal = values.roots().find(root => root.varName === null)!
+    expect(values.roots()).toHaveLength(3)
+    expect(literal).toMatchObject({ kind: 'array', scope: 'global', size: 3, varName: null })
+    expect(literal.children().map(c => c.scalar)).toEqual([104, 105, 0].map(value => ({ tag: 'char', value })))
+    expect(p.adapter.symbols!.nameAt(literal.loc.address!)).toBeNull()
+    expect(values.pointers()).toHaveLength(2)
+    for (const edge of values.pointers()) {
+      expect(edge.from.pointer!.targetRoot).toBe(literal)
+      expect(values.at(edge.to)?.root).toBe(literal)
+      expect(p.source.occurrences(edge.to)).toEqual([{ startLine: 2, startColumn: 19, endLine: 2, endColumn: 23 }])
+    }
+    p.step()
+    expect(values.roots()).toHaveLength(3)
+    p.step()
+    expect(values.roots()).toHaveLength(2)
+    await p.adapter.history!.seek(3)
+    expect(values.roots().map(root => root.loc.key)).toContain(literal.loc.key)
+    expect(values.pointers().every(edge => !edge.dangling)).toBe(true)
+    expect(p.adapter.state.stdout).toBe('i')
+  })
+
+  it('traces C string reads up to and including the terminator, also for slices and formats', ({ onTestFinished }) => {
+    const p = program(`int main() {
+      char a[8] = "hi";
+      char *s = a;
+      cout << s;
+      printf("%s", s + 1);
+      cout << a;
+    }`)
+    onTestFinished(p.dispose)
+    p.step()
+    p.step()
+    const a = p.address('a')
+    const s = p.address('s')
+    const bytes = (address: number, length: number) => ({ kind: 'byte', address, length })
+    p.step()
+    expect(p.adapter.lastStep.value.reads).toEqual([bytes(s, 4), bytes(a, 3)])
+    expect(p.source.statement().reads).toEqual([bytes(s, 1), bytes(a, 3)])
+    expect(p.source.current().accesses?.reads).toHaveLength(1)
+    p.step()
+    const format = [...p.cpp.context.stringLiterals.values()][0].base
+    expect(p.adapter.lastStep.value.reads).toEqual([bytes(s, 4), bytes(format, 3), bytes(a + 1, 2)])
+    expect(p.source.statement().reads).toContainEqual(bytes(a + 1, 2))
+    p.step()
+    expect(p.adapter.lastStep.value.reads).toEqual([bytes(a, 3)])
+    expect(p.adapter.state.stdout).toBe('hiihi')
+  })
+
+  it('keeps a failed unterminated scan inside its allocation and publishes the bytes examined', ({ onTestFinished }) => {
+    const p = program('int main() { char a[1]; a[0] = \'z\'; char end = 0; char *s = a; cout << s; }')
+    onTestFinished(p.dispose)
+    for (let i = 0; i < 4; i++) p.step()
+    const a = p.address('a')
+    const s = p.address('s')
+    p.adapter.step()
+    expect(p.adapter.state.error?.message).toMatch(/unterminated/i)
+    expect(p.adapter.lastStep.value.reads).toEqual([
+      { kind: 'byte', address: s, length: 4 },
+      { kind: 'byte', address: a, length: 1 },
+    ])
+  })
+
   it('separates global, caller, parameter and block bindings with the same name', ({ onTestFinished }) => {
     const p = program(`int x = 99;
 int read() { return x; }

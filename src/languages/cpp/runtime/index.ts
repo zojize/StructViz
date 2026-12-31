@@ -134,7 +134,7 @@ function createCppRun() {
     }
     catch (e) {
       finish()
-      context.currentNode = e instanceof InterpreterError ? e.node : undefined
+      context.currentNode = e instanceof InterpreterError ? e.node ?? context.currentNode : undefined
       throw e
     }
     gen = evaluate(context.functions.main.body, context, mem)

@@ -10,7 +10,7 @@ import type { GridLayoutHint } from '~/language-support/contract/values'
 const CppPrimitiveTypes = ['int', 'float', 'double', 'char', 'bool', 'void'] as const
 export type CppPrimitiveType = (typeof CppPrimitiveTypes)[number]
 
-export interface PointerType { type: 'pointer', to: CppType }
+export interface PointerType { type: 'pointer', to: CppType, pointeeConst?: boolean }
 
 export type CppType
   = | CppPrimitiveType
@@ -27,7 +27,7 @@ export const NULL_ADDRESS = 0
 export type CppValue
   = | number
     | boolean
-    | { type: 'pointer', address: number, pointee?: CppType }
+    | { type: 'pointer', address: number, pointee?: CppType, pointeeConst?: boolean }
     | { type: 'array', base: number, length: number, elementType: CppType }
     | { type: 'struct', name: string, base: number }
 
@@ -91,7 +91,8 @@ export type StructMeta = StructAnnotations
 
 export interface CppAccess {
   kind: 'read' | 'write'
-  node: SyntaxNode
+  /** String scans have byte effects without a second source operand. */
+  node?: SyntaxNode
   address: number
   length: number
 }
@@ -120,7 +121,7 @@ export interface InterpreterContext {
   stdout: string
   stdoutDecoder?: TextDecoder
   /** Static storage for string literals, keyed by source offset within this run. */
-  stringLiterals: Map<number, number>
+  stringLiterals: Map<number, { base: number, node: SyntaxNode }>
   currentNode?: SyntaxNode
   /** A caller can span several steps while a callee runs. */
   trace?: { statement: CppAccess[], step: CppAccess[] }
