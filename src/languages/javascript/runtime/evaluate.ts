@@ -1,11 +1,13 @@
 import type { Node as SyntaxNode } from 'web-tree-sitter'
-import type { Completion, JsBinding, JsClassDef, JsContext, JsFieldTarget, JsFunctionDef, JsHeapObject, JsScope, JsValue } from './types'
+import type { Completion, JsBinding, JsClassDef, JsContext, JsFieldTarget, JsFunctionDef, JsScope, JsValue } from './types'
 import { parseFieldAnnotations, parseLayoutAnnotation } from '~/composables/vizAnnotations'
-import { arrayIndex, arrayLength, arrayPop, arrayPush, getProp, setArrayLength, setElement } from './heap'
+import { currentFrame, propertyField, readProperty, recordRead, recordWrite } from './access'
+import { arrayIndex, arrayLength, arrayPop, arrayPush, setArrayLength, setElement } from './heap'
 import { decodeEscape, followingReturnExpression, identifierName, returnParts } from './syntax'
 import {
   bindingLoc,
   heapLoc,
+  isJsUndefined,
   isRef,
   JsConstAssignError,
   JsInterpreterError,
@@ -68,16 +70,6 @@ function setCurrentNode(context: JsContext, node: SyntaxNode): void {
   frame.pendingAccesses = []
 }
 
-function recordRead(context: JsContext, node: SyntaxNode, target: JsFieldTarget) {
-  currentFrame(context).pendingAccesses.push({ kind: 'read', target, node })
-  context.stepReads.push(target)
-}
-
-function recordWrite(context: JsContext, node: SyntaxNode, target: JsFieldTarget) {
-  currentFrame(context).pendingAccesses.push({ kind: 'write', target, node })
-  context.emit({ kind: 'write', target })
-}
-
 /**
  * A `@viz-layout` hint from the comment sitting IMMEDIATELY above `node`, or
  * null. tree-sitter emits comments as siblings, so the annotation must be the
@@ -90,10 +82,6 @@ function precedingLayoutHint(node: SyntaxNode) {
 }
 
 // ── Environment ───────────────────────────────────────────────────
-
-function currentFrame(context: JsContext) {
-  return context.frames[context.frames.length - 1]
-}
 
 function innermostScope(context: JsContext): JsScope {
   const frame = currentFrame(context)
@@ -170,20 +158,6 @@ function readBinding(context: JsContext, name: string, node: SyntaxNode, r = res
   if (isRef(value))
     context.emit({ kind: 'ref', from, to: heapLoc(value.ref) })
   return value
-}
-
-/** Path element for a heap prop: numeric for array indices, string otherwise. */
-function propPathElement(obj: JsHeapObject, key: string): string | number {
-  return obj.kind === 'array' ? arrayIndex(key) ?? key : key
-}
-
-function readProperty(context: JsContext, node: SyntaxNode, receiver: JsValue, key: string, value: JsValue): void {
-  if (!isRef(receiver))
-    return
-  const from = propertyField(context.heap.get(receiver.ref)!, key)
-  recordRead(context, node.childForFieldName('property') ?? node, from)
-  if (isRef(value))
-    context.emit({ kind: 'ref', from, to: heapLoc(value.ref) })
 }
 
 function declaratorName(decl: SyntaxNode): SyntaxNode {
@@ -362,27 +336,32 @@ function* resolveLValue(node: SyntaxNode, context: JsContext): Generator<void, L
   throw new JsUnsupportedError(`assignment target ${friendly(node)}`, node)
 }
 
-/**
- * Narrow an assignment target's object to a live heap object, or throw the
- *  matching TypeError (writing a property of null/undefined/primitive).
- */
-function expectObject(v: JsValue, node: SyntaxNode, label: string, context: JsContext) {
-  if (typeof v === 'object' && v !== null && 'ref' in v)
-    return context.heap.get(v.ref)!
-  if (v === null || (typeof v === 'object' && 'undefined' in v))
-    throw new JsInterpreterError(`Cannot set properties of ${v === null ? 'null' : 'undefined'} (setting '${label}')`, node, 'type')
-  throw new JsInterpreterError(`Cannot create property '${label}' on ${typeof v}`, node, 'type')
+// A null receiver fails before key conversion. Describe the key from its
+// primitive value or default object tag without reading any of its fields.
+function keyLabel(key: JsValue, context: JsContext): string | undefined {
+  if (!isRef(key))
+    return isJsUndefined(key) ? 'undefined' : String(key)
+  const obj = context.heap.get(key.ref)!
+  if (obj.kind === 'object' && !obj.props.has('toString') && !obj.props.has('constructor'))
+    return `#<${obj.className ?? 'Object'}>`
+}
+
+function propertyKey(receiver: JsValue, key: JsValue, node: SyntaxNode, context: JsContext, action: 'read' | 'set') {
+  if (receiver === null || isJsUndefined(receiver)) {
+    const name = receiver === null ? 'null' : 'undefined'
+    const verb = action === 'read' ? 'reading' : 'setting'
+    const label = keyLabel(key, context)
+    const detail = label === undefined ? '' : ` (${verb} '${label}')`
+    throw new JsInterpreterError(`Cannot ${action} properties of ${name}${detail}`, node, 'type')
+  }
+  return typeof key === 'string' ? key : jsToString(key, context, node.childForFieldName('index') ?? node)
 }
 
 function bindingField(name: string, target: ResolvedBinding): JsFieldTarget {
   return { kind: 'field', loc: target.binding.loc ?? bindingLoc(target.frameId, name), path: [] }
 }
 
-function propertyField(obj: JsHeapObject, key: string): JsFieldTarget {
-  return { kind: 'field', loc: heapLoc(obj.id), path: [propPathElement(obj, key)] }
-}
-
-function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: JsContext): void {
+function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: JsContext, valueNode = node): void {
   if (target.kind === 'missing')
     throw new JsReferenceError(target.name, node)
   if (target.kind === 'binding') {
@@ -394,13 +373,15 @@ function writeLValue(target: LValue, value: JsValue, node: SyntaxNode, context: 
     recordWrite(context, node, bindingField(target.name, target))
     return
   }
-  const key = jsToString(target.key, context.heap, node)
-  const obj = expectObject(target.receiver, node, key, context)
+  const key = propertyKey(target.receiver, target.key, node, context, 'set')
+  if (!isRef(target.receiver))
+    throw new JsInterpreterError(`Cannot create property '${key}' on ${typeof target.receiver}`, node, 'type')
+  const obj = context.heap.get(target.receiver.ref)!
   const index = obj.kind === 'array' ? arrayIndex(key) : null
   if (obj.kind === 'array' && key === 'length') {
-    const length = jsToNumber(value, context.heap, node)
+    const length = jsToNumber(value, context, valueNode)
     if (!Number.isInteger(length) || length < 0 || length > 0xFFFFFFFF)
-      throw new JsInterpreterError('Invalid array length', node)
+      throw new JsInterpreterError('Invalid array length', valueNode)
     // Only the stored length is unsigned. The assignment can still return -0.
     setArrayLength(obj, length >>> 0)
   }
@@ -422,13 +403,8 @@ function readLValue(target: LValue, node: SyntaxNode, context: JsContext): JsVal
     recordRead(context, node, bindingField(target.name, target))
     return target.binding.value
   }
-  const key = jsToString(target.key, context.heap, node)
-  if (isRef(target.receiver)) {
-    const obj = context.heap.get(target.receiver.ref)!
-    recordRead(context, node.childForFieldName('property') ?? node, propertyField(obj, key))
-    return getProp(obj, key)
-  }
-  return readMember(target.receiver, key, node, context.heap)
+  const key = propertyKey(target.receiver, target.key, node, context, 'read')
+  return readMember(target.receiver, key, node, context)
 }
 
 // ── Expression evaluation ─────────────────────────────────────────
@@ -478,21 +454,22 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       context.pendingRoots.push([lhs])
       const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
       context.pendingRoots.pop()
-      return applyBinary(op, lhs, rhs, heap, node)
+      return applyBinary(op, lhs, rhs, context, node)
     }
     case 'unary_expression': {
       const op = node.childForFieldName('operator')!.text
       if (op !== '-' && op !== '+' && op !== '!')
         throw new JsUnsupportedError(`${op} operator`, node)
-      const val = yield* evalExpr(node.childForFieldName('argument')!, context)
-      return applyUnary(op, val, heap, node)
+      const argument = node.childForFieldName('argument')!
+      const val = yield* evalExpr(argument, context)
+      return applyUnary(op, val, context, argument)
     }
     case 'update_expression': {
       const argNode = ungroup(node.childForFieldName('argument')!)
       const op = node.childForFieldName('operator')!.text
       const isPostfix = node.firstChild!.isNamed
       const target = yield* resolveLValue(argNode, context)
-      const old = jsToNumber(readLValue(target, argNode, context), heap, argNode)
+      const old = jsToNumber(readLValue(target, argNode, context), context, argNode)
       const next = op === '++' ? old + 1 : old - 1
       writeLValue(target, next, argNode, context)
       return isPostfix ? old : next
@@ -506,11 +483,12 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
     }
     case 'assignment_expression': {
       const left = ungroup(node.childForFieldName('left')!)
+      const right = node.childForFieldName('right')!
       const target = yield* resolveLValue(left, context)
       context.pendingRoots.push(lvalueRoots(target))
-      const value = yield* evalExpr(node.childForFieldName('right')!, context)
+      const value = yield* evalExpr(right, context)
       context.pendingRoots.pop()
-      writeLValue(target, value, left, context)
+      writeLValue(target, value, left, context, right)
       return value
     }
     case 'augmented_assignment_expression': {
@@ -519,14 +497,15 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       if (base !== '+' && base !== '-' && base !== '*' && base !== '/' && base !== '%')
         throw new JsUnsupportedError(`${op} operator`, node)
       const left = ungroup(node.childForFieldName('left')!)
+      const right = node.childForFieldName('right')!
       const target = yield* resolveLValue(left, context)
       const current = readLValue(target, left, context)
       // The operator also needs the previous value after the RHS returns.
       context.pendingRoots.push([...lvalueRoots(target), current])
-      const rhs = yield* evalExpr(node.childForFieldName('right')!, context)
+      const rhs = yield* evalExpr(right, context)
       context.pendingRoots.pop()
-      const result = applyBinary(base, current, rhs, heap, node)
-      writeLValue(target, result, left, context)
+      const result = applyBinary(base, current, rhs, context, node)
+      writeLValue(target, result, left, context, right)
       return result
     }
     case 'object': {
@@ -616,13 +595,8 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
       return self
     }
     case 'member_expression':
-    case 'subscript_expression': {
-      const target = yield* evalExpr(accessTarget(node, 'object'), context)
-      const key = jsToString(yield* memberKey(node, target, context), heap, node)
-      const value = readMember(target, key, node, heap)
-      readProperty(context, node, target, key, value)
-      return value
-    }
+    case 'subscript_expression':
+      return readLValue(yield* resolveLValue(node, context), node, context)
     case 'call_expression':
       return yield* evalCall(node, context)
     default:
@@ -630,21 +604,15 @@ function* evalExpr(node: SyntaxNode, context: JsContext): Generator<void, JsValu
   }
 }
 
-function readMember(target: JsValue, property: string, node: SyntaxNode, heap: JsContext['heap']): JsValue {
-  if (typeof target === 'object' && target !== null && 'ref' in target) {
-    const obj = heap.get(target.ref)!
-    if (obj.kind === 'array' && property === 'length')
-      return arrayLength(obj)
-    return getProp(obj, property)
-  }
+function readMember(target: JsValue, property: string, node: SyntaxNode, context: JsContext): JsValue {
+  if (isRef(target))
+    return readProperty(context, node, context.heap.get(target.ref)!, property)
   if (typeof target === 'string') {
     if (property === 'length')
       return target.length
     const index = arrayIndex(property)
     return index !== null && index < target.length ? target[index] : UNDEFINED
   }
-  if (target === null || (typeof target === 'object' && 'undefined' in target))
-    throw new JsInterpreterError(`Cannot read properties of ${target === null ? 'null' : 'undefined'} (reading '${property}')`, node, 'type')
   return UNDEFINED // number/boolean → no own props in the subset
 }
 
@@ -696,8 +664,9 @@ function* evalMethod(node: SyntaxNode, member: SyntaxNode, context: JsContext): 
   const objectNode = accessTarget(member, 'object')
   const isConsole = objectNode.type === 'identifier' && identifierName(objectNode) === 'console' && !resolveName(context, objectNode)
   const receiver = isConsole ? UNDEFINED : yield* evalExpr(objectNode, context)
-  const method = jsToString(yield* memberKey(member, receiver, context), context.heap, member)
+  const key = yield* memberKey(member, receiver, context)
   if (isConsole) {
+    const method = jsToString(key, context, member.childForFieldName('index') ?? member)
     const args = yield* evalArguments(node, context)
     if (method !== 'log')
       throw new JsUnsupportedError(`console.${method}`, node)
@@ -707,13 +676,13 @@ function* evalMethod(node: SyntaxNode, member: SyntaxNode, context: JsContext): 
     return UNDEFINED
   }
 
+  const method = propertyKey(receiver, key, member, context, 'read')
   const obj = isRef(receiver) ? context.heap.get(receiver.ref) : undefined
   // Capture the method before an argument can replace the receiver or
   // shadow its built-in. A missing field reads as undefined, unlike null.x.
   const own = obj?.props.has(method)
   if (obj?.kind !== 'array' || own || (method !== 'push' && method !== 'pop')) {
-    const callee = readMember(receiver, method, member, context.heap)
-    readProperty(context, member, receiver, method, callee)
+    const callee = readMember(receiver, method, member, context)
     yield* evalArguments(node, context, receiver, callee)
     if (obj && !own && callee === UNDEFINED) {
       if (obj.kind === 'array' && Object.hasOwn(Array.prototype, method))

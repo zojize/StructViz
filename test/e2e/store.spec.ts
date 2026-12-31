@@ -57,6 +57,35 @@ test('the inspector, graph and editor distinguish assignments, updates and skipp
   await expect(page.locator('[data-store-access], .monaco-editor .operand-read, .monaco-editor .operand-write')).toHaveCount(0)
 })
 
+test('array conversion highlights its input fields and restores the failing value on replay', async ({ page }) => {
+  await openStore(page, `const size = [3];
+const values = [];
+values.length = size;
+const bad = { toString: 0 };
+values.length =
+  bad;`)
+  const step = page.getByTestId('btn-step')
+  const back = page.getByTestId('btn-step-back')
+  const cell = page.getByTestId('object-card-#1').locator('[data-field-addr="#1[0]"]')
+  const graphCell = page.getByTestId('ds-item-#1').locator('[data-field-addr="#1[0]"]')
+  const error = page.locator('.monaco-editor .view-lines .execution-error')
+  for (let i = 0; i < 3; i++) await step.click()
+  await expect(cell).toHaveAccessibleDescription('Read')
+  await expect(graphCell).toHaveClass(/bg-green/)
+  await expect(page.locator('.monaco-editor .operand-read')).toHaveText(['values', 'size'])
+  await step.click()
+  await expect(cell).not.toHaveAttribute('data-store-access')
+  await step.click()
+  await expect(error).toHaveText('bad')
+  await back.click()
+  await expect(error).toHaveCount(0)
+  await back.click()
+  await expect(cell).toHaveAccessibleDescription('Read')
+  await expect(graphCell).toHaveClass(/bg-green/)
+  await page.getByRole('slider', { name: 'Execution timeline' }).press('End')
+  await expect(error).toHaveText('bad')
+})
+
 // Exercise the real interpreter and Monaco editor, not a scripted prototype.
 test('scope references trace, rebind, retain dragged positions, and clear on return', async ({ page }) => {
   const errors: string[] = []

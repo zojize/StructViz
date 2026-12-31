@@ -20,8 +20,7 @@ exit, edits and reset remove stale inspection targets.
 
 Objects and arrays have `address: null` and `size: 0`. Sparse arrays display
 their logical length and stored entries. Terminal output summarizes holes.
-String conversion rejects arrays longer than 1,000,000 slots to bound the
-intermediate string.
+Joining array elements into a string is limited to 1,000,000 slots.
 
 ## Execution
 

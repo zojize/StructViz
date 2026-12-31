@@ -83,10 +83,17 @@ export function createJsSource(state: AdapterState, values: ValuesLens, tree: Ma
     const accesses = { reads: [] as SourceRange[], writes: [] as SourceRange[] }
     const node = state.currentLocation && !state.halted ? context.currentNode : undefined
     if (node) {
+      const highlightedReads = new Set<number>()
       for (const access of context.statementAccesses) {
         const kind = access.kind === 'read' ? 'reads' : 'writes'
         const targets = kind === 'reads' ? reads : writes
         targets.push(valueTarget(access.target))
+        // A single operand can read a whole array during conversion.
+        if (access.kind === 'read') {
+          if (highlightedReads.has(access.node.id))
+            continue
+          highlightedReads.add(access.node.id)
+        }
         if (access.node.type === 'subscript_expression') {
           const index = access.node.childForFieldName('index')
           accesses[kind].push(...bracketRanges(access.node, index?.type === 'number' || index?.type === 'string'))

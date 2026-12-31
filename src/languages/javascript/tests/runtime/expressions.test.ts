@@ -86,6 +86,7 @@ describe('implicit array and object conversions', () => {
     expect(result.error).toBeNull()
     expect(result.stdout).toBe('[0, 1] true\n')
     expect(run(parser, 'const xs = []; xs.length = [1, 2];').error?.message).toBe('Invalid array length')
+    expect(run(parser, 'const xs = [7]; xs.length = ["-0"]; console.log(1 / xs.length, xs[0]);').stdout).toBe('Infinity undefined\n')
   })
 
   it('skips conversion for identity and truthiness, including arrays too large to stringify', () => {
@@ -449,6 +450,37 @@ describe('member and index reads', () => {
 })
 
 describe('member and index writes', () => {
+  it.each([
+    ['null[key()]', 'read', 'null', 'key\n'],
+    ['undefined[key()]++', 'read', 'undefined', 'key\n'],
+    ['null[key()] += value()', 'read', 'null', 'key\n'],
+    ['undefined[key()](value())', 'read', 'undefined', 'key\n'],
+    ['null[key()] = value()', 'set', 'null', 'key\nvalue\n'],
+  ])('evaluates the key without converting it in %s', (expression, action, receiver, output) => {
+    const result = run(parser, `
+      function key() { console.log("key"); return { toString: 0 }; }
+      function value() { console.log("value"); return 7; }
+      ${expression};
+    `)
+    expect(result.stdout).toBe(output)
+    expect(result.error).toMatchObject({ kind: 'type', line: 4, message: `Cannot ${action} properties of ${receiver}` })
+    expect(result.context.stepReads).toEqual([])
+  })
+
+  it('converts computed keys for live receivers and built-in methods', () => {
+    const result = run(parser, 'const a = []; a[["push"]](7); console[["log"]](a[[0]]);')
+    expect(result.error).toBeNull()
+    expect(result.stdout).toBe('7\n')
+    expect(run(parser, 'const a = {}; a[{ toString: 0 }] = 3;').error?.message).toBe('Cannot convert object to primitive value')
+  })
+
+  it('describes a plain key without joining an array or reporting field reads on a null receiver', () => {
+    expect(run(parser, 'null[{}];').error?.message).toBe('Cannot read properties of null (reading \'#<Object>\')')
+    const result = run(parser, 'const a = [7]; null[a];')
+    expect(result.error?.message).toBe('Cannot read properties of null')
+    expect(result.context.stepReads.map(read => read.loc.key)).toEqual(['f0:a'])
+  })
+
   it.each(['null', 'undefined'])('evaluates the key and value before a failed store on %s', (receiver) => {
     const result = run(parser, `
       let a = ${receiver};
