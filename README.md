@@ -75,8 +75,12 @@ inputs and value changes from the preceding instruction.
 ## Supported C++ Subset
 
 - Primitive types: `int`, `float`, `double`, `char`, `bool`
+- Single-byte character literals and adjacent string literals with escapes
+- Writable character arrays such as `char s[] = "hi"` and read-only access through `const char *`
+- Terminal output with `cout` or `std::cout`, chained `<<`, and `endl` or `std::endl`
+- `printf` and `std::printf` with `%d`, `%i`, `%u`, `%f` (including `%.2f`), `%c`, `%s`, `%p`, `%x`, `%X`, and `%%`
 - Structs with fields and pointer members
-- Arrays (stack-allocated, fixed-size)
+- Fixed-size arrays with positive integer literal bounds, including octal and hexadecimal
 - Pointers, `new`/`delete`, `nullptr`
 - Functions with parameters and return values
 - Control flow: `if`/`else`, `while`, `for`

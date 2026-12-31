@@ -235,7 +235,7 @@ watch(hover.fieldLoc, (loc) => {
                 'ring-2 ring-blue-400/40': isHoverBoosted(node.loc),
                 'bg-purple-500/10! ring-1 ring-purple-400/60': isArrowSourceCard(node.loc) && !isSelected(node.loc),
                 'bg-orange-500/10! ring-1 ring-orange-400/60': isArrowTargetCard(node.loc) && !isSelected(node.loc),
-                'opacity-40': node.scope !== 'local',
+                'opacity-40': node.scope !== 'local' && node.varName != null,
               }"
               @click="node.loc.address !== null && emit('selectCell', node.loc.address)"
               @pointerenter="hover.setHover(node.loc, 'stack')"

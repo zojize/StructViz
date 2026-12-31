@@ -33,6 +33,8 @@ function indexBindings(root: SyntaxNode, name: string) {
 }
 
 function operandRanges({ node }: CppAccess) {
+  if (!node)
+    return []
   if (node.type === 'subscript_expression') {
     const indices = node.childForFieldName('indices')!
     return bracketRanges(indices, indices.firstNamedChild?.type === 'number_literal')
@@ -50,9 +52,15 @@ export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof u
     const accesses = adapter.state.halted ? [] : cpp.context.trace.statement
     const reads = accesses.filter(entry => entry.kind === 'read')
     const writes = accesses.filter(entry => entry.kind === 'write')
-    // Each rendered cell is keyed by its starting address. The step effects
-    // separately carry the full byte widths of the observed accesses.
-    const cells = (entries: typeof accesses) => [...new Set(entries.map(entry => entry.address))].map(address => ({ kind: 'byte' as const, address, length: 1 }))
+    // An operand identifies one cell. A string scan covers every byte it read.
+    const cells = (entries: typeof accesses) => {
+      const spans = new Map<number, number>()
+      for (const { address, length, node } of entries) {
+        if (length > 0)
+          spans.set(address, Math.max(spans.get(address) ?? 0, node ? 1 : length))
+      }
+      return Array.from(spans, ([address, length]) => ({ kind: 'byte' as const, address, length }))
+    }
     return {
       ranges: { reads: reads.flatMap(operandRanges), writes: writes.flatMap(operandRanges) },
       targets: { reads: cells(reads), writes: cells(writes) },
@@ -71,7 +79,16 @@ export function createCppSource(adapter: AdapterHandle, cpp: ReturnType<typeof u
       const name = root?.varName
       const { context } = cpp
       const tree = context.currentNode?.tree
-      if (!name || !tree)
+      if (!name) {
+        if (root?.scope === 'global') {
+          for (const { base, node } of context.stringLiterals.values()) {
+            if (base === root.loc.address)
+              return [nodeRange(node)]
+          }
+        }
+        return []
+      }
+      if (!tree)
         return []
       const scopes = [...context.envStack, ...context.callStack.flatMap(frame => frame.env), context.globalEnv]
       const entry = scopes.find(scope => scope[name]?.address === root.loc.address)?.[name]

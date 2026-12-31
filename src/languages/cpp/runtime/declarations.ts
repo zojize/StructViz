@@ -2,8 +2,9 @@ import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { MemoryManager } from './memory'
 import type { CppType, CppValue, InterpreterContext, NamedDeclaration } from './types'
 import { parseLayoutAnnotation } from '~/composables/vizAnnotations'
-import { asserts, castIfNull, checksDefined, getGeneratorReturn } from './helpers'
-import { NULL_ADDRESS } from './types'
+import { asserts, castIfNull, checksDefined, getGeneratorReturn, unwrapParentheses } from './helpers'
+import { integerLiteral, literalBytes } from './literals'
+import { InterpreterError, NULL_ADDRESS, UnsupportedError } from './types'
 
 /**
  * Record a `@viz-layout` hint for the variable `name` declared by `declNode`,
@@ -45,6 +46,32 @@ interface Declaration extends NamedDeclaration {
   value?: CppValue
 }
 
+function arrayBound(declarator: SyntaxNode, inferred?: number) {
+  const bound = declarator.childForFieldName('size')
+  if (!bound && inferred !== undefined)
+    return inferred
+  const value = bound && unwrapParentheses(bound)
+  const size = value?.type === 'number_literal' ? integerLiteral(value.text) : Number.NaN
+  if (!Number.isSafeInteger(size) || size <= 0)
+    throw new InterpreterError('Array bound must be a positive integer literal', bound ?? declarator)
+  return size
+}
+
+function checkQualifiers(type: SyntaxNode, declarator: SyntaxNode) {
+  const target = declarator.type === 'init_declarator' ? declarator.childForFieldName('declarator')! : declarator
+  let pointeeConst = false
+  for (const child of type.parent!.namedChildren) {
+    if (child.type === 'storage_class_specifier')
+      throw new UnsupportedError(`${child.text} declaration`, child)
+    if (child.type !== 'type_qualifier')
+      continue
+    if (child.text !== 'const' || type.text !== 'char' || target.type !== 'pointer_declarator')
+      throw new UnsupportedError(`${child.text} qualifier`, child)
+    pointeeConst = true
+  }
+  return pointeeConst
+}
+
 export function* processDeclaration(
   type: SyntaxNode,
   declarator: SyntaxNode,
@@ -61,6 +88,7 @@ export function* processDeclaration(
     'init_declarator',
   ].includes(declarator.type))
 
+  const pointeeConst = checkQualifiers(type, declarator)
   const baseType: CppType = type.type === 'primitive_type'
     ? type.text as CppType
     : { type: 'struct', name: type.text }
@@ -99,24 +127,46 @@ export function* processDeclaration(
             ))),
         }
       case 'init_declarator': {
-        const { type, ...rest } = yield* helper(baseType, declarator.childForFieldName('declarator')!)
-        return {
-          type,
-          ...rest,
-          value: castIfNull(type, yield* initializeValue(type, context, mem, declarator.childForFieldName('value')!)),
+        const target = declarator.childForFieldName('declarator')!
+        const initializer = unwrapParentheses(declarator.childForFieldName('value')!)
+        if (target.type === 'array_declarator') {
+          const identifier = target.childForFieldName('declarator')!
+          if (baseType !== 'char' || identifier.type !== 'identifier'
+            || (initializer.type !== 'string_literal' && initializer.type !== 'concatenated_string')) {
+            throw new UnsupportedError('array initializer', initializer)
+          }
+          const bytes = literalBytes(initializer)
+          const size = arrayBound(target, bytes.length + 1)
+          const region = context.envStack.length ? 'stack' : 'global'
+          context.currentNode = initializer
+          const base = mem.allocString(bytes, size, region, false)
+          return {
+            type: { type: 'array', of: 'char', size },
+            identifier,
+            name: identifier.text,
+            value: { type: 'array', base, length: size, elementType: 'char' },
+          }
         }
+        const declaration = yield* helper(baseType, target)
+        declaration.value = yield* initializeValue(declaration.type, context, mem, initializer)
+        context.currentNode = initializer
+        return declaration
       }
-      case 'pointer_declarator':
-        return yield* helper(
-          { type: 'pointer', to: baseType },
-          declarator.childForFieldName('declarator')!,
-        )
+      case 'pointer_declarator': {
+        const qualifier = declarator.namedChildren.find(child => child.type === 'type_qualifier')
+        if (qualifier)
+          throw new UnsupportedError(`${qualifier.text} pointer qualifier`, qualifier)
+        const pointer: CppType = { type: 'pointer', to: baseType }
+        if (pointeeConst && baseType === 'char')
+          pointer.pointeeConst = true
+        return yield* helper(pointer, declarator.childForFieldName('declarator')!)
+      }
       case 'array_declarator':
         return yield* helper(
           {
             type: 'array',
             of: baseType,
-            size: Number(declarator.childForFieldName('size')!.text),
+            size: arrayBound(declarator),
           },
           declarator.childForFieldName('declarator')!,
         )

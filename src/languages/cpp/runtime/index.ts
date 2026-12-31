@@ -1,5 +1,5 @@
 import type { MaybeRefOrGetter } from 'vue'
-import type { Tree } from 'web-tree-sitter'
+import type { Node as SyntaxNode, Tree } from 'web-tree-sitter'
 import type { CppType, FieldMeta, InterpreterContext } from './types'
 import { toValue } from 'vue'
 import { parseFieldAnnotations, parseStructAnnotations } from '~/composables/vizAnnotations'
@@ -27,7 +27,7 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
     program = source ? { tree: source, release: retainTree?.(source) } : undefined
     const run = createCppRun()
     try {
-      asserts(source)
+      asserts(source, 'C++ grammar not ready')
       run.init(source)
       run.setEndianness(live.context.endianness)
     }
@@ -65,6 +65,20 @@ export function useCppInterpreter(tree: MaybeRefOrGetter<Tree | void>, retainTre
   }
 }
 
+function checkSyntax(node: SyntaxNode) {
+  if (!node.hasError)
+    return
+  while (!node.isError && !node.isMissing) {
+    // Missing punctuation can be an anonymous child.
+    const child = node.children.find(child => child.hasError)
+    if (!child)
+      break
+    node = child
+  }
+  const message = node.isMissing ? `Expected '${node.type}'` : `Syntax error near '${node.text.slice(0, 40)}'`
+  throw new InterpreterError(message, node, 'parse')
+}
+
 function createCppRun() {
   const mem = createAddressSpace()
 
@@ -79,6 +93,8 @@ function createCppRun() {
     envStack: [],
     callStack: [],
     memory: mem,
+    stdout: '',
+    stringLiterals: new Map(),
     trace: { statement: [], step: [] },
     hitBreakpoint: false,
     endianness: 'le',
@@ -104,7 +120,28 @@ function createCppRun() {
     get isActive() { return gen !== undefined },
   }
 
+  function finish() {
+    gen = undefined
+    if (context.stdoutDecoder)
+      context.stdout += context.stdoutDecoder.decode()
+  }
+
   function init({ rootNode }: Tree) {
+    try {
+      checkSyntax(rootNode)
+      loadDeclarations(rootNode)
+      asserts('main' in context.functions, 'Expected a main() function')
+    }
+    catch (e) {
+      finish()
+      context.currentNode = e instanceof InterpreterError ? e.node ?? context.currentNode : undefined
+      throw e
+    }
+    gen = evaluate(context.functions.main.body, context, mem)
+    context.callStack.push({ env: [] })
+  }
+
+  function loadDeclarations(rootNode: SyntaxNode) {
     for (const node of rootNode.namedChildren) {
       switch (node.type) {
         case 'struct_specifier': {
@@ -181,8 +218,7 @@ function createCppRun() {
         }
         case 'declaration': {
           const typeNode = node.childForFieldName('type')!
-          const declarators = node.namedChildren.filter(c => c.id !== typeNode.id)
-          for (const declarator of declarators) {
+          for (const declarator of node.childrenForFieldName('declarator')) {
             const { type, name, value, identifier } = getGeneratorReturn(processDeclaration(
               typeNode,
               declarator,
@@ -203,16 +239,14 @@ function createCppRun() {
           }
           break
         }
+        case 'preproc_include':
+        case 'using_declaration':
         case 'comment':
           break
         default:
           throw new Error(`Unsupported node type: ${node.type}`)
       }
     }
-
-    asserts('main' in context.functions)
-    gen = evaluate(context.functions.main.body, context, mem)
-    context.callStack.push({ env: [] })
   }
 
   function step(): { done: boolean, breakpoint: boolean } {
@@ -224,13 +258,13 @@ function createCppRun() {
       const bp = !!context.hitBreakpoint
       context.hitBreakpoint = false
       if (done)
-        gen = undefined
+        finish()
       return { done, breakpoint: bp }
     }
     catch (e) {
       if (e instanceof InterpreterError && e.node)
         context.currentNode = e.node
-      gen = undefined
+      finish()
       throw e
     }
   }

@@ -1,5 +1,6 @@
+import type { Node as SyntaxNode } from 'web-tree-sitter'
 import type { CppType, CppValue } from './types'
-import { NULL_ADDRESS } from './types'
+import { NULL_ADDRESS, UnsupportedError } from './types'
 
 export function asserts(condition: any, message?: string): asserts condition {
   if (!condition) {
@@ -17,6 +18,12 @@ export function getGeneratorReturn<T>(gen: Generator<any, T>): T {
   while (!ret.done)
     ret = gen.next()
   return ret.value
+}
+
+export function unwrapParentheses(node: SyntaxNode): SyntaxNode {
+  while (node.type === 'parenthesized_expression')
+    node = node.namedChildren.find(child => child.type !== 'comment')!
+  return node
 }
 
 export function isTruthy(value: CppValue | null): boolean {
@@ -43,7 +50,7 @@ export function formatType(type: CppType): string {
   if (typeof type === 'string')
     return type
   if (type.type === 'pointer')
-    return `${formatType(type.to)}*`
+    return `${type.pointeeConst ? 'const ' : ''}${formatType(type.to)}*`
   if (type.type === 'array')
     return `${formatType(type.of)}[${type.size}]`
   if (type.type === 'struct')
@@ -51,16 +58,17 @@ export function formatType(type: CppType): string {
   return '?'
 }
 
+export function decayArray(value: CppValue | null): CppValue | null {
+  if (typeof value === 'object' && value?.type === 'array')
+    return { type: 'pointer', address: value.base, pointee: value.elementType }
+  return value
+}
+
 export function castIfNull(type: CppType, value: CppValue | null): CppValue {
-  // Array-to-pointer decay: int *p = arr  →  p stores arr.base
-  if (
-    value != null
-    && typeof value === 'object'
-    && value.type === 'array'
-    && typeof type === 'object'
-    && type.type === 'pointer'
-  ) {
-    return { type: 'pointer', address: value.base }
+  if (typeof type === 'object' && type.type === 'pointer') {
+    value = decayArray(value)
+    if (typeof value === 'object' && value?.type === 'pointer' && value.pointeeConst && !type.pointeeConst)
+      throw new UnsupportedError('discarding const from a character pointer')
   }
   if (value != null)
     return value

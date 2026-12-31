@@ -51,6 +51,82 @@ function program(code: string) {
 }
 
 describe('c++ execution history', () => {
+  it('replays a pending UTF-8 character without duplicating its output event', async ({ onTestFinished }) => {
+    const p = program(`int main() {
+      const char *word = "café";
+      int bytes = printf("caf%c", word[3]);
+      bytes += printf("%c", word[4]);
+      cout << " " << bytes << endl;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    const prefix = p.inspect()
+    expect(prefix.state.stdout).toBe('caf')
+    adapter.step()
+    adapter.step()
+    const complete = p.inspect()
+    expect(complete.state.stdout).toBe('café 5\n')
+    expect(complete.events.filter(e => e.kind === 'stdout').map(e => e.text))
+      .toEqual(['caf', 'é', ' 5\n'])
+    await history.seek(2)
+    expect(p.inspect()).toEqual(prefix)
+    adapter.step()
+    adapter.step()
+    expect(p.inspect()).toEqual(complete)
+  })
+
+  it('flushes an incomplete byte sequence before reporting a runtime error', async ({ onTestFinished }) => {
+    const p = program(String.raw`int main() {
+      int *ptr = nullptr;
+      cout << "ok\xf0\x9f";
+      cout << *ptr;
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    adapter.step()
+    expect(adapter.state.stdout).toBe('ok')
+    expect(adapter.step().done).toBe(true)
+    expect(adapter.state.stdout).toBe('ok\uFFFD')
+    const failed = p.inspect()
+    expect(failed.events.slice(-2)).toMatchObject([{ kind: 'stdout', text: '\uFFFD' }, { kind: 'error' }])
+    await history.seek(2)
+    expect(adapter.state.stdout).toBe('ok')
+    adapter.step()
+    expect(p.inspect()).toEqual(failed)
+  })
+
+  it('restores stdout, literal pointers and events without duplicating output on resume', async ({ onTestFinished }) => {
+    const p = program(String.raw`int main() {
+      const char *label = "value";
+      cout << label << endl;
+      printf("%s = %d\n", label, 7);
+    }`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    const before = p.inspect()
+    adapter.step()
+    const first = p.inspect()
+    expect(first.state.stdout).toBe('value\n')
+    adapter.step()
+    const both = p.inspect()
+    expect(both.state.stdout).toBe('value\nvalue = 7\n')
+    await history.seek(2)
+    expect(p.inspect()).toEqual(first)
+    adapter.step()
+    expect(p.inspect()).toEqual(both)
+    await history.seek(1)
+    expect(p.inspect()).toEqual(before)
+    expect(adapter.state.stdout).toBe('')
+    await history.seek(0)
+    expect(adapter.recentEvents.value.map(e => e.kind)).toEqual(['step'])
+    await history.seek(3)
+    expect(p.inspect()).toEqual(both)
+  })
+
   it('restores calls, pointer targets, freed allocations, breakpoints and the final return', async ({ onTestFinished }) => {
     const p = program(`struct Node { int value; Node *next; };
 int inc(int *v) {
@@ -118,6 +194,48 @@ int main() {
     expect(p.inspect()).toEqual(failed)
   })
 
+  it.for([
+    { expression: 'n / zero', message: 'Integer division by zero' },
+    { expression: 'n % zero', message: 'Integer remainder by zero' },
+    { expression: 'n /= zero', message: 'Integer division by zero' },
+    { expression: 'n %= zero', message: 'Integer remainder by zero' },
+    { expression: 'n /= 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n = n / 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n = 0.0 / 0.0', message: 'Cannot store a non-finite result in an integer' },
+    { expression: 'n %= 2.5', message: 'Remainder requires integer operands' },
+    { expression: 'n % 2.0', message: 'Remainder requires integer operands' },
+    { expression: '2.0 % n', message: 'Remainder requires integer operands' },
+    { expression: 'n %= &zero', message: 'Remainder requires integer operands' },
+    { expression: 'n / &zero', message: 'Division requires numeric operands' },
+  ])('rewinds and replays a failed $expression without storing a result', async ({ expression, message }, { onTestFinished }) => {
+    const p = program(`int main() {
+  int n = 7, zero = 0;
+  cout << n << (${expression}) << 99;
+}`)
+    onTestFinished(p.dispose)
+    const { adapter, history } = p
+    adapter.step()
+    const before = p.inspect()
+    const address = adapter.symbols!.addrOf('n')!
+    expect(adapter.step().done).toBe(true)
+    const at = { line: 3, column: 17, length: expression.length }
+    expect(adapter.state.error).toEqual({ kind: 'runtime', message, at })
+    expect(adapter.state.currentLocation).toEqual(at)
+    expect(adapter.state.stdout).toBe('7')
+    expect(adapter.recentEvents.value.slice(-2)).toMatchObject([
+      { kind: 'stdout', text: '7' },
+      { kind: 'error', errorKind: 'runtime', message, at },
+    ])
+    expect(adapter.lastStep.value.writes).toEqual([])
+    expect(adapter.lastStep.value.changes).toEqual([])
+    expect(adapter.values!.at(address)?.display).toBe('7')
+    const failed = p.inspect()
+    await history.seek(1)
+    expect(p.inspect()).toEqual(before)
+    await history.seek(2)
+    expect(p.inspect()).toEqual(failed)
+  })
+
   it('keeps the selected byte order through rewind and resume', async ({ onTestFinished }) => {
     const p = program('int main() { int x = 256; x++; x++; }')
     onTestFinished(p.dispose)
@@ -179,28 +297,39 @@ int main() {
     expect(updates).toEqual([expected])
   })
 
-  it('publishes only the requested step across a long loop and cancels on reset', async ({ onTestFinished }) => {
-    const p = program('int main() { int x = 0; while (true) { x++; } }')
+  it('keeps output beyond the event log, publishes only the requested step and cancels on reset', async ({ onTestFinished }) => {
+    const p = program('int main() { int x = 0; while (true) { cout << x++ << " "; } }')
     onTestFinished(p.dispose)
     const { adapter, history } = p
-    for (let i = 0; i < 310; i++) adapter.step()
+    const count = 155
+    adapter.step() // Declare x.
+    adapter.step() // Enter the loop.
+    for (let i = 0; i < count; i++) {
+      adapter.step() // Print and increment.
+      adapter.step() // Test the next iteration.
+    }
+    const target = history.position
     const before = p.inspect()
+    expect(before.state.stdout).toBe(Array.from({ length: count }, (_, i) => `${i} `).join(''))
+    expect(before.events[0].seq).toBeGreaterThan(0)
     adapter.step()
+    expect(adapter.state.stdout).toBe(`${before.state.stdout}${count} `)
     const updates = vi.fn()
-    const stop = watch(adapter.version, () => updates(history.position), { flush: 'sync' })
+    const stop = watch(adapter.version, () => updates(history.position, adapter.state.stdout), { flush: 'sync' })
     onTestFinished(stop)
-    await history.seek(310)
-    expect(updates.mock.calls).toEqual([[310]])
+    await history.seek(target)
+    expect(updates.mock.calls).toEqual([[target, before.state.stdout]])
     expect(p.inspect()).toEqual(before)
     let time = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 50)
     onTestFinished(() => clock.mockRestore())
-    const stale = history.seek(300)
+    const stale = history.seek(target - 10)
     expect(stale).toBeInstanceOf(Promise)
     expect(p.inspect()).toEqual(before)
     adapter.reset()
     await stale
     expect(history.position).toBe(0)
+    expect(adapter.state.stdout).toBe('')
     expect(adapter.values!.roots()).toEqual([])
     expect(p.release).toHaveBeenCalledOnce()
   })

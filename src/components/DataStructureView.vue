@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PointerEdge } from '~/composables/usePointerGraph'
 import type { ArrowAnchor, ArrowStyle, FieldDirection } from '~/language-support/contract/display'
 import type { Loc, ValueNode } from '~/language-support/contract/values'
 import { computed, nextTick, onUpdated, shallowRef, watch } from 'vue'
@@ -348,6 +349,7 @@ interface ArrowEdge {
   fromKey: string
   toKey: string | undefined
   fieldLoc: Loc
+  toField?: Loc
   isCycle: boolean
   isDangling: false
   direction: FieldDirection
@@ -380,9 +382,7 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
     return node?.displayHint?.arrowAnchor
   }
 
-  interface EdgeIn { from: Loc, to: Loc, fromField: Loc, direction: FieldDirection, color?: string, style?: ArrowStyle, fallbackStyle?: ArrowStyle }
-
-  function pushConnected(idPrefix: string, edge: EdgeIn, opts: { isCycle?: boolean, forceStyle?: ArrowStyle } = {}) {
+  function pushConnected(idPrefix: string, edge: PointerEdge, opts: { isCycle?: boolean, forceStyle?: ArrowStyle } = {}) {
     const fromKey = locKeyToPlaceKey(edge.from.key)
     const toKey = locKeyToPlaceKey(edge.to.key)
     if (!fromKey || !toKey)
@@ -392,6 +392,7 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
       fromKey,
       toKey,
       fieldLoc: edge.fromField,
+      toField: edge.toField,
       isCycle: opts.isCycle ?? false,
       isDangling: false,
       direction: edge.direction,
@@ -402,7 +403,7 @@ const arrowEdges = computed((): (ArrowEdge | DanglingArrowEdge)[] => {
     })
   }
 
-  function pushDangling(idPrefix: string, edge: EdgeIn) {
+  function pushDangling(idPrefix: string, edge: PointerEdge) {
     const fromKey = locKeyToPlaceKey(edge.from.key)
     if (!fromKey)
       return
@@ -515,7 +516,8 @@ function getArrowProps(edge: ArrowEdge | DanglingArrowEdge) {
     fromFieldY,
     toPos: toPos ? { x: toPos.x + toDelta.x, y: toPos.y + toDelta.y } : undefined,
     toSize: toSize ?? undefined,
-    arrowAnchor: (edge as ArrowEdge).arrowAnchor,
+    toFieldY: edge.toKey && edge.toField ? measureFieldY(edge.toKey, edge.toField) : undefined,
+    arrowAnchor: edge.arrowAnchor,
     ...common,
   }
 }

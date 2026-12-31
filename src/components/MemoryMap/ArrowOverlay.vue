@@ -155,7 +155,9 @@ function sourceAnchor(key: string): HTMLElement | null {
 function targetAnchor(key: string): HTMLElement | null {
   if (!props.host)
     return null
-  return props.host.querySelector<HTMLElement>(`[data-loc="${key}"]`)
+  // A first array element and its card share an address. Prefer the row.
+  return props.host.querySelector<HTMLElement>(`[data-field-addr="${key}"]`)
+    ?? props.host.querySelector<HTMLElement>(`[data-loc="${key}"], [data-field-address="${key}"]`)
 }
 
 interface Point { x: number, y: number }
@@ -174,7 +176,7 @@ function endpointOf(el: HTMLElement, hostBox: DOMRect): Point {
   const cy = r.top + r.height / 2
   if (edge === 'bottom')
     return { x: cx - hostBox.left, y: r.bottom - hostBox.top }
-  if (edge === 'left')
+  if (edge === 'left' || el.hasAttribute('data-field-addr') || el.hasAttribute('data-field-address'))
     return { x: r.left - hostBox.left, y: cy - hostBox.top }
   return { x: cx - hostBox.left, y: cy - hostBox.top }
 }

@@ -159,6 +159,30 @@ describe('describeByte', () => {
 })
 
 describe('addressSpace — collision safety', () => {
+  it.for([Number.NaN, Infinity, 0, -1, 0.5, 2 ** 32])('rejects length %s without moving either frontier', (length) => {
+    const mem = createAddressSpace()
+    for (const region of ['stack', 'heap'] as const) {
+      expect(() => mem.allocArray('int', length, region)).toThrow()
+      expect(() => mem.allocArray({ type: 'array', of: 'int', size: length }, 2, region)).toThrow()
+      expect(mem.space).toMatchObject({ stackTop: 1, heapBottom: MEMORY_SIZE, version: 0 })
+      expect(mem.space.allocations.size).toBe(1)
+      expect(mem.findAllocation(0)?.dead).toBe(true)
+    }
+    expect(mem.alloc('int', 'stack')).toBe(4)
+  })
+
+  it('rejects non-finite integer and character stores before allocating or overwriting a value', () => {
+    const mem = createAddressSpace()
+    for (const type of ['int', 'char'] as const) {
+      const base = mem.alloc(type, 'stack', 7)
+      const { stackTop, version } = mem.space
+      expect(() => mem.alloc(type, 'stack', Infinity)).toThrow(/non-finite/)
+      expect(() => mem.writeScalar(base, type, Number.NaN)).toThrow(/non-finite/)
+      expect(mem.space).toMatchObject({ stackTop, version })
+      expect(mem.readScalar(base, type)).toBe(7)
+    }
+  })
+
   it('throws StackOverflowError when stack meets heap', () => {
     const mem = createAddressSpace()
     // Allocate heap until one more would collide.
